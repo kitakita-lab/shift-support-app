@@ -238,6 +238,7 @@ export default function App() {
             project={open} data={data} onBack={() => setOpenId(null)}
             space={space} current={() => store.getProject(open.id)}
             onChange={(fn) => store.updateProject(open.id, fn)}
+            layoutForeign={space === 'shared' ? shared.foreign[`projects/${open.id}`] ?? 0 : 0}
             // 会場のもの（区画・動線を除く周辺環境）だけを、雛形に写す（domain/layout.ts の templateOf）
             onSaveVenueTemplate={(venueId, p) => setMaster('venues', data.venues.map((v) => (v.id === venueId
               ? { ...v, template: templateOf(p.layout, v.template) }
@@ -312,7 +313,7 @@ export default function App() {
           </section>
         )}
         {tab === 'staff' && <StaffMaster data={data} setMaster={setMaster} />}
-        {tab === 'venues' && <VenueMaster data={data} setMaster={setMaster} />}
+        {tab === 'venues' && <VenueMaster data={data} setMaster={setMaster} foreign={space === 'shared' ? shared.foreign : undefined} />}
         {tab === 'contents' && <ContentMaster data={data} setMaster={setMaster} />}
         {tab === 'parts' && <PartMaster data={data} setMaster={setMaster} />}
         </>}

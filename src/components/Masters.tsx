@@ -13,6 +13,8 @@ import LayoutEditor from './LayoutEditor';
 interface Props {
   data: AppData;
   setMaster: <K extends Exclude<keyof AppData, 'projects'>>(key: K, items: AppData[K]) => void;
+  /** 図（会場の雛形）に、ほかの端末の変更が届いた回数（共有データのときだけ。キーは「venues/{会場の ID}」。LayoutEditor の foreign） */
+  foreign?: Record<string, number>;
 }
 
 /** 削除で行が減るとき、使用中なら警告して選ばせる（禁止はしない） */
@@ -45,7 +47,7 @@ export function StaffMaster({ data, setMaster }: Props) {
   );
 }
 
-export function VenueMaster({ data, setMaster }: Props) {
+export function VenueMaster({ data, setMaster, foreign }: Props) {
   const [editing, setEditing] = useState<string | null>(null);
   const venue = data.venues.find((v) => v.id === editing);
   // 同じ会場を、重複して登録していないか（日報の同期は、会場名か別名で照合するので、同じ名前の会場が 2 件あると、どちらの会場か決まらない）
@@ -121,6 +123,7 @@ export function VenueMaster({ data, setMaster }: Props) {
               ...v, template, ...(extra?.addFacts ? { facts: mergeFacts(v.facts ?? [], extra.addFacts) } : {}),
             }))}
             facts={venue.facts ?? []}
+            foreign={foreign?.[`venues/${venue.id}`] ?? 0}
           />
           <h3>会場情報：{venue.name || '（名称未設定）'}<small>寸法・設備などを、何で確かめたか（公式情報／自社撮影の写真／実測／推定／未確認）と一緒に残します。内部の記録で、図には出ません</small></h3>
           <div data-testid="venue-facts">

@@ -39,6 +39,8 @@ interface Props {
   onAddVenueAlias: (venueId: string, name: string) => void;
   /** 会場を、名前で足す（同じ名前が登録済みなら、その会場）。使う会場を返す（やめたら null） */
   onAddVenue: (name: string) => Venue | null;
+  /** この案件のレイアウトに、ほかの端末の変更が届いた回数（共有データのときだけ。LayoutEditor の foreign） */
+  layoutForeign?: number;
   onBack: () => void;
 }
 
@@ -54,7 +56,7 @@ function Field({ label, warn, children }: { label: string; warn?: string; childr
   );
 }
 
-export default function ProjectView({ project: p, data, space, current, onChange, onSaveVenueTemplate, onAddPartTypes, onAddVenueAlias, onAddVenue, onBack }: Props) {
+export default function ProjectView({ project: p, data, space, current, onChange, onSaveVenueTemplate, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, onBack }: Props) {
   const [sheet, setSheet] = useState<Sheet>('basic');
   const [showWarn, setShowWarn] = useState(false);
   const warnings = useMemo(() => projectWarnings(p, data), [p, data]);
@@ -364,6 +366,7 @@ export default function ProjectView({ project: p, data, space, current, onChange
             mode="project" layout={p.layout} partTypes={data.partTypes} composites={data.composites}
             projectName={p.name} venueName={venue?.name ?? ''} venueAliases={venue?.reportNames} startDate={p.startDate} endDate={p.endDate} warnings={warnings}
             onChange={(layout) => onChange((x) => ({ ...x, layout }))}
+            foreign={layoutForeign}
             // 出力の記録は、その時点の最新のレイアウトに足す（出力の処理中に、ほかの端末から届いた変更を消さない）
             onIssue={(version, fp, issuedAt) => onChange((x) => ({ ...x, layout: issueAs(x.layout, version, fp, issuedAt) }))}
             onAddPartTypes={onAddPartTypes}

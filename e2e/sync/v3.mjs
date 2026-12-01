@@ -3,6 +3,7 @@
 //   C … 古いアプリ（Version 2・旧シフトアプリ）との互換性                ＝ 条件 C
 //   A … メンバー制の画面側（未登録・アカウントの切り替え・名簿・権限）    ＝ 条件 A（ルールそのものは rules.mjs）
 //   D … 圏外・競合・書き込みが拒否されたときの表示                      ＝ 条件 D
+//   E … 図（レイアウト・会場の雛形）の編集が、ほかの端末と重なったとき（Version 6.1 の追補。2 台のうち 1 台を、スマホ相当の画面にした確認を含む）
 // 起動は run.mjs から（エミュレータを立ち上げたうえで、このファイルを実行する）。
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -1103,5 +1104,316 @@ add('D28', '前回の残りを送る書き込みが届く直前に、ほかの�
   eq(await kv(a, 'メモ').inputValue(), 'A が閉じる直前に書いた古いメモ', '控えのメモ（A が書いた内容が残っていること）');
   eq(A.errors, [], 'ブラウザのエラーが無いこと');
 }, MEMBER_RULES);
+
+// ── E … 図（レイアウト・会場の雛形）の編集が、ほかの端末と重なったとき ─────────────────────
+// レイアウト・雛形は、全体で 1 つの項目として保存される。ほかの端末の変更に気づかないまま、古い図をもとにした操作を確定すると、
+// ほかの端末の変更が、知らせも無く消える。確かめるのは、次の 3 つの経路と、直したあとも、ふだんの編集が変わらないこと:
+//   - 「元に戻す」（履歴にあるのは、変更の前の図の全体。ほかの端末の変更が届く前の図に戻すと、その変更も消える）
+//   - 動かしている途中（ドラッグ）に届いた変更（動かし始めたときの図をもとに、離したときに確定する）
+//   - 続けて編集している間（保存の前）に届いた変更（入力が止まるまで送らないので、その間に届いた変更を、あとから上書きする）
+const selPanel = (page) => page.locator('.panel--sel');
+/** 選んでいるものの、位置と大きさ（X・Y・幅・奥行） */
+const boxOf = async (page) => { const m = /位置 X (-?\d+) \/ Y (-?\d+)・([\d.]+)×([\d.]+)cm/.exec(await selPanel(page).innerText()); return m ? m.slice(1).map(Number) : null; };
+const undoBtn = (page) => page.locator('.toolbar').getByRole('button', { name: /元に戻す/ });
+/** 図の上に出る、ほかの端末の変更が届いたことの知らせ */
+const foreignNote = (page) => page.locator('[data-testid="foreign-note"]');
+const firstProject = async () => (await server('v3')).projects[0];
+const itemOf = (project, id) => project.layout.items.find((i) => i.id === id);
+const partsOf = (project, partTypeId) => project.layout.items.filter((i) => i.partTypeId === partTypeId);
+const center = (locator) => locator.evaluate((el) => el.scrollIntoView({ block: 'center', inline: 'nearest' }));
+/** 図の上のパーツ（表示名）の、画面上の位置。文字は押せない（下の図形が受け取る）ので、位置を求めて、そこを押す */
+async function partPoint(page, text) {
+  const el = page.locator('svg.layout-svg tspan', { hasText: new RegExp(`^${text}$`) }).first();
+  await center(el);
+  const b = await el.boundingBox();
+  return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+}
+async function selectPart(page, text, touch = false) {
+  const pt = await partPoint(page, text);
+  if (touch) await page.touchscreen.tap(pt.x, pt.y); else await page.mouse.click(pt.x, pt.y);
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+}
+async function dragBy(page, pt, dx) {
+  await page.mouse.move(pt.x, pt.y);
+  await page.mouse.down();
+  await page.mouse.move(pt.x + dx, pt.y, { steps: 6 });
+  await page.mouse.up();
+}
+const ctrlZ = async (page) => { await page.locator('.editor').focus(); await page.keyboard.press('Control+z'); };
+/** PC（a）とスマホ相当の画面（b）で、同じ共有の案件「ikyu」のレイアウトを開く */
+async function pcAndPhone(mk) {
+  const A = await mk('PC'), B = await mk('スマホ', undefined, { phone: true });
+  const a = await A.open();
+  await signIn(a, 'a@example.com');
+  await loadSample(a);
+  await copyProject(a, 'ikyu');
+  await until(() => server('v3'), (s) => s.projects.length === 1 && s.staff.length === 3);
+  await space(a, 'shared');
+  await openProject(a, 'ikyu');
+  await sheet(a, 'レイアウト');
+  const b = await B.open();
+  await signIn(b, 'b@example.com');
+  await tab(b, '案件');
+  const card = b.locator('[data-testid="project-card"]', { hasText: 'ikyu' }).first();
+  await card.waitFor();
+  await card.locator('.pcard__open').click();
+  await b.waitForSelector('.sheettabs');
+  await sheet(b, 'レイアウト');
+  await b.waitForSelector('svg.layout-svg');
+  return { a, b, p0: await firstProject() };
+}
+/** 2 台とも、共有の案件「ikyu」のレイアウトを開く */
+async function bothOnLayout(mk) {
+  const r = await sharedSampleProject(mk);
+  await sheet(r.a, 'レイアウト');
+  await sheet(r.b, 'レイアウト');
+  await r.a.waitForSelector('svg.layout-svg');
+  await r.b.waitForSelector('svg.layout-svg');
+  return r;
+}
+
+add('E11', '「元に戻す」は、ほかの端末の変更を消さない（ほかの端末の変更が届いたら、それより前には戻せない。自分がそのあとに行った変更は、戻せる）', async ({ device: mk }) => {
+  const { a, b, p0 } = await bothOnLayout(mk);
+  const c0 = countOf(p0, 'pt-chair'), n0 = countOf(p0, 'pt-banner');
+  await a.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
+  await until(firstProject, (p) => countOf(p, 'pt-chair') === c0 + 1, 8000);
+  await until(() => partCount(b, 'pt-chair'), (n) => n === c0 + 1, 8000);
+  eq(await undoBtn(a).isDisabled(), false, '前提: A は、自分の変更を「元に戻す」で戻せる状態');
+  await b.getByRole('button', { name: 'バナースタンドを増やす' }).click();
+  await until(firstProject, (p) => countOf(p, 'pt-banner') === n0 + 1, 8000);
+  eq(await until(() => partCount(a, 'pt-banner'), (n) => n === n0 + 1, 8000), n0 + 1, '前提: A の画面に、B の変更が出ている');
+  // A: ほかの端末の変更が届いたあとは、それより前には戻せない
+  eq(await until(() => undoBtn(a).isDisabled(), (v) => v === true, 4000), true, 'A の「元に戻す」は、押せない');
+  ok((await foreignNote(a).innerText()).includes('元に戻す'), 'A の図の上に、「元に戻す」の履歴を消したことの知らせが出る');
+  await ctrlZ(a);
+  await sleep(2500);
+  let p = await firstProject();
+  eq([countOf(p, 'pt-chair') - c0, countOf(p, 'pt-banner') - n0], [1, 1], 'Ctrl+Z を押しても、サーバーの図は変わらない（椅子 ＋1・バナー ＋1）');
+  eq(await partCount(b, 'pt-banner'), n0 + 1, 'B の画面のバナーの数（消えない）');
+  // A が、そのあとに行った変更は、戻せる（戻るのは、A の変更だけ）
+  await a.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
+  await until(firstProject, (x) => countOf(x, 'pt-chair') === c0 + 2, 8000);
+  await undoBtn(a).click();
+  p = await until(firstProject, (x) => countOf(x, 'pt-chair') === c0 + 1, 8000);
+  eq([countOf(p, 'pt-chair') - c0, countOf(p, 'pt-banner') - n0], [1, 1], '「元に戻す」で戻るのは、A のその後の変更だけ（椅子 ＋2 → ＋1。バナーは ＋1 のまま）');
+}, V3);
+
+add('E12', 'PC でレイアウトを開いたまま、あとからスマホで編集し、PC に戻って操作しても、スマホの変更は消えない（元に戻す・ドラッグ）', async ({ device: mk }) => {
+  const { a, b, p0 } = await pcAndPhone(mk);
+  const c0 = countOf(p0, 'pt-chair'), n0 = countOf(p0, 'pt-banner');
+  const [nego1, nego2] = partsOf(p0, 'pt-nego');
+  // PC: 2 回編集して、そのまま開いておく
+  for (let i = 1; i <= 2; i++) {
+    await a.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
+    await until(firstProject, (p) => countOf(p, 'pt-chair') === c0 + i, 8000);
+  }
+  eq(await undoBtn(a).isDisabled(), false, '前提: PC は、「元に戻す」を押せる状態');
+  await sleep(3000);                                       // 同時ではない（PC の保存が済んで、しばらくたってから）
+  // スマホ: パーツを足し、商談席 1 を、微調整のボタンで右へ 2 回
+  eq(await until(() => partCount(b, 'pt-chair'), (n) => n === c0 + 2, 8000), c0 + 2, '前提: スマホに、PC の変更が出ている');
+  const more = b.getByRole('button', { name: 'バナースタンドを増やす' });
+  await center(more);
+  await more.tap();
+  await until(firstProject, (p) => countOf(p, 'pt-banner') === n0 + 1, 8000);
+  await selectPart(b, '商談席1', true);
+  const at0 = await boxOf(b);
+  for (let i = 1; i <= 2; i++) {
+    const right = selPanel(b).getByRole('button', { name: '右へ動かす' });
+    await center(right);
+    await right.tap();
+    await until(() => boxOf(b), (q) => q && q[0] === at0[0] + 5 * i);
+  }
+  let p = await until(firstProject, (x) => itemOf(x, nego1.id)?.x === nego1.x + 10, 8000);
+  eq([itemOf(p, nego1.id).x, countOf(p, 'pt-banner') - n0], [nego1.x + 10, 1], '前提: スマホの変更が、サーバーにある（商談席 1 を右へ 10cm・バナー ＋1）');
+  // PC: スマホの変更が届いている。ここで「元に戻す」（Ctrl+Z）を押しても、スマホの変更は消えない
+  await until(() => partCount(a, 'pt-banner'), (n) => n === n0 + 1, 8000);
+  eq(await until(() => undoBtn(a).isDisabled(), (v) => v === true, 4000), true, 'PC の「元に戻す」は、押せない');
+  await ctrlZ(a);
+  await sleep(2500);
+  p = await firstProject();
+  eq([countOf(p, 'pt-chair') - c0, countOf(p, 'pt-banner') - n0, itemOf(p, nego1.id).x], [2, 1, nego1.x + 10], 'Ctrl+Z のあとのサーバー（何も戻らない）');
+  // PC: 別のパーツをドラッグ → スマホの変更に重ねて、保存される
+  await dragBy(a, await partPoint(a, '商談席2'), 60);
+  p = await until(firstProject, (x) => itemOf(x, nego2.id)?.x !== nego2.x, 8000);
+  ok(itemOf(p, nego2.id).x > nego2.x, `PC のドラッグが保存される（商談席 2 の X: ${nego2.x} → ${itemOf(p, nego2.id).x}）`);
+  eq([countOf(p, 'pt-banner') - n0, itemOf(p, nego1.id).x], [1, nego1.x + 10], 'スマホの変更は、そのまま（バナー ＋1・商談席 1 の位置）');
+  // PC: 「元に戻す」で戻るのは、いまのドラッグだけ
+  await undoBtn(a).click();
+  p = await until(firstProject, (x) => itemOf(x, nego2.id)?.x === nego2.x, 8000);
+  eq([itemOf(p, nego2.id).x, countOf(p, 'pt-chair') - c0, countOf(p, 'pt-banner') - n0, itemOf(p, nego1.id).x], [nego2.x, 2, 1, nego1.x + 10], '「元に戻す」で戻るのは、PC のその後のドラッグだけ');
+  eq(await until(() => partCount(b, 'pt-banner'), (n) => n === n0 + 1), n0 + 1, 'スマホの画面のバナーの数');
+}, V3);
+
+add('E13', 'パーツを動かしている途中で、ほかの端末の変更が届いたら、動かしかけの操作を取り消す（古い図をもとにした移動で、届いた変更を上書きしない）', async ({ device: mk }) => {
+  const { a, b, p0 } = await bothOnLayout(mk);
+  const n0 = countOf(p0, 'pt-banner');
+  const [nego1] = partsOf(p0, 'pt-nego');
+  const pt = await partPoint(a, '商談席1');
+  await a.mouse.move(pt.x, pt.y);
+  await a.mouse.down();
+  await a.mouse.move(pt.x + 40, pt.y, { steps: 4 });        // 押したまま
+  await b.getByRole('button', { name: 'バナースタンドを増やす' }).click();
+  await until(firstProject, (p) => countOf(p, 'pt-banner') === n0 + 1, 8000);
+  eq(await until(() => partCount(a, 'pt-banner'), (n) => n === n0 + 1, 6000), n0 + 1, 'A の画面に、届いた変更が出る（動かしている途中でも）');
+  ok((await foreignNote(a).innerText()).includes('取り消しました'), '動かしかけの操作を取り消したことの知らせが出る');
+  await a.mouse.move(pt.x + 70, pt.y, { steps: 3 });
+  await a.mouse.up();
+  await sleep(3000);
+  let p = await firstProject();
+  eq([countOf(p, 'pt-banner') - n0, itemOf(p, nego1.id).x], [1, nego1.x], '離したあとのサーバー: 届いた変更（バナー ＋1）は残り、動かしかけの移動は確定していない');
+  // もう一度動かせば、届いた変更に重ねて、保存される
+  await dragBy(a, await partPoint(a, '商談席1'), 60);
+  p = await until(firstProject, (x) => itemOf(x, nego1.id)?.x !== nego1.x, 8000);
+  ok(itemOf(p, nego1.id).x > nego1.x && countOf(p, 'pt-banner') === n0 + 1, `やり直した移動は保存され、バナーも残る（X ${nego1.x} → ${itemOf(p, nego1.id).x}・バナー ＋${countOf(p, 'pt-banner') - n0}）`);
+  eq(await until(() => partCount(b, 'pt-banner'), (n) => n === n0 + 1), n0 + 1, 'B の画面のバナーの数');
+}, V3);
+
+add('E14', '続けて編集している間（保存の前）に、ほかの端末の変更が届いたら、保存していなかった変更は送らない（届いた変更を上書きしない。知らせて、控えを残す）', async ({ device: mk }) => {
+  const { a, b, p0 } = await bothOnLayout(mk);
+  const n0 = countOf(p0, 'pt-banner');
+  await selectPart(a, '商談席1');
+  // A: 0.25 秒おきに、左右へ動かし続ける（入力が止まらないので、その間は保存されない）。B: その途中で、バナーを足す
+  const later = (async () => { await sleep(900); await b.getByRole('button', { name: 'バナースタンドを増やす' }).click(); })();
+  const t0 = Date.now();
+  for (let i = 0; Date.now() - t0 < 4500; i++) {
+    const btn = selPanel(a).getByRole('button', { name: i % 2 === 0 ? '右へ動かす' : '左へ動かす' });
+    if (await btn.count()) await btn.click();
+    await sleep(200);
+  }
+  await later;
+  await sleep(3500);
+  const p = await firstProject();
+  eq(countOf(p, 'pt-banner') - n0, 1, 'サーバーの図に、B の変更（バナー ＋1）が残っている');
+  eq(await partCount(a, 'pt-banner'), n0 + 1, 'A の画面にも、B の変更が出ている');
+  const ns = await notices(a);
+  ok(ns.some((t) => t.includes('ほかの端末') && t.includes('レイアウト') && t.includes('控え')), `A に、反映しなかったことの知らせが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 90)))}`);
+  await space(a, 'local');
+  ok((await projectRows(a)).includes('ikyu（控え）'), 'A の「この端末だけのデータ」に、保存していなかった内容の控えが残る');
+}, V3);
+
+add('E15', '共有データでも、区画を、ボタンで少しずつ動かしていく間に、通り道にあるパーツを巻き込まない（保存のたびに、中身を決め直さない）', async ({ device: mk }) => {
+  const { a } = await bothOnLayout(mk);
+  // 商談席 1 を複製して、すぐ右隣に、もう 1 台置く
+  await selectPart(a, '商談席1');
+  const p0 = await boxOf(a);
+  await selPanel(a).locator('[data-testid="duplicate"]').click();
+  const c0 = await until(() => boxOf(a), (q) => q && (q[0] !== p0[0] || q[1] !== p0[1]));
+  ok(c0[0] > p0[0] + p0[2] && c0[1] === p0[1], `前提: 複製は、右隣にある（元 ${p0} ／ 複製 ${c0}）`);
+  const dupId = (await until(firstProject, (x) => partsOf(x, 'pt-nego').some((i) => i.x === c0[0] && i.y === c0[1]), 8000)).layout.items.find((i) => i.partTypeId === 'pt-nego' && i.x === c0[0] && i.y === c0[1]).id;
+  // 区画: 商談席 1 を囲み、右の辺は、複製の中心の 15cm 手前（複製は、区画の外）
+  await a.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await a.locator('[data-testid="add-zone"]').click();
+  const zrow = a.locator('.editor__envgrid tbody tr', { has: a.locator('.grid__ro', { hasText: '区画（コンテンツ）' }) });
+  const setCell = async (k, v) => { const el = zrow.locator(`[data-c="${k}"]`); await center(el); await el.fill(String(v)); await el.press('Enter'); };
+  const zx = p0[0] - 20, right = c0[0] + c0[2] / 2 - 15;
+  await setCell('x', zx);
+  await setCell('y', p0[1] - 20);
+  await setCell('w', right - zx);
+  await setCell('h', p0[3] + 40);
+  await center(zrow.locator('th').first());
+  await zrow.locator('th').first().click();
+  await selPanel(a).locator('[data-testid="zone-with-contents"]').waitFor();
+  const inside = async () => Number(/いま (\d+) 個/.exec(await selPanel(a).innerText())[1]);
+  const n1 = await inside();
+  ok(n1 >= 1, `前提: 区画の中に、商談席 1（と、そのまわりのもの）がある（${n1} 個）`);
+  // 右へ 6 回（30cm）: 区画の右の辺が、複製の中心を通り過ぎる。途中で、保存が済むのを待つ（保存の前後で、同じ結果になること）
+  for (let i = 1; i <= 6; i++) {
+    await selPanel(a).getByRole('button', { name: '右へ動かす' }).click();
+    await until(() => boxOf(a), (z) => z && z[0] === zx + 5 * i);
+    await sleep(i % 2 === 0 ? 1300 : 150);
+  }
+  eq(await inside(), n1, '動かしている間の「一緒に動かすもの」の数（増えない）');
+  const p = await until(firstProject, (x) => x.layout.env.some((e) => e.kind === 'zone' && e.x === zx + 30), 8000);
+  eq(itemOf(p, dupId).x, c0[0], 'サーバー: 複製（区画の外にあった）の位置（動かない）');
+  eq(partsOf(p, 'pt-nego').some((i) => i.x === p0[0] + 30 && i.y === p0[1]), true, 'サーバー: 商談席 1（区画の中にあった）は、区画と一緒に 30cm 動く');
+}, V3);
+
+add('E16', '会場の雛形でも同じ: ほかの端末の変更が届いたあとは、「元に戻す」で、その変更を消さない', async ({ device: mk }) => {
+  const { a, b } = await sharedSampleProject(mk);
+  const open = async (page) => {
+    await tab(page, '会場');
+    await page.locator('section > .grid-wrap').first().locator('tbody tr').first().getByRole('button', { name: '雛形を編集' }).click();
+    await page.waitForSelector('svg.layout-svg');
+  };
+  await open(a);
+  await open(b);
+  const envCount = async () => (await server('v3')).venues.reduce((n, v) => n + v.template.env.length, 0);
+  const rows = (page) => page.locator('.editor__envgrid tbody tr').count();
+  const e0 = await envCount(), r0 = await rows(a);
+  await a.getByRole('button', { name: '＋ 柱' }).click();
+  await until(envCount, (n) => n === e0 + 1, 8000);
+  await until(() => rows(b), (n) => n === r0 + 1, 8000);
+  eq(await undoBtn(a).isDisabled(), false, '前提: A は、「元に戻す」を押せる状態');
+  await b.getByRole('button', { name: '＋ 電源' }).click();
+  await until(envCount, (n) => n === e0 + 2, 8000);
+  eq(await until(() => rows(a), (n) => n === r0 + 2, 8000), r0 + 2, '前提: A の画面に、B の変更が出ている');
+  eq(await until(() => undoBtn(a).isDisabled(), (v) => v === true, 4000), true, 'A の「元に戻す」は、押せない');
+  await ctrlZ(a);
+  await sleep(2500);
+  eq(await envCount(), e0 + 2, 'Ctrl+Z を押しても、サーバーの雛形は変わらない（柱・電源の両方が残る）');
+  await a.getByRole('button', { name: '＋ 文字' }).click();
+  await until(envCount, (n) => n === e0 + 3, 8000);
+  await undoBtn(a).click();
+  eq(await until(envCount, (n) => n === e0 + 2, 8000), e0 + 2, '「元に戻す」で戻るのは、A のその後の変更だけ');
+}, V3);
+
+add('E17', '1 台で続けて編集しているだけなら、自分の保存を、ほかの端末の変更と取り違えない（知らせは出ず、「元に戻す」は、1 つずつ、すべて戻る）', async ({ device: mk }) => {
+  const { a, p0 } = await bothOnLayout(mk);
+  const c0 = countOf(p0, 'pt-chair');
+  const before = (await notices(a)).length;
+  // 保存の前後をまたいで、続けて編集する（押す → 保存が済むまで待つ → 押す → すぐ押す → …）
+  const waits = [1500, 100, 900, 0, 300, 1200];
+  for (const w of waits) { await a.getByRole('button', { name: '椅子（制作席）を増やす' }).click(); await sleep(w); }
+  const p = await until(firstProject, (x) => countOf(x, 'pt-chair') === c0 + waits.length, 8000);
+  eq(countOf(p, 'pt-chair') - c0, waits.length, 'サーバーの椅子の数');
+  await sleep(1500);
+  eq(await foreignNote(a).count(), 0, '図の上に、ほかの端末の変更の知らせは出ない');
+  eq((await notices(a)).length, before, '「お知らせ」は増えない');
+  // 「元に戻す」は、1 つずつ、すべて戻る（途中で、保存が済むのを待つ場合も、待たない場合も）
+  for (let i = waits.length - 1; i >= 0; i--) {
+    await undoBtn(a).click();
+    eq(await until(() => partCount(a, 'pt-chair'), (n) => n === c0 + i), c0 + i, `「元に戻す」${waits.length - i} 回目のあとの椅子の数`);
+    await sleep(i % 2 === 0 ? 1200 : 50);
+  }
+  eq(await undoBtn(a).isDisabled(), true, 'すべて戻すと、「元に戻す」は押せなくなる');
+  eq(countOf(await until(firstProject, (x) => countOf(x, 'pt-chair') === c0, 8000), 'pt-chair'), c0, 'サーバーの椅子の数（元に戻る）');
+}, V3);
+
+add('E18', '区画を中身ごと動かしている途中で、ほかの端末が、中のパーツを区画の外へ動かしたら、そのパーツは、区画に付いてこない（届いた内容で、中身を決め直す）', async ({ device: mk }) => {
+  const { a, b, p0 } = await bothOnLayout(mk);
+  const [nego1] = partsOf(p0, 'pt-nego');
+  // A: 区画を足して、商談席 1 を囲む
+  await a.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await a.locator('[data-testid="add-zone"]').click();
+  const zrow = a.locator('.editor__envgrid tbody tr', { has: a.locator('.grid__ro', { hasText: '区画（コンテンツ）' }) });
+  const setCell = async (k, v) => { const el = zrow.locator(`[data-c="${k}"]`); await center(el); await el.fill(String(v)); await el.press('Enter'); };
+  await setCell('x', nego1.x - 30);
+  await setCell('y', nego1.y - 30);
+  await setCell('w', 160);
+  await setCell('h', 200);
+  await center(zrow.locator('th').first());
+  await zrow.locator('th').first().click();
+  await selPanel(a).locator('[data-testid="zone-with-contents"]').waitFor();
+  const inside = async () => Number(/いま (\d+) 個/.exec(await selPanel(a).innerText())?.[1] ?? NaN);
+  const n1 = await inside();
+  await selPanel(a).getByRole('button', { name: '右へ動かす' }).click();
+  let p = await until(firstProject, (x) => itemOf(x, nego1.id).x === nego1.x + 5, 8000);
+  eq(itemOf(p, nego1.id).x, nego1.x + 5, '前提: A が区画を動かすと、中の商談席 1 も動く（サーバー）');
+  // B: 商談席 1 を、区画の外へ大きく動かす（吸着 50cm で、右へ 6 回）
+  await until(() => b.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ }).count(), (n) => n > 0);
+  await sleep(1500);                                       // B の画面に、A の変更（区画・商談席 1 の移動）が届くのを待つ
+  await b.locator('.toolbar select').first().selectOption('50');
+  await selectPart(b, '商談席1');
+  for (let i = 0; i < 6; i++) { await selPanel(b).getByRole('button', { name: '右へ動かす' }).click(); await sleep(80); }
+  p = await until(firstProject, (x) => itemOf(x, nego1.id).x >= nego1.x + 250, 8000);
+  const far = itemOf(p, nego1.id).x;
+  ok(far >= nego1.x + 250, `前提: B が動かした商談席 1 の位置（サーバー）: ${far}`);
+  const zone = p.layout.env.find((e) => e.kind === 'zone');
+  // A に届くと、区画の中の数が減る（区画は、選んだまま）
+  eq(await until(inside, (n) => n === n1 - 1, 8000), n1 - 1, 'A の「一緒に動かすもの」の数（届いた内容に合う）');
+  await selPanel(a).getByRole('button', { name: '右へ動かす' }).click();
+  p = await until(firstProject, (x) => x.layout.env.find((e) => e.kind === 'zone').x === zone.x + 5, 8000);
+  eq([p.layout.env.find((e) => e.kind === 'zone').x, itemOf(p, nego1.id).x], [zone.x + 5, far], 'A がもう一度区画を動かしても、B が外へ動かした商談席 1 は、動かない');
+}, V3);
 
 await runFile('Version 3 で追加した確認項目', stopLegacyApp);

@@ -224,8 +224,10 @@ export async function browser() {
 }
 export async function closeBrowser() { await _browser?.close(); _browser = undefined; }
 
-export async function device(url, name = 'device') {
-  const ctx = await (await browser()).newContext({ viewport: { width: 1440, height: 950 }, timezoneId: 'Asia/Tokyo', locale: 'ja-JP', acceptDownloads: true });
+/** opts.phone: スマホ相当の画面（幅 390px・指での操作）にする。同じ案件を、PC とスマホで開く確認に使う */
+export async function device(url, name = 'device', opts = {}) {
+  const base = { timezoneId: 'Asia/Tokyo', locale: 'ja-JP', acceptDownloads: true };
+  const ctx = await (await browser()).newContext(opts.phone ? { ...loadPlaywright().devices['iPhone 14'], ...base } : { viewport: { width: 1440, height: 950 }, ...base });
   const d = { name, ctx, url, dialogs: [], errors: [], accept: true };
   d.open = async () => {
     const page = await ctx.newPage();
@@ -354,7 +356,7 @@ export async function runAll(ctx) {
   const results = [];
   for (const s of scenarios.filter((x) => !only || only.split(',').some((p) => x.id.startsWith(p)))) {
     const devices = [];
-    const mk = async (name, url = ctx.url) => { const d = await device(url, name); devices.push(d); return d; };
+    const mk = async (name, url = ctx.url, opts = {}) => { const d = await device(url, name, opts); devices.push(d); return d; };
     let detail = '';
     let skipped = '';
     try {

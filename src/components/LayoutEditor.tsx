@@ -9,7 +9,7 @@
 //   指では、周辺環境は、選んであるものだけを動かす（通路・会場区画は、図のほとんどを覆う。なぞるたびに動くと、ページを送れず、雛形もずれる）
 // - 版の表示と PDF 出力は、図の内容の指紋（domain/figure.ts）で決める。出力後に、エディタの外（案件名・会場名・会期・
 //   パーツマスタ）で図が変わった場合は、次の版（未出力）として表示し、次に出力した時点でその版として記録する（作業ログ D-21）
-import { ChangeEvent, KeyboardEvent, PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, KeyboardEvent, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { countParts } from '../domain/calc';
 import { FigureContext, Fingerprint, SECTION_LABEL, figureModel, figureState, fingerprint, issue, pdfFileName, pngFileName } from '../domain/figure';
 import {
@@ -114,13 +114,19 @@ interface Props {
    * ファイルの会場情報を onChange の extra.addFacts で返す（いまの会場情報に足すのは、受け取った側）。
    */
   facts?: VenueFact[];
+  /**
+   * ほかの端末から、この図の変更が届いた回数（共有データのときだけ。store/sharedSession.ts の foreign）。
+   * 増えたら、届く前の図をもとにした操作をやめる:「元に戻す」の履歴を捨て、動かしかけの移動を取り消す。
+   * 図は、全体で 1 つの項目として保存されるので、届く前の図に戻す・届く前の図をもとにした移動を確定すると、届いた変更が丸ごと消える。
+   */
+  foreign?: number;
 }
 
 type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id: string } | null;
 
 export default function LayoutEditor({
   mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', venueAliases, startDate = '', endDate = '', warnings = [],
-  onReloadTemplate, onSaveAsTemplate, onIssue, onAddPartTypes, facts,
+  onReloadTemplate, onSaveAsTemplate, onIssue, onAddPartTypes, facts, foreign = 0,
 }: Props) {
   const [layer, setLayer] = useState<'parts' | 'env'>(mode === 'template' ? 'env' : 'parts');
   const [grid, setGrid] = useState(5);
@@ -198,19 +204,20 @@ export default function LayoutEditor({
    * base は、変更する前のレイアウト（ふつうは、いま表示しているもの。ファイルの読み込みのように、待ったあとで確定するときは、
    * 待ち終えた時点の最新のものを渡す）。
    */
-  // 区画を、中身ごと続けて動かす間は、初めに中にあったものだけを動かす（下の moveEnvSel）。
-  // at は、その中身が当てはまるレイアウト（動かす前のもの → 動かして確定したもの、と付け替えていく）。
-  // いまのレイアウトが、それと違うもの（ほかの変更・「元に戻す」・ほかの端末から届いた変更）なら、使わない（次に動かすときに、決め直す）。選択が変わったら、捨てる
-  const zoneKeep = useRef<{ id: string; contents: ZoneContents; at: Layout } | null>(null);
+  // 区画を、中身ごと続けて動かす間は、初めに中にあったものだけを動かす（下の moveEnvSel）。その中身の控え。
+  // 区画の移動を確定する間は、持ち続ける。ほかの変更の確定・「元に戻す」・ほかの端末から届いた変更・選択の変更があったら、捨てる（次に動かすときに、決め直す）。
+  // （控えが、いまのレイアウトに当てはまるかを、レイアウトそのものを見比べて見分ける方法は、共有データでは使えない。
+  //   保存のたびに、同じ内容の、別の入れ物に作り直されるので、続けて動かしていても、毎回、決め直してしまう）
+  const zoneKeep = useRef<{ id: string; contents: ZoneContents } | null>(null);
   if (zoneKeep.current && !(sel?.type === 'env' && sel.id === zoneKeep.current.id)) zoneKeep.current = null;
   /**
-   * keepZone は、区画の移動のとき（区画の中身の控えを、確定したあとのレイアウトに付け替えて、残す）。
+   * keepZone は、区画の移動のとき（区画の中身の控えを、残す）。
    */
   const commit = (next: Layout, extra?: LayoutChangeExtra, base: Layout = layout, keepZone = false) => {
     // PDF 出力の処理中は編集を受け付けない（出力した図と「出力済み」の記録がずれないようにする）
     if (busy || next === base) return;
     const out = mode === 'project' ? bumpIfIssued(next) : next;
-    zoneKeep.current = keepZone && zoneKeep.current ? { ...zoneKeep.current, at: out } : null;
+    if (!keepZone) zoneKeep.current = null;
     history.current = [...history.current.slice(-49), base];
     live.current.onChange(out, extra);
   };
@@ -223,6 +230,24 @@ export default function LayoutEditor({
     onChange(mode === 'project' ? undoTo(layout, prev) : prev);
     setSel(null);
   };
+
+  // ── ほかの端末から、この図の変更が届いた（共有データ） ──
+  // 届く前の図をもとにした操作を、やめる。確定すると、届いた変更が消えるもの:
+  //   - 「元に戻す」: 履歴にあるのは、変更の前の図の全体。届く前の図に戻すと、届いた変更も戻ってしまう → 履歴を捨てる（届いた変更より前には、戻せない）
+  //   - 動かしている途中の移動: 動かし始めたときの図をもとに、離したときに確定する → 取り消す（パーツは、元の位置に戻る。もう一度動かせば、届いた図に重ねて確定する）
+  // 何をやめたかを、図のそばに出す（やめたものが無ければ、何も出さない）
+  const [foreignNote, setForeignNote] = useState<{ history: boolean; drag: boolean } | null>(null);
+  const seenForeign = useRef(foreign);
+  useLayoutEffect(() => {
+    if (foreign === seenForeign.current) return;
+    seenForeign.current = foreign;
+    const hadHistory = history.current.length > 0;
+    const moving = !!drag.current?.moved;
+    history.current = [];
+    zoneKeep.current = null;
+    if (moving) { drag.current = null; setDraft(null); }
+    if (hadHistory || moving) setForeignNote((n) => ({ history: hadHistory || !!n?.history, drag: moving || !!n?.drag }));
+  }, [foreign]);
 
   // 選択中のものが消えたら選択を外す
   useEffect(() => {
@@ -247,7 +272,7 @@ export default function LayoutEditor({
   const moveEnvSel = (base: Layout, id: string, dx: number, dy: number, g: number): Layout => {
     if (!withContents || base.env.find((e) => e.id === id)?.kind !== 'zone') return moveEnv(base, id, dx, dy, g);
     const k = zoneKeep.current;
-    const keep = k && k.id === id && k.at === base ? k : { id, contents: zoneContents(base, id, partTypes), at: base };
+    const keep = k && k.id === id ? k : { id, contents: zoneContents(base, id, partTypes) };
     zoneKeep.current = keep;
     return moveZoneWithContents(base, id, dx, dy, partTypes, g, keep.contents);
   };
@@ -593,7 +618,7 @@ export default function LayoutEditor({
   };
   /** 選んだ区画の中にあるもの（パーツ・動線など）。「一緒に動かす」の欄に、数を出す。続けて動かしている間は、初めに中にあったもの */
   const inZone = selEnv?.kind === 'zone'
-    ? (zoneKeep.current?.id === selEnv.id && zoneKeep.current.at === layout ? zoneKeep.current.contents : zoneContents(layout, selEnv.id, partTypes)) : null;
+    ? (zoneKeep.current?.id === selEnv.id ? zoneKeep.current.contents : zoneContents(layout, selEnv.id, partTypes)) : null;
   const duplicate = () => {
     if (!sel || busy) return;
     if (sel.type === 'item') {
@@ -943,6 +968,17 @@ export default function LayoutEditor({
           />
         </div>
       </div>
+
+      {foreignNote && (
+        <div className="foreignnote" role="status" data-testid="foreign-note">
+          <span>
+            ほかの端末の変更が届きました。
+            {foreignNote.drag && '動かしている途中だった操作を取り消しました（もう一度、動かしてください）。'}
+            {foreignNote.history && '届いた変更を消さないよう、「元に戻す」の履歴を消しました（これより前には、戻せません）。'}
+          </span>
+          <button onClick={() => setForeignNote(null)} data-testid="foreign-note-close">閉じる</button>
+        </div>
+      )}
 
       {!barVisible && (
         <div className="undofab" data-testid="undo-fab">
