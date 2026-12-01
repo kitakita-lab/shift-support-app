@@ -751,11 +751,11 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
   it('書き込みの結果が、購読より先に返っても、自分の変更を、ほかの端末の変更と取り違えない', async () => {
     const t = await openTab();
     await ready(t);
-    fake.echoLate = true;
+    fake.echoDelay = 200;                             // 購読に届くのが、0.2 秒遅れる（書き込みの結果は、0.04 秒で返る）
     t.session.updateProject('p1', figure('a'));
-    await tick(900);                                  // a の結果が返り、そのあとで、a が購読に届く
-    t.session.updateProject('p1', figure('b'));       // まだ送っていない変更がある状態で…
-    await tick(100);
+    await tick(800);                                  // a の結果は、返った。a が購読に届くのは、まだ
+    t.session.updateProject('p1', figure('b'));       // まだ送っていない変更がある状態で、a が届く
+    await tick(300);
     expect(arrived(t)).toBe(0);
     expect(project(t, 'p1')?.layout.notes).toBe('b');
     await tick(3000);
@@ -765,11 +765,60 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
     expect(t.stashes).toHaveLength(0);
     // そのあとに届いた、ほかの端末の変更は、ほかの端末の変更として数える（自分が送った図と同じ内容に戻された場合も）
     otherFigure('ほかの端末の図');
-    await tick(50);
+    await tick(300);
     otherFigure('b');
-    await tick(50);
+    await tick(300);
     expect(arrived(t)).toBe(2);
   });
+
+  it('図の書き込みが 2 つ、同時に送信中でも（先の図が届く前に、次の図を送っていても）、自分の変更を取り違えない', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.writeDelay = 2000;                           // 書き込みが、なかなか終わらない
+    fake.echoDelay = 1000;                            // 購読に届くのも、遅い
+    t.session.updateProject('p1', figure('a'));
+    await tick(800);                                  // a を送った（0.7 秒）。a が購読に届くのは、1.7 秒
+    t.session.updateProject('p1', figure('b'));
+    await tick(800);                                  // b も送った（1.5 秒）。a は、まだ届いていない
+    t.session.updateProject('p1', figure('c'));       // まだ送っていない変更もある
+    await tick(200);                                  // a が届く（b は送信中・c は、まだ送っていない）
+    expect(arrived(t)).toBe(0);
+    expect(project(t, 'p1')?.layout.notes).toBe('c');
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+    await tick(15000);
+    expect(notesOf(P, 'p1')).toBe('c');
+    expect(arrived(t)).toBe(0);
+    expect(t.notices).toEqual([]);
+    expect(view(t).unsent).toBe(0);
+  });
+
+  for (const [how, echoDelay] of [['購読が先に戻る', 0], ['拒否の結果が先に返る', 300]] as const) {
+    it(`送った図が拒否されて、送る前の図に戻っても、ほかの端末の変更とは数えない。まだ送っていない変更は、これまでどおり送る: ${how}`, async () => {
+      const t = await openTab();
+      await ready(t);
+      let n = 0;
+      fake.rejectWrite = (w) => (w.kind === 'update' && n++ === 0 ? 'invalid-argument' : null);   // 最初の更新だけ、拒否される
+      fake.writeDelay = 400;
+      fake.echoDelay = echoDelay;
+      t.session.updateProject('p1', figure('拒否される図'));
+      await tick(800);                                // 送信中
+      t.session.updateProject('p1', figure('次の図'));   // まだ送っていない
+      await tick(900);                                // 拒否されて、購読の図が、送る前の図に戻った
+      expect(arrived(t)).toBe(0);
+      expect(project(t, 'p1')?.layout.notes).toBe('次の図');    // まだ送っていない変更は、捨てていない
+      expect(t.stashes).toHaveLength(0);
+      await tick(5000);
+      expect(notesOf(P, 'p1')).toBe('次の図');
+      expect(arrived(t)).toBe(0);
+      // 知らせるのは、拒否されたこと（これまでと同じ 1 件。「ほかの端末で変更されました」とは、言わない）
+      expect(t.notices).toHaveLength(1);
+      expect(t.notices[0]).toContain('保存できませんでした');
+      expect(t.notices[0]).not.toContain('ほかの端末');
+      expect(t.stashes).toHaveLength(1);
+      expect(t.stashes[0].layout.notes).toBe('拒否される図');
+    });
+  }
 
   it('まだ送っていない図の変更に、ほかの端末の図の変更が重なったら、送らない（知らせて、控えを残す）。画面は、届いた内容になる', async () => {
     const t = await openTab();
@@ -849,12 +898,12 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
     await tick(2000);
     expect(notesOf(P, 'p1')).toBe('');
     expect(project(t, 'p1')?.layout.notes).toBe('');
+    expect(arrived(t)).toBe(0);                       // 自分の書き込みが、戻っただけ
     fake.rejectWrite = null;
-    const before = arrived(t);
     otherFigure('拒否される図');
     await tick(50);
     expect(project(t, 'p1')?.layout.notes).toBe('拒否される図');
-    expect(arrived(t)).toBe(before + 1);
+    expect(arrived(t)).toBe(1);
   });
 
   it('会場の雛形も同じ（控えは残せないので、もう一度入力するよう、知らせる）', async () => {
@@ -884,24 +933,42 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
     expect(outboxEntries()).toHaveLength(0);
   });
 
-  it('前回の残り（送る前に閉じられた、図の変更）を、誰も触っていなくて送っただけなら、ほかの端末の変更として数えない', async () => {
+  for (const [how, watchDelay] of [['片付ける前に届く', 0], ['片付けたあとで届く', 300]] as const) {
+    it(`前回の残り（送る前に閉じられた、図の変更）は、引き取ったときに 1 回だけ数える。誰も触っていなくて送った図が届いても、数えない: ${how}`, async () => {
+      const t = await openTab();
+      await ready(t);
+      setNetwork(false);
+      setOnline(false);
+      t.session.updateProject('p1', figure('前回の図'));
+      await tick(100);
+      t.kill();
+      setNetwork(true);
+      setOnline(true);
+      fake.watchDelay = watchDelay;                   // 送った図が、購読に届くまでの時間
+      const t2 = await openTab();
+      await ready(t2);
+      await tick(30000);
+      expect(notesOf(P, 'p1')).toBe('前回の図');
+      expect(project(t2, 'p1')?.layout.notes).toBe('前回の図');
+      expect(arrived(t2)).toBe(1);                    // 引き取って、画面の図が入れ替わったときの 1 回だけ
+      expect(t2.notices).toEqual([]);
+    });
+  }
+
+  it('開いている画面が、前回の残り（図の変更）を引き取って、画面の図が入れ替わったら、数える（その画面の「元に戻す」・動かしかけの移動を、やめられるように）', async () => {
     const t = await openTab();
+    const t2 = await openTab();
     await ready(t);
+    await ready(t2);
     setNetwork(false);
     setOnline(false);
-    t.session.updateProject('p1', figure('前回の図'));
+    t.session.updateProject('p1', figure('閉じた画面の図'));
     await tick(100);
-    t.kill();
-    setNetwork(true);
-    setOnline(true);
-    fake.watchDelay = 300;                            // 送った図が、購読に届くのが遅れる（片付ける前に届く場合も、あとに届く場合も、数えない）
-    const t2 = await openTab();
-    await ready(t2);
-    await tick(30000);
-    expect(notesOf(P, 'p1')).toBe('前回の図');
-    expect(project(t2, 'p1')?.layout.notes).toBe('前回の図');
+    t.kill();                                         // 送る前に、閉じられた。t2 は、開いたまま
     expect(arrived(t2)).toBe(0);
-    expect(t2.notices).toEqual([]);
+    await tick(15000);                                // t2 が、残りを引き取る（圏外のまま）
+    expect(project(t2, 'p1')?.layout.notes).toBe('閉じた画面の図');
+    expect(arrived(t2)).toBe(1);
   });
 
   it('前回の残りを片付けるときに読み直した内容に、ほかの端末の図の変更が入っていたら、数える（購読には、同じ内容が、あとから届くだけなので）', async () => {
@@ -947,6 +1014,9 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
     expect(t2.notices[0]).toContain('前回送信前だった変更');
     expect(t2.stashes).toHaveLength(1);
     expect(t2.stashes[0].layout.notes).toBe('前回の図');
+    // 画面の図は、引き取ったとき（前回の図）と、反映せずに外したとき（ほかの端末の図）の 2 回、入れ替わった
+    expect(project(t2, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(arrived(t2)).toBe(2);
   });
 });
 

@@ -1198,7 +1198,7 @@ add('E11', '「元に戻す」は、ほかの端末の変更を消さない（�
   eq([countOf(p, 'pt-chair') - c0, countOf(p, 'pt-banner') - n0], [1, 1], '「元に戻す」で戻るのは、A のその後の変更だけ（椅子 ＋2 → ＋1。バナーは ＋1 のまま）');
 }, V3);
 
-add('E12', 'PC でレイアウトを開いたまま、あとからスマホで編集し、PC に戻って操作しても、スマホの変更は消えない（元に戻す・ドラッグ）', async ({ device: mk }) => {
+add('E12', 'PC でレイアウトを開いたまま、あとからスマホで編集し、PC に戻って操作しても、スマホの変更は消えない（「元に戻す」は効かない。そのあとのドラッグは、スマホの変更に重ねて保存される）', async ({ device: mk }) => {
   const { a, b, p0 } = await pcAndPhone(mk);
   const c0 = countOf(p0, 'pt-chair'), n0 = countOf(p0, 'pt-banner');
   const [nego1, nego2] = partsOf(p0, 'pt-nego');
@@ -1272,15 +1272,22 @@ add('E14', '続けて編集している間（保存の前）に、ほかの端�
   const { a, b, p0 } = await bothOnLayout(mk);
   const n0 = countOf(p0, 'pt-banner');
   await selectPart(a, '商談席1');
-  // A: 0.25 秒おきに、左右へ動かし続ける（入力が止まらないので、その間は保存されない）。B: その途中で、バナーを足す
-  const later = (async () => { await sleep(900); await b.getByRole('button', { name: 'バナースタンドを増やす' }).click(); })();
-  const t0 = Date.now();
-  for (let i = 0; Date.now() - t0 < 4500; i++) {
-    const btn = selPanel(a).getByRole('button', { name: i % 2 === 0 ? '右へ動かす' : '左へ動かす' });
-    if (await btn.count()) await btn.click();
-    await sleep(200);
-  }
-  await later;
+  // A: 0.15 秒おきに、左右へ動かし続ける（入力が止まらないので、その間は保存されない＝保存は、止まって 0.7 秒後）。
+  // 押すのは、画面の中のタイマー（検査の側から 1 回ずつ押すと、検査が遅い環境で、間があいて、保存されてしまう）
+  await a.evaluate(() => {
+    let i = 0;
+    window.__kklNudge = setInterval(() => {
+      document.querySelector(`.panel--sel button[aria-label="${i++ % 2 === 0 ? '右へ動かす' : '左へ動かす'}"]`)?.click();
+    }, 150);
+  });
+  await sleep(900);
+  // B: その途中で、バナーを足す
+  await b.getByRole('button', { name: 'バナースタンドを増やす' }).click();
+  await until(firstProject, (p) => countOf(p, 'pt-banner') === n0 + 1, 8000);
+  // A に届く（A は、まだ動かし続けている）
+  await until(() => notices(a), (xs) => xs.some((t) => t.includes('ほかの端末で変更されました')), 6000);
+  await sleep(600);
+  await a.evaluate(() => clearInterval(window.__kklNudge));
   await sleep(3500);
   const p = await firstProject();
   eq(countOf(p, 'pt-banner') - n0, 1, 'サーバーの図に、B の変更（バナー ＋1）が残っている');

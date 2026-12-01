@@ -45,10 +45,11 @@ export interface FakeState {
    */
   watchDelay: number;
   /**
-   * true にすると、自分の書き込みが、購読に届く前に、書き込みの結果だけが先に返る（届くのは、そのあと）。
-   * 実物の SDK は、先に購読へ届ける。順番が入れ替わっても、自分の変更を、ほかの端末の変更と取り違えないことを確かめるために使う。
+   * 購読に届くのを、一律に遅らせる時間（ミリ秒）。0 なら、すぐ届く。届く順番は、変えない。書き込みの結果（受理・拒否）は、遅らせない。
+   * 実物の SDK は、自分の書き込みを、結果が返るより先に、購読へ届ける。その順番が入れ替わっても（結果が先に返る・届く前に、次の書き込みを送る）、
+   * 自分の変更を、ほかの端末の変更と取り違えないことを確かめるために使う。
    */
-  echoLate: boolean;
+  echoDelay: number;
   /** まだ購読に届いていないドキュメントの、端末内の控えにある古い内容（null＝控えには無い） */
   stale: Map<string, Body | null>;
   legacy: LegacyData;
@@ -66,7 +67,7 @@ function fresh(): FakeState {
   return {
     server: new Map([[META, { formatVersion: FORMAT_VERSION, status: 'done' }]]), queue: [], listeners: new Set(), metaListeners: new Set(),
     waiters: new Set(), online: true, writeDelay: 40, readDelay: 40, access: { role: 'open', enforced: false }, metaCache: undefined,
-    rejectWrite: null, afterRead: null, afterCommit: null, watchDelay: 0, echoLate: false, stale: new Map(), legacy: emptyLegacy(), log: [],
+    rejectWrite: null, afterRead: null, afterCommit: null, watchDelay: 0, echoDelay: 0, stale: new Map(), legacy: emptyLegacy(), log: [],
     processing: false, emitScheduled: false, resetOk: true, resets: 0,
   };
 }
@@ -115,7 +116,13 @@ function emitNow(): void {
     }
     for (const id of [...l.last.keys()]) if (!view.has(id)) { l.last.delete(id); changes.push({ id, body: null, pending: false }); }
     const fromCache = !fake.online;
-    if (changes.length || !l.first || l.fromCache !== fromCache) { l.first = true; l.fromCache = fromCache; l.onNext(changes, { fromCache }); }
+    if (changes.length || !l.first || l.fromCache !== fromCache) {
+      l.first = true;
+      l.fromCache = fromCache;
+      // 届ける内容は、ここで決める。届けるのを遅らせる場合も、決めた順に届く（同じ時間だけ遅らせるので）
+      if (fake.echoDelay > 0) setTimeout(() => l.onNext(changes, { fromCache }), fake.echoDelay);
+      else l.onNext(changes, { fromCache });
+    }
   }
   for (const l of [...fake.metaListeners]) {
     const cur = fake.online ? fake.server.get(META) ?? null : fake.metaCache;
@@ -161,11 +168,10 @@ async function pump(): Promise<void> {
         fake.stale.delete(w.path);                          // 自分の書き込みが届いたドキュメントは、端末内の控えも最新になる
       }
       fake.log.push(`${code ? `REJECT(${code})` : 'ACK'} ${w.kind} ${w.path}`);
-      if (!fake.echoLate) emitNow();                        // 先に購読へ届き、そのあとで書き込みの結果が返る（SDK と同じ順）
+      emitNow();                                            // 先に購読へ届き、そのあとで書き込みの結果が返る（SDK と同じ順）
       w.settled = true;
       if (code) w.reject(err(code)); else w.resolve();
       for (const p of [...fake.waiters]) if (p.targets.every((t) => t.settled)) { fake.waiters.delete(p); p.resolve(); }
-      if (fake.echoLate) scheduleEmit();                    // 順番を入れ替える（echoLate）: 結果が先に返り、購読には、そのあとで届く
     }
   } finally {
     fake.processing = false;
@@ -174,7 +180,7 @@ async function pump(): Promise<void> {
 function enqueue(kind: Write['kind'], coll: string, id: string, data?: Body): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     fake.queue.push({ kind, path: `${coll}/${id}`, data: data === undefined ? undefined : { ...data }, resolve, reject, settled: false });
-    if (!fake.echoLate) scheduleEmit();
+    scheduleEmit();
     void pump();
   });
 }
