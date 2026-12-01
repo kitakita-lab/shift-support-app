@@ -783,6 +783,595 @@ add('E12', '以前の版のアプリ（Version 2 まで）で出力済みだっ�
   ok(/V1（2026-11-01）、V2（[\d-]+）/.test(await issuedText(page)), `出力履歴: ${await issuedText(page)}`);
 });
 
+// F. 提出用の図（Version 6: 区画・動線・柱・電源・設置不可、凡例・制作表記・寸法の確認状況、画像の出力、ファイルでの受け渡し）
+const figTexts = (page) => page.locator('svg.layout-svg text').allTextContents();
+const envKinds = (page) => page.locator('.editor__envgrid tbody tr td:nth-child(2)').allInnerTexts();
+/** 周辺環境の表の行を、種別の表示（例: 区画（コンテンツ）・動線）で探す */
+const envRow = (page, kind) => page.locator('.editor__envgrid tbody tr', { has: page.locator('.grid__ro', { hasText: kind }) });
+async function download(page, action) {
+  const [dl] = await Promise.all([page.waitForEvent('download'), action()]);
+  const chunks = [];
+  for await (const c of await dl.createReadStream()) chunks.push(c);
+  return { name: dl.suggestedFilename(), bytes: Buffer.concat(chunks) };
+}
+/** サンプルを読み込み、新しい案件（会場はラソラ札幌。体裁あり）を作って、レイアウトを開く */
+async function newLayout(page, name = '冬の案件') {
+  await loadSample(page);
+  await page.getByRole('button', { name: '＋ 新しい案件' }).first().click();
+  await page.waitForSelector('.sheettabs');
+  await page.locator('table.kv tr', { hasText: '案件名' }).locator('input').fill(name);
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('svg.layout-svg');
+}
+const envLayer = (page) => page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+/** 案件一覧から、名前で案件を開く（タブを切り替えると一覧に戻るので、開き直すときに使う） */
+async function openProject(page, name) {
+  await tab(page, '案件');
+  await page.locator('.grid tbody tr', { hasText: name }).first().getByRole('button', { name: '開く', exact: true }).click();
+  await page.waitForSelector('.sheettabs');
+}
+/** 画像にする前の SVG（アプリが画像化に使った文字列）を覚えておく仕掛け。出力の中身を、文字として確かめるため */
+async function captureSvg(page) {
+  await page.evaluate(() => {
+    window.__svgs = [];
+    const orig = URL.createObjectURL.bind(URL);
+    URL.createObjectURL = (b) => {
+      if (b instanceof Blob && b.type === 'image/svg+xml') b.text().then((t) => window.__svgs.push(t));
+      return orig(b);
+    };
+  });
+}
+
+add('F1', '新しい案件の図には、「配置イメージ・寸法未確認」と制作表記が入り、縮尺は入らない。サンプルの案件は従来の図のまま', async ({ page }) => {
+  await newLayout(page);
+  const t = await figTexts(page);
+  ok(t.includes('配置イメージ・寸法未確認'), `寸法未確認の表示が無い: ${t.slice(0, 6)}`);
+  ok(t.includes('寸法：未確認／配置イメージです。縮尺は正確ではありません'), '図の下の、寸法の確認状況');
+  ok(t.includes('企画・運営設計：KitaKita Lab'), '制作表記');
+  eq(await page.locator('[data-testid="figure-scale"]').count(), 0, 'スケールバー（未確認なので出ない）');
+  ok(t.some((x) => x.startsWith('冬の案件｜ラソラ札幌 イベント配置図 V1')), `タイトル: ${t[0]}`);
+  eq(await page.locator('.panel--notes input.full').inputValue(), '', 'タイトル下の注記（体裁ありは空から）');
+  // サンプルの案件（体裁なし）は、凡例・制作表記・寸法の表示が無い
+  await page.getByRole('button', { name: '← 案件一覧' }).click();
+  await openTarget(page);
+  await sheet(page, 'レイアウト');
+  const s = await figTexts(page);
+  ok(!s.some((x) => /凡例|寸法：|企画・運営設計|配置イメージ/.test(x)), `サンプルの図に体裁が入っている: ${s.filter((x) => /凡例|寸法|企画/.test(x))}`);
+  eq(await page.locator('[data-testid="finish-enable"]').count(), 1, '「提出用の体裁を有効にする」ボタン');
+});
+
+add('F2', '体裁なしの案件で「提出用の体裁を有効にする」と、凡例・制作表記・寸法の確認状況が入る。出力済みなら次の版になる', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await exportPdf(page);
+  ok((await versionText(page)).includes('V1（出力済み'), `出力前提: ${await versionText(page)}`);
+  await page.locator('[data-testid="finish-enable"]').click();
+  const v = await until(() => versionText(page), (x) => x.includes('V2'));
+  ok(v.includes('現在の版 V2（未出力）'), `体裁を有効にした後の版: ${v}`);
+  const t = await figTexts(page);
+  ok(t.includes('凡例') && t.includes('テーブル') && t.includes('参加者席') && t.includes('椅子（商談・待合など）') && t.includes('バナー・POP'), `凡例: ${t.filter((x) => x.length < 14).slice(-16)}`);
+  ok(t.includes('企画・運営設計：KitaKita Lab') && t.includes('配置イメージ・寸法未確認'), '制作表記と寸法の表示');
+  ok(!t.includes('配置確認用・縮尺なし／実寸・通路幅・防災条件は未確認'), '体裁なしの頃の決まり文句の注記が残っている');
+  // 元に戻すと、体裁なしの図に戻る
+  await page.getByRole('button', { name: /元に戻す/ }).first().click();
+  ok(!(await figTexts(page)).includes('凡例'), '元に戻しても凡例が残っている');
+});
+
+add('F3', '区画・動線・柱・電源・設置不可を追加でき、図と凡例に出る。区画は名前と色を変えられ、会場区画のすぐ後ろに入る', async ({ page }) => {
+  await newLayout(page);
+  await envLayer(page);
+  const before = await envKinds(page);
+  for (const name of ['＋ 区画', '＋ 動線', '＋ 柱', '＋ 電源', '＋ 設置不可']) await page.getByRole('button', { name, exact: true }).click();
+  const kinds = await envKinds(page);
+  eq(kinds.length, before.length + 5, '周辺環境の数');
+  eq(kinds.slice(-4), ['動線', '柱', '電源', '設置不可'], '末尾に足される種別');
+  const zi = kinds.indexOf('区画（コンテンツ）');
+  eq(kinds[zi - 1], '会場区画', `区画の位置（会場区画のすぐ後ろ）: ${kinds}`);
+  ok(zi < kinds.indexOf('周辺店舗'), '区画は、周辺店舗・文字より前（奥）');
+  const row = envRow(page, '区画（コンテンツ）');
+  await row.locator('[data-c="label"]').fill('ワークショップ');
+  await row.locator('[data-c="sublabel"]').fill('運営：テスト');
+  await row.locator('select[data-c="tone"]').selectOption('pink');
+  const t = await until(() => figTexts(page), (x) => x.includes('ワークショップ'));
+  ok(t.includes('ワークショップ') && t.includes('運営：テスト'), `区画の名前が図に無い: ${t.slice(-20)}`);
+  for (const w of ['参加者の動線', '柱', '電源', '設置不可', '通路', '入口']) ok(t.includes(w), `凡例に「${w}」が無い`);
+  eq(await page.locator('svg.layout-svg ellipse').count(), 1, '柱（円）');
+  eq(await page.locator('svg.layout-svg pattern#kkl-hatch').count(), 1, '設置不可の斜線');
+  // 動線の矢印の向きを変えられる
+  const flow = envRow(page, '動線');
+  eq(await flow.locator('select[data-c="dir"]').inputValue(), 'right', '動線の向きの初期値');
+  await flow.locator('select[data-c="dir"]').selectOption('down');
+  // 再読み込みしても残る
+  await sleep(1200);
+  await page.reload();
+  await openProject(page, '冬の案件');
+  await sheet(page, 'レイアウト');
+  await envLayer(page);
+  eq(await until(() => envKinds(page), (k) => k.length === kinds.length), kinds, '再読み込み後の周辺環境（再読み込みの前と同じ並び）');
+  eq(await envRow(page, '動線').locator('select[data-c="dir"]').inputValue(), 'down', '再読み込み後の動線の向き');
+  ok((await figTexts(page)).includes('ワークショップ'), '再読み込み後の区画の名前');
+});
+
+add('F4', '「会場雛形として保存」で区画・動線は雛形に入らず、「読み込み直す」でも区画・動線は消えない', async ({ page }) => {
+  await newLayout(page);
+  await envLayer(page);
+  for (const name of ['＋ 区画', '＋ 動線', '＋ 柱']) await page.getByRole('button', { name, exact: true }).click();
+  await envRow(page, '区画（コンテンツ）').locator('[data-c="label"]').fill('残る区画');
+  const n = (await envKinds(page)).length;
+  await page.getByRole('button', { name: 'この周辺環境を会場雛形として保存' }).click();
+  await tab(page, '会場');
+  eq(await page.locator('.grid tbody tr').first().locator('td').nth(4).innerText(), String(n - 2), '雛形の要素数（区画・動線を除く。柱は入る）');
+  // 雛形を読み込み直しても、区画・動線は残る
+  await openProject(page, '冬の案件');
+  await sheet(page, 'レイアウト');
+  await envLayer(page);
+  await page.getByRole('button', { name: '会場雛形を読み込み直す' }).click();
+  const kinds = await envKinds(page);
+  eq(kinds.length, n, '読み込み直した後の周辺環境の数');
+  ok(kinds.includes('区画（コンテンツ）') && kinds.includes('動線'), `区画・動線が消えた: ${kinds}`);
+  ok((await figTexts(page)).includes('残る区画'), '区画の名前');
+  // 同じ会場で新しく作る案件には、柱は入るが、区画・動線は入らない
+  await page.getByRole('button', { name: /案件一覧/ }).first().click();
+  await page.getByRole('button', { name: '＋ 新しい案件' }).first().click();
+  await sheet(page, 'レイアウト');
+  await envLayer(page);
+  const fresh = await envKinds(page);
+  ok(fresh.includes('柱') && !fresh.includes('区画（コンテンツ）') && !fresh.includes('動線'), `新しい案件の周辺環境: ${fresh}`);
+});
+
+add('F5', '寸法の確認状況を「確認済み」にすると、縮尺（スケールバー）が入り、「未確認」の表示が消える。一部確認では縮尺は入らない', async ({ page }) => {
+  await newLayout(page);
+  const dim = page.locator('[data-testid="finish-dimension"]');
+  eq(await dim.inputValue(), 'unconfirmed', '初期値');
+  eq(await page.locator('[data-testid="finish-note"]').count(), 0, '未確認の間は、確認の根拠の欄を出さない');
+  await dim.selectOption('partial');
+  await page.locator('[data-testid="finish-note"]').fill('間口のみ確認');
+  let t = await until(() => figTexts(page), (x) => x.includes('一部の寸法は未確認'));
+  ok(t.includes('一部の寸法は未確認') && t.includes('寸法：一部確認／未確認の箇所があります。縮尺は参考です（間口のみ確認）'), `一部確認: ${t.slice(-4)}`);
+  eq(await page.locator('[data-testid="figure-scale"]').count(), 0, 'スケールバー（一部確認では出ない）');
+  await dim.selectOption('confirmed');
+  t = await until(() => figTexts(page), (x) => x.includes('寸法：確認済み（間口のみ確認）'));
+  ok(t.includes('寸法：確認済み（間口のみ確認）'), `確認済み: ${t.slice(-6)}`);
+  eq(await page.locator('[data-testid="figure-scale"]').count(), 1, 'スケールバー');
+  ok(!t.some((x) => x.includes('未確認')), `「未確認」が残っている: ${t.filter((x) => x.includes('未確認'))}`);
+  // 制作表記・凡例
+  await page.locator('[data-testid="finish-credit"]').fill('');
+  await until(() => page.locator('[data-testid="figure-credit"]').count(), (c) => c === 0);
+  eq(await page.locator('[data-testid="figure-credit"]').count(), 0, '制作表記を空にすると、図から消える');
+  await page.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
+  eq(await page.locator('[data-testid="figure-legend"]').count(), 1, '凡例');
+  await page.locator('[data-testid="finish-legend"]').uncheck();
+  eq(await page.locator('[data-testid="figure-legend"]').count(), 0, '凡例を入れない');
+  // 会場雛形として保存すると、寸法の確認状況が会場に残り、次の案件に引き継がれる
+  await envLayer(page);
+  await page.getByRole('button', { name: 'この周辺環境を会場雛形として保存' }).click();
+  await page.getByRole('button', { name: /案件一覧/ }).first().click();
+  await page.getByRole('button', { name: '＋ 新しい案件' }).first().click();
+  await sheet(page, 'レイアウト');
+  eq(await page.locator('[data-testid="finish-dimension"]').inputValue(), 'confirmed', '次の案件の寸法の確認状況');
+  eq(await page.locator('[data-testid="finish-credit"]').inputValue(), '企画・運営設計：KitaKita Lab', '次の案件の制作表記（初期値）');
+});
+
+add('F6', '画像（PNG）をダウンロードできる。保存名は PDF と同じで拡張子だけが違い、出力すると「出力済み」になる', async ({ page }) => {
+  await newLayout(page);
+  await page.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
+  const png = await download(page, () => page.locator('[data-testid="export-png"]').click());
+  eq(png.name, '冬の案件_ラソラ札幌_イベント配置図_V1.png', '保存名');
+  eq([...png.bytes.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'PNG の先頭');
+  const [w, h] = [png.bytes.readUInt32BE(16), png.bytes.readUInt32BE(20)];
+  eq(w, 3000, '画像の幅（余白込み）');
+  ok(h > 2000 && h < 3600 && w * h <= 12_000_000, `画像の高さ: ${h}`);
+  ok(png.bytes.length > 30_000, `画像が小さすぎます（${png.bytes.length} バイト）`);
+  const v = await until(() => versionText(page), (x) => x.includes('出力済み'));
+  ok(v.includes('V1（出力済み'), `出力後の版: ${v}`);
+  ok((await page.locator('[data-testid="exported"]').innerText()).includes('冬の案件_ラソラ札幌_イベント配置図_V1.png'), '保存したファイルの案内');
+  // 続けて PDF を出しても、同じ版のまま（同じ図）
+  const pdf = await exportPdf(page);
+  eq(pdf.name, '冬の案件_ラソラ札幌_イベント配置図_V1.pdf', 'PDF の保存名');
+  ok((await versionText(page)).includes('V1（出力済み'), '同じ図の再出力で版が上がった');
+  // 図に手を入れると、案内は消え、次の版になる
+  await page.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
+  await until(() => page.locator('[data-testid="exported"]').count(), (c) => c === 0);
+  eq(await page.locator('[data-testid="exported"]').count(), 0, '図を変えた後の案内');
+  ok((await versionText(page)).includes('V2'), '編集後の版');
+});
+
+add('F7', '出力する図（PDF・PNG の元になる SVG）に、選択枠・補助グリッドと、内部情報（金額・メモ・スタッフ名・パーツの名称）が入らない', async ({ page }) => {
+  await setup(page);
+  // 内部の欄に目印を入れる（メモ・スタッフ名・パーツの名称）
+  await page.locator('table.kv tr', { hasText: 'メモ' }).locator('input').fill('内部メモLEAK');
+  await tab(page, 'スタッフ');
+  await page.locator('[data-c="name"]').first().fill('担当LEAK');
+  await tab(page, 'パーツ');
+  await page.locator('[data-c="name"]').first().fill('テーブルLEAK仕入れ値');
+  await tab(page, '案件');
+  await openTarget(page);
+  // この案件の試算に出ている金額（1 万円以上）を覚えておく。図に、同じ数が出ていないことを確かめるため
+  const amounts = [...new Set(Object.values(await readEstimate(page)).map(yenNum).filter((n) => Number.isFinite(n) && Math.abs(n) >= 10000).map((n) => Math.abs(n)))];
+  ok(amounts.length >= 3, `前提: 試算に金額が出ている（${amounts}）`);
+  await sheet(page, 'レイアウト');
+  await page.locator('[data-testid="finish-enable"]').click();
+  await page.locator('.toolbar select').selectOption('50');                               // 補助グリッドを出す
+  // テーブルを選ぶ（選択枠が出る）。椅子が重なっていることがあるので、テーブルの左上の角を押す
+  const table = await page.locator('svg.layout-svg rect[rx="3"]').first().boundingBox();
+  await page.mouse.click(table.x + 4, table.y + 4);
+  ok(await page.locator('svg.layout-svg [data-noexport]').count() >= 2, '前提: 画面には選択枠と補助グリッドが出ている');
+  await captureSvg(page);
+  await exportPdf(page);
+  await download(page, () => page.locator('[data-testid="export-png"]').click());
+  const svgs = await until(() => page.evaluate(() => window.__svgs), (x) => x.length >= 2);
+  eq(svgs.length, 2, '画像にした SVG の数（PDF・PNG）');
+  for (const svg of svgs) {
+    ok(!svg.includes('data-noexport'), '編集用の表示（選択枠・補助グリッド）が出力に入っている');
+    ok(!svg.includes('#1a73e8'), '選択枠の色が出力に入っている');
+    ok(!/LEAK|仕入れ値|スタッフ|¥|円/.test(svg), `内部情報が出力に入っている: ${/LEAK|仕入れ値|スタッフ|¥|円/.exec(svg)}`);
+    // 金額は、桁区切りあり・なしの両方で探す。前後が数字・小数点のもの（座標の一部）は数えない
+    for (const n of amounts) {
+      const re = new RegExp(`(?<![\\d.,])(?:${n}|${n.toLocaleString('en-US')})(?![\\d,]|\\.\\d)`);
+      ok(!re.test(svg), `試算の金額（${n}）が出力に入っている`);
+    }
+    ok(svg.includes('凡例') && svg.includes('企画・運営設計：KitaKita Lab') && svg.includes('ラソラ札幌'), '図の中身（凡例・制作表記・会場名）');
+  }
+});
+
+add('F8', 'レイアウトを書き出して別の案件に読み込むと、同じ配置になる。「元に戻す」で読み込む前に戻る', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await envLayer(page);
+  await page.getByRole('button', { name: '＋ 区画', exact: true }).click();
+  await envRow(page, '区画（コンテンツ）').locator('[data-c="label"]').fill('持ち運ぶ区画');
+  const srcKinds = await envKinds(page);
+  const file = await download(page, () => page.locator('[data-testid="file-export"]').click());
+  eq(file.name, 'レイアウト_ikyu_ラソラ札幌.json', '保存名');
+  const json = JSON.parse(file.bytes.toString('utf8'));
+  eq([json.format, json.kind, json.layout.items.length, json.parts.length], ['kkl-layout-file', 'layout', 42, 11], 'ファイルの中身（種類・パーツの数・パーツの種類の数）');
+  ok(!/unitCost|stockQty|memo|feePerDay|"id"/.test(file.bytes.toString('utf8')), 'ファイルに内部の項目が入っている');
+  // パーツマスタの名称（自由に書ける内部の名前）は入らない。入るのは、図に出る表示名だけ
+  ok(json.parts.every((p) => !('name' in p)) && !/パーテーション区画|POPパネル|アイキャッチ台|テーブル 150/.test(file.bytes.toString('utf8')), 'ファイルに、パーツマスタの名称が入っている');
+  ok(json.parts.some((p) => p.shortName === '登録スペース') && json.parts.some((p) => p.shortName === 'アイキャッチ'), `表示名: ${json.parts.map((p) => p.shortName)}`);
+  // パーツの照合用の値（同じデータの中で、元のパーツに戻すため）は、内部の ID の要約値。ID そのもの（pt-table など）は入らない
+  ok(json.parts.every((p) => /^[0-9a-f]{14}$/.test(p.ref)) && !/pt-[a-z]/.test(file.bytes.toString('utf8')), 'ファイルに、パーツの内部の ID が入っている');
+  // 新しい案件に読み込む
+  await page.getByRole('button', { name: /案件一覧/ }).first().click();
+  await page.getByRole('button', { name: '＋ 新しい案件' }).first().click();
+  await sheet(page, 'レイアウト');
+  eq(await partCount(page, 'pt-table'), 0, '読み込む前のテーブルの数');
+  await page.locator('[data-testid="file-input"]').setInputFiles({ name: file.name, mimeType: 'application/json', buffer: file.bytes });
+  await until(() => partCount(page, 'pt-table'), (c) => c === 6);
+  eq([await partCount(page, 'pt-table'), await partCount(page, 'pt-chair'), await partCount(page, 'pt-chair-other')], [6, 16, 6], '読み込んだ後のパーツの数');
+  ok(dialogs.some((d) => d.includes('この案件のレイアウトとして読み込みます') && d.includes('パーツ 42 個') && d.includes('未確認事項・提出用の体裁（寸法の確認状況を含む）も、ファイルの内容になります')), `確認の文: ${dialogs.slice(-1)}`);
+  ok(!dialogs.some((d) => d.includes('単価 0 円で足します')), '同じパーツがマスタにあるのに、足そうとしている');
+  ok((await figTexts(page)).includes('持ち運ぶ区画'), '区画の名前');
+  await envLayer(page);
+  eq(await envKinds(page), srcKinds, '周辺環境の並び');
+  // 元に戻す
+  await page.getByRole('button', { name: /元に戻す/ }).first().click();
+  await page.getByRole('button', { name: 'パーツ配置' }).click();
+  eq(await partCount(page, 'pt-table'), 0, '元に戻した後のテーブルの数');
+});
+
+add('F9', '壊れたファイル・別の種類のファイルは読み込まない（配置は変わらず、理由が表示される）', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const n0 = await partCount(page, 'pt-table');
+  const good = JSON.parse((await download(page, () => page.locator('[data-testid="file-export"]').click())).bytes.toString('utf8'));
+  const tryFile = async (text, expect) => {
+    const before = dialogs.length;
+    await page.locator('[data-testid="file-input"]').setInputFiles({ name: 'x.json', mimeType: 'application/json', buffer: Buffer.from(text) });
+    const msg = await until(() => dialogs[before], (x) => !!x);
+    ok(msg && msg.includes(expect), `「${expect}」と表示されない: ${msg}`);
+    eq(dialogs.length, before + 1, '確認（読み込みますか）まで進んでいる');
+    eq(await partCount(page, 'pt-table'), n0, '配置が変わった');
+  };
+  await tryFile('これは JSON ではない', 'JSON 形式ではありません');
+  await tryFile(JSON.stringify({ projects: [], venues: [] }), 'このアプリのレイアウトファイルではありません');
+  await tryFile(JSON.stringify({ ...good, version: 9 }), '新しい版のアプリ');
+  const broken = JSON.parse(JSON.stringify(good));
+  broken.layout.items[3].x = 'abc';
+  await tryFile(JSON.stringify(broken), '配置 4 件目の位置');
+  const unknown = JSON.parse(JSON.stringify(good));
+  unknown.layout.env[0].kind = 'tree';
+  await tryFile(JSON.stringify(unknown), '周辺環境 1 件目の種別');
+});
+
+add('F10', '会場の雛形をファイルで受け渡す: 既存の会場の行に読み込み、会場名・会場費・別名は変わらない。区画・パーツは雛形に入らない', async ({ page, dialogs }) => {
+  await setup(page);
+  // 案件のレイアウト（区画つき）を書き出す
+  await sheet(page, 'レイアウト');
+  await envLayer(page);
+  await page.getByRole('button', { name: '＋ 区画', exact: true }).click();
+  const layoutFile = await download(page, () => page.locator('[data-testid="file-export"]').click());
+  // 会場を 1 件足し、その行の雛形に読み込む
+  await tab(page, '会場');
+  await page.getByRole('button', { name: '＋ 会場を追加' }).click();
+  const rows = page.locator('section > .grid-wrap').first().locator('tbody tr');
+  await rows.nth(1).locator('[data-c="name"]').fill('北街モール（中央広場）');
+  await rows.nth(1).locator('[data-c="feePerDay"]').fill('12345');
+  await rows.nth(1).locator('[data-c="reportNames"]').fill('北街モール中央広場');
+  await rows.nth(1).getByRole('button', { name: '雛形を編集' }).click();
+  await page.locator('[data-testid="file-input"]').setInputFiles({ name: layoutFile.name, mimeType: 'application/json', buffer: layoutFile.bytes });
+  await until(() => rows.nth(1).locator('td').nth(4).innerText(), (x) => x === '17');
+  eq(await rows.nth(1).locator('td').nth(4).innerText(), '17', '雛形の要素数（区画を除く 17 個）');
+  ok(dialogs.some((d) => d.includes('会場「北街モール（中央広場）」の雛形として読み込みます') && d.includes('区画・動線・パーツ（43 個）は、雛形には入れません') && d.includes('会場名・会場費・別名は変わりません')), `確認の文: ${dialogs.slice(-1)}`);
+  // ファイルの会場名（ラソラ札幌）が、読み込み先の会場と違うことを、先頭で知らせる
+  ok(dialogs.some((d) => d.startsWith('⚠ ファイルの会場名は「ラソラ札幌」で、読み込み先の会場「北街モール（中央広場）」と違います')), `会場名が違うときの知らせ: ${dialogs.slice(-1)}`);
+  eq([await rows.nth(1).locator('[data-c="name"]').inputValue(), await rows.nth(1).locator('[data-c="feePerDay"]').inputValue(), await rows.nth(1).locator('[data-c="reportNames"]').inputValue()],
+    ['北街モール（中央広場）', '12345', '北街モール中央広場'], '会場名・会場費・別名');
+  eq(await rows.count(), 2, '会場の数（読み込みで会場は増えない）');
+  // 会場情報を足して、雛形として書き出す → 中身を確かめる
+  await page.getByRole('button', { name: '＋ 会場情報を追加' }).click();
+  const fact = page.locator('[data-testid="venue-facts"] tbody tr').first();
+  await fact.locator('[data-c="label"]').fill('面積');
+  await fact.locator('[data-c="value"]').fill('約100㎡');
+  await fact.locator('select[data-c="basis"]').selectOption('official');
+  await fact.locator('[data-c="source"]').fill('施設の案内');
+  const tpl = await download(page, () => page.locator('[data-testid="file-export"]').click());
+  eq(tpl.name, '会場雛形_北街モール（中央広場）.json', '雛形の保存名');
+  const json = JSON.parse(tpl.bytes.toString('utf8'));
+  eq([json.kind, json.name, json.layout.env.length, json.layout.items.length, json.parts.length], ['venue-template', '北街モール（中央広場）', 17, 0, 0], '雛形のファイルの中身');
+  eq(json.facts, [{ label: '面積', value: '約100㎡', basis: 'official', source: '施設の案内', checkedAt: '' }], '会場情報');
+  ok(!/12345|北街モール中央広場|feePerDay|reportNames|memo/.test(tpl.bytes.toString('utf8')), '雛形のファイルに、会場費・別名が入っている');
+  ok((await page.locator('[data-testid="file-hint"]').innerText()).includes('会場情報の「出典・メモ」も入る'), 'ファイルに入るものの案内');
+  // 会場情報つきの雛形のファイルを、3 件目の会場（雛形は空・会場情報が 1 件ある）に読み込む
+  await rows.nth(1).getByRole('button', { name: '閉じる' }).click();
+  await page.getByRole('button', { name: '＋ 会場を追加' }).click();
+  await rows.nth(2).locator('[data-c="name"]').fill('南港アウトレット ゲート前');
+  await rows.nth(2).getByRole('button', { name: '雛形を編集' }).click();
+  const facts = page.locator('[data-testid="venue-facts"] tbody tr');
+  await page.getByRole('button', { name: '＋ 会場情報を追加' }).click();
+  await facts.first().locator('[data-c="label"]').fill('電源');
+  await facts.first().locator('[data-c="value"]').fill('2 口');
+  eq(await rows.nth(2).locator('td').nth(4).innerText(), '0', '読み込む前の雛形の要素数');
+  let before = dialogs.length;
+  await page.locator('[data-testid="file-input"]').setInputFiles({ name: tpl.name, mimeType: 'application/json', buffer: tpl.bytes });
+  await until(() => rows.nth(2).locator('td').nth(4).innerText(), (x) => x === '17');
+  // 雛形と会場情報の両方が入っている（別々に更新すると、「この端末だけのデータ」では、会場情報の更新が雛形の更新を消していた）
+  eq(await rows.nth(2).locator('td').nth(4).innerText(), '17', '読み込んだ後の雛形の要素数（会場情報と一緒に読み込んでも、雛形が入る）');
+  eq(await facts.count(), 2, '会場情報の数（いまの 1 件を残して、ファイルの 1 件を足す）');
+  eq([await facts.nth(0).locator('[data-c="value"]').inputValue(), await facts.nth(1).locator('[data-c="value"]').inputValue()], ['2 口', '約100㎡'], '会場情報（いまの行が先・足した行が後）');
+  ok(dialogs[before].includes('会場情報 1 件を、いまの会場情報に足します') && dialogs[before].includes('「元に戻す」では戻りません'), `確認の文: ${dialogs[before]}`);
+  // 同じファイルをもう一度読み込んでも、会場情報は増えない
+  before = dialogs.length;
+  await page.locator('[data-testid="file-input"]').setInputFiles({ name: tpl.name, mimeType: 'application/json', buffer: tpl.bytes });
+  await until(() => dialogs.length, (n) => n > before);
+  await sleep(300);
+  eq(await facts.count(), 2, '同じファイルを 2 回読み込んだ後の会場情報の数');
+  ok(!dialogs[before].includes('会場情報'), `2 回目の確認の文（足す会場情報が無い）: ${dialogs[before]}`);
+  // 「元に戻す」を 2 回押すと、雛形は読み込む前（空）に戻る。会場情報は、そのまま残る
+  await page.getByRole('button', { name: /元に戻す/ }).first().click();
+  await page.getByRole('button', { name: /元に戻す/ }).first().click();
+  await until(() => rows.nth(2).locator('td').nth(4).innerText(), (x) => x === '0');
+  eq([await rows.nth(2).locator('td').nth(4).innerText(), await facts.count()], ['0', 2], '元に戻した後の、雛形の要素数と会場情報の数');
+  // 再読み込みしても、会場情報は残る
+  await sleep(1200);
+  await page.reload();
+  await tab(page, '会場');
+  await page.locator('section > .grid-wrap').first().locator('tbody tr').nth(1).getByRole('button', { name: '雛形を編集' }).click();
+  eq(await page.locator('[data-testid="venue-facts"] tbody tr').first().locator('[data-c="value"]').inputValue(), '約100㎡', '再読み込み後の会場情報');
+  eq(await page.locator('[data-testid="venue-facts"] tbody tr').first().locator('select[data-c="basis"]').inputValue(), 'official', '再読み込み後の根拠');
+});
+
+add('F11', '会場の未確認事項と寸法の確認状況は、雛形に書いておくと、その会場で新しく作る案件に引き継がれる', async ({ page }) => {
+  await loadSample(page);
+  await tab(page, '会場');
+  await page.locator('section > .grid-wrap').first().locator('tbody tr').first().getByRole('button', { name: '雛形を編集' }).click();
+  await page.locator('.panel--notes textarea').fill('区画の寸法\n柱の位置');
+  await page.locator('[data-testid="finish-enable"]').click();
+  await page.locator('[data-testid="finish-dimension"]').selectOption('partial');
+  await page.locator('[data-testid="finish-note"]').fill('間口のみ');
+  const t = await until(() => figTexts(page), (x) => x.includes('一部の寸法は未確認'));
+  ok(t.includes('一部の寸法は未確認') && t.includes('・柱の位置'), `雛形の図: ${t.slice(-6)}`);
+  eq(await page.locator('[data-testid="finish-credit"]').count(), 0, '雛形の編集では、制作表記の欄を出さない');
+  await tab(page, '案件');
+  await page.getByRole('button', { name: '＋ 新しい案件' }).first().click();
+  await sheet(page, 'レイアウト');
+  eq(await page.locator('.panel--notes textarea').inputValue(), '区画の寸法\n柱の位置', '新しい案件の未確認事項');
+  eq([await page.locator('[data-testid="finish-dimension"]').inputValue(), await page.locator('[data-testid="finish-note"]').inputValue()], ['partial', '間口のみ'], '新しい案件の寸法の確認状況');
+  // 既存の案件（サンプル）は変わらない
+  await page.getByRole('button', { name: /案件一覧/ }).first().click();
+  await openTarget(page);
+  await sheet(page, 'レイアウト');
+  ok(!(await page.locator('.panel--notes textarea').inputValue()).includes('柱の位置'), '既存の案件の未確認事項が変わった');
+  // 会場が 2 件以上あるときは、案件を、会場を選ばずに作る。あとから会場を選んだ時点で、同じように引き継ぐ
+  await tab(page, '会場');
+  await page.getByRole('button', { name: '＋ 会場を追加' }).click();
+  await page.locator('section > .grid-wrap').first().locator('tbody tr').nth(1).locator('[data-c="name"]').fill('北街モール（東口前）');
+  await tab(page, '案件');
+  await page.getByRole('button', { name: '＋ 新しい案件' }).first().click();
+  await page.waitForSelector('.sheettabs');
+  eq(await page.locator('[data-testid="venue-select"]').inputValue(), '', '会場が 2 件あるときの、新しい案件の会場（未選択）');
+  await sheet(page, 'レイアウト');
+  eq([await page.locator('.panel--notes textarea').inputValue(), await page.locator('[data-testid="finish-dimension"]').inputValue()], ['', 'unconfirmed'], '会場を選ぶ前');
+  await page.locator('.panel--notes textarea').fill('搬入の時間');
+  await sheet(page, '基本情報');
+  await page.locator('[data-testid="venue-select"]').selectOption({ label: 'ラソラ札幌' });
+  await sheet(page, 'レイアウト');
+  eq(await page.locator('.panel--notes textarea').inputValue(), '搬入の時間\n区画の寸法\n柱の位置', '会場を選んだ後の未確認事項（案件の行を残して、会場の行を足す）');
+  eq([await page.locator('[data-testid="finish-dimension"]').inputValue(), await page.locator('[data-testid="finish-note"]').inputValue()], ['partial', '間口のみ'], '会場を選んだ後の寸法の確認状況');
+  // 寸法の確認状況を記録していない会場に変えると、「未確認」に戻る（前の会場の確認を、別の会場の図に残さない）
+  await sheet(page, '基本情報');
+  await page.locator('[data-testid="venue-select"]').selectOption({ label: '北街モール（東口前）' });
+  await sheet(page, 'レイアウト');
+  eq(await page.locator('[data-testid="finish-dimension"]').inputValue(), 'unconfirmed', '確認状況の無い会場に変えた後');
+  ok((await figTexts(page)).includes('配置イメージ・寸法未確認'), '「配置イメージ・寸法未確認」の表示');
+});
+
+add('F12', 'スマホ幅でも、区画の追加・体裁の設定・画像の出力ができ、図が画面の幅に収まる', async ({ page }) => {
+  await loadSample(page);
+  await page.getByRole('button', { name: '＋ 新しい案件' }).first().click();
+  await page.waitForSelector('.sheettabs');
+  await sheet(page, 'レイアウト');
+  await envLayer(page);
+  await page.getByRole('button', { name: '＋ 区画', exact: true }).click();
+  ok((await figTexts(page)).includes('区画名'), '区画が図に無い');
+  await page.locator('[data-testid="finish-dimension"]').selectOption('confirmed');
+  eq(await page.locator('[data-testid="figure-scale"]').count(), 1, 'スケールバー');
+  const png = await download(page, () => page.locator('[data-testid="export-png"]').click());
+  ok(png.name.endsWith('.png') && png.bytes.length > 20_000, `画像: ${png.name} ${png.bytes.length}`);
+  const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  ok(over <= 1, `画面が横にはみ出しています（${over}px）`);
+  const box = await page.locator('svg.layout-svg').boundingBox();
+  ok(box.width <= 390 && box.width >= 340, `図の幅: ${box.width}`);
+}, { viewport: { width: 390, height: 844 } });
+
+add('F13', '幅の狭い図・長い根拠・長い制作表記でも、「寸法未確認」の表示・寸法の確認状況・制作表記が、図の外にはみ出さない（実際の字形で測る）', async ({ page }) => {
+  await newLayout(page);
+  await envLayer(page);
+  const inside = async (label) => {
+    const r = await page.evaluate(() => {
+      const svg = document.querySelector('svg.layout-svg');
+      const vb = svg.viewBox.baseVal;
+      const box = (sel) => { const el = svg.querySelector(sel); if (!el) return null; const b = el.getBBox(); return [b.x, b.x + b.width, b.y, b.y + b.height]; };
+      return { vb: [vb.x, vb.x + vb.width, vb.y, vb.y + vb.height], badge: box('[data-testid="figure-dimension-badge"]'), dim: box('[data-testid="figure-dimension"]'), note: box('[data-testid="figure-dimension-note"]'), credit: box('[data-testid="figure-credit"]'), scale: box('[data-testid="figure-scale"]') };
+    });
+    for (const k of ['badge', 'dim', 'note', 'credit', 'scale']) {
+      const b = r[k];
+      if (!b) continue;
+      ok(b[0] >= r.vb[0] - 0.5 && b[1] <= r.vb[1] + 0.5 && b[2] >= r.vb[2] - 0.5 && b[3] <= r.vb[3] + 0.5, `${label}: ${k} が図の外にはみ出しています（${b.map(Math.round)}／図 ${r.vb.map(Math.round)}）`);
+    }
+    return r;
+  };
+  const long = '確認の根拠がとても長い'.repeat(8).slice(0, 80);
+  const width = page.locator('label.panel__row', { hasText: '図面サイズ(cm) 幅' }).locator('input');
+  for (const w of ['100', '300', '1440']) {
+    await width.fill(w);
+    await width.press('Enter');
+    await until(() => page.evaluate(() => document.querySelector('svg.layout-svg').viewBox.baseVal.width), (x) => x === Number(w));
+    // 未確認（表示あり）
+    await page.locator('[data-testid="finish-dimension"]').selectOption('unconfirmed');
+    await page.locator('[data-testid="finish-credit"]').fill('企画・運営設計：KitaKita Lab');
+    let r = await inside(`幅 ${w}・未確認`);
+    ok(r.badge && r.dim && r.credit, `幅 ${w}: 表示が欠けています`);
+    // 一部確認＋長い根拠＋長い制作表記
+    await page.locator('[data-testid="finish-dimension"]').selectOption('partial');
+    await page.locator('[data-testid="finish-note"]').fill(long);
+    await page.locator('[data-testid="finish-credit"]').fill('制作表記がとても長い'.repeat(8));
+    eq((await page.locator('[data-testid="finish-credit"]').inputValue()).length, 80, '制作表記は 80 文字まで');
+    await until(() => figTexts(page), (t) => t.some((x) => x.endsWith(`（${long}）`)));
+    r = await inside(`幅 ${w}・一部確認・長い文`);
+    ok(r.badge && r.dim && r.note && r.credit, `幅 ${w}・一部確認: 表示が欠けています（長い根拠は、次の行に分かれる）`);
+    // 確認済み（スケールバー）
+    await page.locator('[data-testid="finish-dimension"]').selectOption('confirmed');
+    await until(() => page.locator('[data-testid="figure-scale"]').count(), (c) => c === 1);
+    r = await inside(`幅 ${w}・確認済み`);
+    ok(r.scale && !r.badge, `幅 ${w}・確認済み: スケールバーが無い／未確認の表示が残っている`);
+  }
+});
+
+add('F14', 'レイアウトの読み込み: パーツマスタに無いパーツは、単価 0 円で足す（名称は、区分・表示名・寸法から付ける）。確認で「キャンセル」を選ぶと、何も変わらない', async ({ page, dialogs, setAnswer }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const srcLabels = (await labelsOnFigure(page)).sort();
+  ok(srcLabels.length > 10, `前提: 図にパーツの表示がある（${srcLabels.length}）`);
+  const file = await download(page, () => page.locator('[data-testid="file-export"]').click());
+  // テーブルの幅だけが違うファイルにする（マスタには、同じ性質のパーツが無い）。配置に使っていないパーツも 1 つ混ぜる
+  const json = JSON.parse(file.bytes.toString('utf8'));
+  const table = json.parts.find((p) => p.shortName === 'T');
+  table.widthCm = 151;
+  json.parts.push({ key: 'unused', shortName: '使わない', category: 'other', widthCm: 33, depthCm: 33, numbered: false });
+  const bytes = Buffer.from(JSON.stringify(json));
+  await tab(page, 'パーツ');
+  const partRows = page.locator('section > .grid-wrap').first().locator('tbody tr');
+  const n0 = await partRows.count();
+  await tab(page, '案件');
+  await page.getByRole('button', { name: '＋ 新しい案件' }).first().click();
+  await page.waitForSelector('.sheettabs');
+  await page.locator('table.kv tr', { hasText: '案件名' }).locator('input').fill('読み込み先');
+  await sheet(page, 'レイアウト');
+  // キャンセル: 何も変わらない
+  setAnswer(false);
+  let before = dialogs.length;
+  await page.locator('[data-testid="file-input"]').setInputFiles({ name: 'x.json', mimeType: 'application/json', buffer: bytes });
+  await until(() => dialogs.length, (n) => n > before);
+  ok(dialogs[before].includes('パーツマスタに無いパーツ 1 種類（テーブル「T」 151×60）を、単価 0 円で足します'), `確認の文: ${dialogs[before]}`);
+  await sleep(300);
+  eq(await partCount(page, 'pt-chair'), 0, 'キャンセルした後の椅子の数');
+  eq(await page.locator('.editor__side table.grid').first().locator('tbody tr').count(), n0, 'キャンセルした後のパーツの種類の数');
+  ok(await page.getByRole('button', { name: /元に戻す/ }).first().isDisabled(), 'キャンセルしたのに「元に戻す」が押せる');
+  // OK: パーツが 1 種類だけ足される（使っていないパーツは足さない）
+  setAnswer(true);
+  before = dialogs.length;
+  await page.locator('[data-testid="file-input"]').setInputFiles({ name: 'x.json', mimeType: 'application/json', buffer: bytes });
+  await until(() => partCount(page, 'pt-chair'), (c) => c === 16);
+  eq(await page.locator('.editor__side table.grid').first().locator('tbody tr').count(), n0 + 1, '読み込んだ後のパーツの種類の数');
+  eq((await labelsOnFigure(page)).sort(), srcLabels, '図のパーツの表示（番号・表示名）が、書き出した案件と同じ');
+  await tab(page, 'パーツ');
+  eq(await partRows.count(), n0 + 1, 'パーツマスタの行数');
+  const added = partRows.nth(n0);
+  eq([await added.locator('[data-c="name"]').inputValue(), await added.locator('[data-c="widthCm"]').inputValue(), await added.locator('[data-c="unitCost"]').inputValue(), await added.locator('[data-c="stockQty"]').inputValue()],
+    ['テーブル「T」 151×60', '151', '0', '0'], '足したパーツ（名称・幅・単価・保有数。単価 0 円なので、備品費を増やさない）');
+  // 使っていないパーツ（「使わない」）は、マスタに足されていない
+  ok(!(await partRows.locator('[data-c="shortName"]').evaluateAll((els) => els.map((e) => e.value))).includes('使わない'), '配置に使っていないパーツが、マスタに足された');
+});
+
+add('F15', '会場の雛形のファイルを案件に読み込むと、会場のものだけが置き換わる。パーツ・区画・動線・未確認事項は残る（パーツが消えない）', async ({ page, dialogs }) => {
+  await loadSample(page);
+  // 会場の雛形（未確認事項・寸法の確認状況つき）を、ファイルに書き出す
+  await tab(page, '会場');
+  await page.locator('section > .grid-wrap').first().locator('tbody tr').first().getByRole('button', { name: '雛形を編集' }).click();
+  await page.locator('.panel--notes textarea').fill('柱の位置');
+  await page.locator('[data-testid="finish-enable"]').click();
+  await page.locator('[data-testid="finish-dimension"]').selectOption('confirmed');
+  await page.locator('[data-testid="finish-note"]').fill('区画図');
+  await page.locator('[data-testid="finish-note"]').blur();
+  const tpl = await download(page, () => page.locator('[data-testid="file-export"]').click());
+  eq(JSON.parse(tpl.bytes.toString('utf8')).kind, 'venue-template', 'ファイルの種類');
+  // サンプルの案件（パーツ 42 個）に、区画を足してから読み込む
+  await tab(page, '案件');
+  await openTarget(page);
+  await sheet(page, 'レイアウト');
+  await page.locator('[data-testid="finish-enable"]').click();
+  await envLayer(page);
+  await page.getByRole('button', { name: '＋ 区画', exact: true }).click();
+  await envRow(page, '区画（コンテンツ）').locator('[data-c="label"]').fill('残る区画');
+  const kinds = await envKinds(page);
+  const notes = await page.locator('.panel--notes textarea').inputValue();
+  ok(notes.length > 0 && !notes.includes('柱の位置'), `前提: 案件の未確認事項（${notes}）`);
+  const before = dialogs.length;
+  await page.locator('[data-testid="file-input"]').setInputFiles({ name: tpl.name, mimeType: 'application/json', buffer: tpl.bytes });
+  await until(() => page.locator('[data-testid="finish-dimension"]').inputValue(), (v) => v === 'confirmed');
+  ok(dialogs[before].includes('会場の雛形のファイルを、この案件に読み込みます') && dialogs[before].includes('パーツ（42 個）') && dialogs[before].includes('そのまま残ります'), `確認の文: ${dialogs[before]}`);
+  ok(!dialogs[before].includes('と違います'), `同じ会場のファイルなのに、会場名が違うと知らせている: ${dialogs[before]}`);
+  eq(await envKinds(page), kinds, '周辺環境の並び（会場のものは同じ雛形・区画は残る）');
+  ok((await figTexts(page)).includes('残る区画'), '区画が消えた');
+  eq(await page.locator('.panel--notes textarea').inputValue(), `${notes.replace(/\n+$/, '')}\n柱の位置`, '未確認事項（案件の行を残して、ファイルの行を足す）');
+  eq([await page.locator('[data-testid="finish-dimension"]').inputValue(), await page.locator('[data-testid="finish-note"]').inputValue()], ['confirmed', '区画図'], '寸法の確認状況（ファイルのもの）');
+  await page.getByRole('button', { name: 'パーツ配置' }).click();
+  eq([await partCount(page, 'pt-table'), await partCount(page, 'pt-chair')], [6, 16], 'パーツの数（読み込んでも消えない）');
+  // 元に戻すと、読み込む前に戻る
+  await page.getByRole('button', { name: /元に戻す/ }).first().click();
+  eq(await page.locator('[data-testid="finish-dimension"]').inputValue(), 'unconfirmed', '元に戻した後の寸法の確認状況');
+  eq(await page.locator('.panel--notes textarea').inputValue(), notes, '元に戻した後の未確認事項');
+});
+
+add('F16', 'ファイルを読んでいる間に起きた変更（会場の追加）を、読み込みが消さない（読み終えた時点の、最新の一覧に入れる）', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const layoutFile = await download(page, () => page.locator('[data-testid="file-export"]').click());
+  await tab(page, '会場');
+  const rows = page.locator('section > .grid-wrap').first().locator('tbody tr');
+  await page.getByRole('button', { name: '＋ 会場を追加' }).click();
+  await rows.nth(1).locator('[data-c="name"]').fill('北街モール（中央広場）');
+  await rows.nth(1).getByRole('button', { name: '雛形を編集' }).click();
+  eq(await rows.count(), 2, '前提: 会場は 2 件');
+  // ファイルの読み込みを、わざと遅くする（実際には、端末やクラウド上のファイルで時間がかかることがある）
+  await page.evaluate(() => {
+    const orig = FileReader.prototype.readAsText;
+    FileReader.prototype.readAsText = function (...args) { setTimeout(() => orig.apply(this, args), 1500); };
+  });
+  const before = dialogs.length;
+  await page.locator('[data-testid="file-input"]').setInputFiles({ name: layoutFile.name, mimeType: 'application/json', buffer: layoutFile.bytes });
+  // 読んでいる間に、会場を 1 件足す
+  await page.getByRole('button', { name: '＋ 会場を追加' }).click();
+  eq(await rows.count(), 3, '読んでいる間に足した会場');
+  await rows.nth(2).locator('[data-c="name"]').fill('南港アウトレット ゲート前');
+  eq(dialogs.length, before, '前提: まだ、読み込みの確認は出ていない（読んでいる途中）');
+  await until(() => rows.nth(1).locator('td').nth(4).innerText(), (x) => x === '17', 6000);
+  eq(await rows.nth(1).locator('td').nth(4).innerText(), '17', '読み込んだ雛形の要素数');
+  eq(await rows.count(), 3, '読み込んだ後の会場の数（読んでいる間に足した会場が、消えていない）');
+  eq(await rows.nth(2).locator('[data-c="name"]').inputValue(), '南港アウトレット ゲート前', '読んでいる間に足した会場の名前');
+});
+
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
   if (process.env.BASE_URL) return { base: process.env.BASE_URL, stop: () => {} };
@@ -821,6 +1410,7 @@ try {
       if (errors.length) throw new Error(`ブラウザのエラー: ${errors[0]}`);
     } catch (e) {
       detail = String(e.message ?? e).split('\n')[0];
+      if (process.env.E2E_FULL) console.log(String(e.stack ?? e));     // 調べるとき用: どの操作で止まったかを全部出す
     }
     results.push({ ...s, ok: !detail, detail });
     console.log(`${detail ? '✗' : '✓'} ${s.id} ${s.title}${detail ? `\n      → ${detail}` : ''}`);

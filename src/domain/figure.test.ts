@@ -6,7 +6,7 @@ import { Layout, PartType } from '../types';
 import {
   FigureContext, SECTION_LABEL, changedSections, figureModel, figureState, figureTitle, fingerprint, issue, issueAs, pdfFileName,
 } from './figure';
-import { addPart, bumpIfIssued, emptyLayout, markIssued, undoTo } from './layout';
+import { addPart, bumpIfIssued, defaultFinish, emptyLayout, markIssued, undoTo } from './layout';
 import { defaultPartTypes, sampleData } from './seed';
 
 const parts = defaultPartTypes();
@@ -91,7 +91,9 @@ describe('指紋（区分ごと）', () => {
     expect(changedSections(a, fpOf(base, {}, parts.map((p) => (p.id === 'pt-chair' ? { ...p, widthCm: 45 } : p))))).toEqual(['items']);
     expect(changedSections(a, fpOf({ ...base, env: [{ id: 'e', kind: 'wall', x: 0, y: 0, w: 100, h: 8, label: '壁' }] }))).toEqual(['env']);
     expect(changedSections(a, a)).toEqual([]);
-    expect(Object.keys(SECTION_LABEL).sort()).toEqual(Object.keys(a).sort());
+    // 体裁（finish）の区分は、体裁を有効にしたレイアウトだけに付く（Version 6）。それ以外は、Version 5 までと同じ 7 区分のまま
+    expect(Object.keys(SECTION_LABEL).filter((k) => k !== 'finish').sort()).toEqual(Object.keys(a).sort());
+    expect(Object.keys(SECTION_LABEL).sort()).toEqual(Object.keys(fpOf({ ...base, finish: defaultFinish() })).sort());
   });
   it('版番号・出力の記録・内部の ID は指紋に入らない', () => {
     const a = fpOf(base);

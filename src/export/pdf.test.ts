@@ -1,6 +1,6 @@
 // PDF の組み立て（純関数部分）の確認。実際のブラウザでのダウンロードは e2e/verify.mjs で確認する。
 import { describe, expect, it } from 'vitest';
-import { buildImagePdf } from './pdf';
+import { MAX_PIXELS, buildImagePdf, rasterSize } from './pdf';
 
 const A4L: [number, number] = [841.89, 595.28];
 const A4P: [number, number] = [595.28, 841.89];
@@ -71,5 +71,32 @@ describe('PDF（JPEG 1 枚を貼った 1 ページ）', () => {
   it('余白 0 を指定すればページいっぱいに貼る', () => {
     const { draw } = parse(buildImagePdf(fakeJpeg(10), 841.89, 595.28, ...A4L, 0));
     expect([draw.x, draw.y, draw.w, draw.h]).toEqual([0, 0, 841.89, 595.28]);
+  });
+});
+
+describe('画像にするときの画素数（PDF・PNG 共通）', () => {
+  it('ふつうの図（横長〜正方形に近い図）は、幅 3000 画素のまま（従来と同じ）', () => {
+    expect(rasterSize(1440, 1424)).toEqual({ w: 3000, h: 2967 });       // サンプルの図
+    expect(rasterSize(1440, 1260)).toEqual({ w: 3000, h: 2625 });
+    expect(rasterSize(1200, 400)).toEqual({ w: 3000, h: 1000 });
+    expect(rasterSize(1000, 1300)).toEqual({ w: 3000, h: 3900 });       // 1,170 万画素＝上限の内側
+  });
+  it('縦に長い図は、縦横比を保ったまま、総画素数を上限（1,200 万）に収める（iPhone で真っ白な画像にならないように）', () => {
+    for (const [bw, bh] of [[1000, 1400], [1000, 2000], [600, 3000], [1440, 6000]]) {
+      const { w, h } = rasterSize(bw, bh);
+      expect(w * h).toBeLessThanOrEqual(MAX_PIXELS);
+      expect(w * h).toBeGreaterThan(MAX_PIXELS * 0.98);                  // 小さくしすぎない
+      expect(Math.abs(w / h - bw / bh)).toBeLessThan(0.002);             // 縦横比は同じ
+      expect(w).toBeLessThan(3000);
+    }
+  });
+  it('上限は 1,200 万画素（iPhone の Safari の上限 約 1,677 万画素より小さい）', () => {
+    expect(MAX_PIXELS).toBe(12_000_000);
+    expect(MAX_PIXELS).toBeLessThan(4096 * 4096);
+  });
+  it('幅・上限を指定できる。0 画素にはならない', () => {
+    expect(rasterSize(100, 50, 1000)).toEqual({ w: 1000, h: 500 });
+    expect(rasterSize(100, 100, 1000, 10000)).toEqual({ w: 100, h: 100 });
+    expect(rasterSize(1000, 1, 10)).toEqual({ w: 10, h: 1 });
   });
 });

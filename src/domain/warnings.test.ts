@@ -344,6 +344,13 @@ describe('レイアウト', () => {
     const p = mkProject();
     expect(ws({ ...p, layout: { ...p.layout, env: [] } })).toEqual([{ severity: 'info', target: 'layout:env', message: '会場の雛形（周辺環境）が未設定です。' }]);
   });
+  it('この案件の区画・動線だけを置いても、会場の雛形は未設定のまま（「参考」は消えない）。会場のものが 1 つでもあれば出ない', () => {
+    const p = mkProject();
+    const env = (kind: 'zone' | 'flow' | 'pillar') => ({ id: `e-${kind}`, kind, x: 0, y: 0, w: 100, h: 100, label: '' });
+    const only = (kinds: ('zone' | 'flow' | 'pillar')[]) => ws({ ...p, layout: { ...p.layout, env: kinds.map(env) } }).filter((w) => w.target === 'layout:env');
+    expect(only(['zone', 'flow'])).toHaveLength(1);
+    expect(only(['zone', 'pillar'])).toHaveLength(0);
+  });
 });
 
 describe('制作席の過不足（作業ログ D-16）', () => {
