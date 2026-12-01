@@ -9,10 +9,11 @@ import { PHONE, useMediaQuery } from './components/useMedia';
 import { useAuth } from './contexts/AuthContext';
 import { estimate } from './domain/calc';
 import { projectMoney } from './domain/jcos';
+import { templateOf } from './domain/layout';
 import { shownStatus, venueKey, withVenueAlias } from './domain/report';
 import { matchVenue } from './domain/reportImport';
 import { duplicateProject, newProject, newVenue, sampleData } from './domain/seed';
-import { genId, listDates, localDate, shortDate, yen } from './domain/util';
+import { listDates, localDate, shortDate, yen } from './domain/util';
 import { projectWarnings } from './domain/warnings';
 import { isFirebaseConfigured } from './firebase';
 import { TEAM_GUARD } from './store/paths';
@@ -237,9 +238,12 @@ export default function App() {
             project={open} data={data} onBack={() => setOpenId(null)}
             space={space} current={() => store.getProject(open.id)}
             onChange={(fn) => store.updateProject(open.id, fn)}
+            // 会場のもの（区画・動線を除く周辺環境）だけを、雛形に写す（domain/layout.ts の templateOf）
             onSaveVenueTemplate={(venueId, p) => setMaster('venues', data.venues.map((v) => (v.id === venueId
-              ? { ...v, template: { ...v.template, width: p.layout.width, height: p.layout.height, env: p.layout.env.map((e) => ({ ...e, id: genId() })) } }
+              ? { ...v, template: templateOf(p.layout, v.template) }
               : v)))}
+            // レイアウトのファイルを読み込んだときに、パーツマスタに無いパーツを足す（単価 0 円・保有数 0。domain/layoutFile.ts）
+            onAddPartTypes={(parts) => setMaster('partTypes', [...data.partTypes, ...parts])}
             onAddVenueAlias={(venueId, name) => {
               // 書き込む直前にも確かめる（domain/report.ts の checkAlias。ほかの会場として登録済みの名前・根拠の無い名前は、別名に足さない）
               const r = withVenueAlias(data.venues, venueId, name);

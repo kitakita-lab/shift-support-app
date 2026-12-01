@@ -5,21 +5,28 @@
 // - mode='template' は会場マスタの雛形編集用（周辺環境のみ）
 // - 版の表示と PDF 出力は、図の内容の指紋（domain/figure.ts）で決める。出力後に、エディタの外（案件名・会場名・会期・
 //   パーツマスタ）で図が変わった場合は、次の版（未出力）として表示し、次に出力した時点でその版として記録する（作業ログ D-21）
-import { KeyboardEvent, PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, KeyboardEvent, PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { countParts } from '../domain/calc';
-import { FigureContext, Fingerprint, SECTION_LABEL, figureModel, figureState, fingerprint, issue, pdfFileName } from '../domain/figure';
+import { FigureContext, Fingerprint, SECTION_LABEL, figureModel, figureState, fingerprint, issue, pdfFileName, pngFileName } from '../domain/figure';
 import {
-  addComposite, addEnv, addPart, bumpIfIssued, dragSet, itemSize,
-  moveEnv, moveItems, nextVersion, removeEnv, removeItems, removeLastPart, rotateItem, undoTo, ungroup, updateItem,
+  DEFAULT_CAPTION, DIMENSION_LABEL, DIMENSION_STATUSES,
+  addComposite, addEnv, addPart, applyTemplate, bumpIfIssued, defaultFinish, dragSet, emptyLayout, isEventEnv, itemSize,
+  moveEnv, moveItems, nextVersion, removeEnv, removeItems, removeLastPart, rotateItem, undoTo, ungroup, updateItem, venueEnv,
 } from '../domain/layout';
+import {
+  applyLayoutImport, buildLayoutFile, buildTemplateFile, differentVenueName, factsFromFile, fileSummary, layoutFileName, mergeFacts, parseLayoutFile,
+  planLayoutImport, templateFromFile,
+} from '../domain/layoutFile';
 import { localDate } from '../domain/util';
-import { downloadSvgAsPdf } from '../export/pdf';
-import { Composite, EnvElement, EnvKind, Layout, PartType, Warning } from '../types';
+import { canShareFile, downloadBlob, readTextFile, shareFile } from '../export/download';
+import { downloadSvgAsPdf, downloadSvgAsPng } from '../export/pdf';
+import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, PartType, VenueFact, Warning } from '../types';
 import Grid, { Col, n0 } from './Grid';
 import LayoutSvg from './LayoutSvg';
 import NumInput from './NumInput';
 
-const ENV_KINDS: { kind: EnvKind; label: string }[] = [
+/** 会場のもの（雛形に保存される） */
+const VENUE_KINDS: { kind: EnvKind; label: string }[] = [
   { kind: 'booth', label: '会場区画' },
   { kind: 'passage', label: '通路' },
   { kind: 'shop', label: '周辺店舗' },
@@ -27,18 +34,40 @@ const ENV_KINDS: { kind: EnvKind; label: string }[] = [
   { kind: 'wall', label: '壁・扉' },
   { kind: 'stairs', label: '階段' },
   { kind: 'text', label: '文字' },
+  { kind: 'pillar', label: '柱' },
+  { kind: 'power', label: '電源' },
+  { kind: 'nogo', label: '設置不可' },
 ];
-const KIND_LABEL = Object.fromEntries(ENV_KINDS.map((k) => [k.kind, k.label]));
+/** この案件のもの（雛形には保存されない。雛形を読み込み直しても残る） */
+const EVENT_KINDS: { kind: EnvKind; label: string }[] = [
+  { kind: 'zone', label: '区画' },
+  { kind: 'flow', label: '動線' },
+];
+const KIND_LABEL = Object.fromEntries([...VENUE_KINDS, { kind: 'zone', label: '区画（コンテンツ）' }, { kind: 'flow', label: '動線' }].map((k) => [k.kind, k.label]));
+/** 読み込めるレイアウトファイルの大きさ（これより大きいものは、読む前に断る。ふつうのファイルは数十 KB） */
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
+/** レイアウトの変更と一緒に、同じ 1 回の更新で入れるもの */
+export interface LayoutChangeExtra {
+  /** 雛形のファイルにあった会場情報（template モード）。受け取った側が、いまの会場情報に足す */
+  addFacts?: VenueFact[];
+}
 
 interface Props {
   mode: 'project' | 'template';
   layout: Layout;
-  onChange: (l: Layout) => void;
+  /**
+   * レイアウトの変更。extra があれば、同じ 1 回の更新で一緒に入れる
+   * （別々に更新すると、「この端末だけのデータ」では、後の更新が前の更新を消してしまう）。
+   */
+  onChange: (l: Layout, extra?: LayoutChangeExtra) => void;
   partTypes: PartType[];
   composites: Composite[];
   /** タイトルの材料（project モード） */
   projectName?: string;
   venueName?: string;
+  /** 会場の、日報での別名。ファイルを読み込むときに、ファイルの会場名と見比べるためだけに使う（図・ファイルには出さない） */
+  venueAliases?: string[];
   /** 会期（project モード）。図のタイトルの下と、PDF のファイル名に入る */
   startDate?: string;
   endDate?: string;
@@ -53,13 +82,20 @@ interface Props {
    * 未指定なら、押した時点のレイアウトに記録して onChange で返す。
    */
   onIssue?: (version: number, fp: Fingerprint, issuedAt: string) => void;
+  /** レイアウトのファイルを読み込んだときに、パーツマスタに無いパーツを足す（project モード） */
+  onAddPartTypes?: (parts: PartType[]) => void;
+  /**
+   * 会場情報（template モード）。雛形のファイルに入れる。渡されていれば、雛形のファイルを読み込むときに、
+   * ファイルの会場情報を onChange の extra.addFacts で返す（いまの会場情報に足すのは、受け取った側）。
+   */
+  facts?: VenueFact[];
 }
 
 type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id: string } | null;
 
 export default function LayoutEditor({
-  mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', startDate = '', endDate = '', warnings = [],
-  onReloadTemplate, onSaveAsTemplate, onIssue,
+  mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', venueAliases, startDate = '', endDate = '', warnings = [],
+  onReloadTemplate, onSaveAsTemplate, onIssue, onAddPartTypes, facts,
 }: Props) {
   const [layer, setLayer] = useState<'parts' | 'env'>(mode === 'template' ? 'env' : 'parts');
   const [grid, setGrid] = useState(5);
@@ -109,12 +145,21 @@ export default function LayoutEditor({
   /** 図の右上に入れる日付。出力済みで図が変わっていない版は、最初に出力した日（同じ版の PDF は日付まで同じになる） */
   const stampDate = state.status === 'issued' && state.issuedAt ? state.issuedAt : today;
 
-  /** 確定した変更。発行済みの版なら次の版へ繰り上げ、Undo 履歴に積む */
-  const commit = (next: Layout) => {
+  // 待ったあと（ファイルを読む間など）で使う値・関数は、いちばん新しい描画のものを使う。
+  // 古い描画の関数は、その時点の一覧（会場・パーツマスタ）から次の一覧を作るので、待つ間に届いた変更（共有データ）を、古い一覧で上書きしてしまう
+  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes });
+  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes };
+
+  /**
+   * 確定した変更。発行済みの版なら次の版へ繰り上げ、Undo 履歴に積む。
+   * base は、変更する前のレイアウト（ふつうは、いま表示しているもの。ファイルの読み込みのように、待ったあとで確定するときは、
+   * 待ち終えた時点の最新のものを渡す）。
+   */
+  const commit = (next: Layout, extra?: LayoutChangeExtra, base: Layout = layout) => {
     // PDF 出力の処理中は編集を受け付けない（出力した図と「出力済み」の記録がずれないようにする）
-    if (busy || next === layout) return;
-    history.current = [...history.current.slice(-49), layout];
-    onChange(mode === 'project' ? bumpIfIssued(next) : next);
+    if (busy || next === base) return;
+    history.current = [...history.current.slice(-49), base];
+    live.current.onChange(mode === 'project' ? bumpIfIssued(next) : next, extra);
   };
   const undo = () => {
     if (busy) return;
@@ -197,25 +242,101 @@ export default function LayoutEditor({
     }
   };
 
-  // ── PDF 出力 ──
-  const exportPdf = async () => {
+  // ── PDF・画像の出力 ──
+  /** 直前に出力したファイル（端末の「共有」に渡すために、少しの間だけ持つ）。図に手を入れたら消す */
+  const [exported, setExported] = useState<{ name: string; blob: Blob; shareable: boolean } | null>(null);
+  // 指紋は、出力の記録を足しただけでは変わらない（図が同じなら同じ値）。値で比べる（作り直されるたびに消さないため）
+  const fpKey = useMemo(() => JSON.stringify(fp), [fp]);
+  useEffect(() => { setExported(null); }, [fpKey]);
+  const exportFigure = async (kind: 'pdf' | 'png') => {
     if (!svgRef.current) return;
     setBusy(true);
     setSel(null);
     // 押した時点で図に描かれている版・内容（指紋）・日付を覚えておき、出力が終わったら、そのとおりに記録する
     const printed = { version: state.version, fp, date: stampDate };
     try {
-      await downloadSvgAsPdf(svgRef.current, pdfFileName(ctx, printed.version));
-      // 図に表示していた版を、図の内容の指紋つきで「出力済み」にする。以後、図が変われば次の版になる
+      // 選択枠・補助グリッドは、出力の処理が取り除く（export/pdf.ts。画面の描き直しを待たない）
+      const name = kind === 'pdf' ? pdfFileName(ctx, printed.version) : pngFileName(ctx, printed.version);
+      const blob = kind === 'pdf' ? await downloadSvgAsPdf(svgRef.current, name) : await downloadSvgAsPng(svgRef.current, name);
+      // 図に表示していた版を、図の内容の指紋つきで「出力済み」にする。以後、図が変われば次の版になる（PDF でも画像でも同じ）
       if (mode === 'project') {
         if (onIssue) onIssue(printed.version, printed.fp, printed.date);
         else onChange(issue(layout, printed.fp, printed.date));
       }
+      setExported({ name, blob, shareable: canShareFile(blob, name) });
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'PDF 出力に失敗しました');
+      alert(err instanceof Error ? err.message : `${kind === 'pdf' ? 'PDF' : '画像'}の出力に失敗しました`);
     } finally {
       setBusy(false);
     }
+  };
+  const exportPdf = () => exportFigure('pdf');
+  const share = async () => {
+    if (!exported) return;
+    try { await shareFile(exported.blob, exported.name); } catch { alert('共有を開けませんでした。ダウンロードしたファイルを使ってください。'); }
+  };
+
+  // ── 提出用の体裁（凡例・制作表記・寸法の確認状況） ──
+  const finish = layout.finish;
+  const setFinish = (patch: Partial<Finish>) => { if (finish) commit({ ...layout, finish: { ...finish, ...patch } }); };
+  /** 体裁を有効にする。体裁なしの頃の決まり文句の注記（「縮尺なし…」）は、寸法の確認状況と重なるので外す */
+  const enableFinish = () => commit({ ...layout, caption: layout.caption === DEFAULT_CAPTION ? '' : layout.caption, finish: defaultFinish() });
+
+  // ── ファイルでの受け渡し（雛形・レイアウト） ──
+  const fileRef = useRef<HTMLInputElement>(null);
+  const exportFile = () => {
+    const file = mode === 'template'
+      ? buildTemplateFile({ name: venueName, template: layout, facts })
+      : buildLayoutFile(venueName, layout, partTypes);
+    downloadBlob(new Blob([JSON.stringify(file, null, 1)], { type: 'application/json' }), layoutFileName(file.kind, mode === 'template' ? venueName : [projectName, venueName].filter(Boolean).join('_')));
+  };
+  const importFile = async (ev: ChangeEvent<HTMLInputElement>) => {
+    const picked = ev.target.files?.[0];
+    ev.target.value = '';                                   // 同じファイルを続けて選べるようにする
+    if (!picked || busy) return;
+    if (picked.size > MAX_FILE_BYTES) { alert('ファイルが大きすぎます（2MB まで）。このアプリで書き出したレイアウトファイルを選んでください。'); return; }
+    let text: string;
+    try { text = await readTextFile(picked); } catch { alert('ファイルを読み込めませんでした。'); return; }
+    const res = parseLayoutFile(text);
+    if (!res.ok) { alert(res.message); return; }
+    // ここから下は、ファイルを読み終えた時点の最新の内容に対して行う（読む間に届いた変更を、消さない）
+    const now = live.current;
+    if (now.busy) return;
+    const cur = now.layout;
+    const n = fileSummary(res.file);
+    // ファイルの会場名が、読み込み先の会場（の名前・別名）と違うときは、先頭で知らせる（別の会場のファイルを、取り違えて読み込まないように）
+    const from = `${differentVenueName(res.file.name, { name: venueName, reportNames: venueAliases })
+      ? `⚠ ファイルの会場名は「${res.file.name}」で、読み込み先の会場「${venueName}」と違います。別の会場のファイルではないか、確かめてください。\n\n` : ''}${res.file.name ? `「${res.file.name}」の` : ''}`;
+    if (mode === 'template') {
+      // 会場情報は、いまの行に足す（同じ内容の行は足さない。いまの行は、消さない）
+      const incoming = now.facts ? factsFromFile(res.file) : [];
+      const added = now.facts ? mergeFacts(now.facts, incoming).length - now.facts.length : 0;
+      const extra = [n.zones + n.items > 0 ? `ファイルにある区画・動線・パーツ（${n.zones + n.items} 個）は、雛形には入れません。` : '',
+        added > 0 ? `ファイルの会場情報 ${added} 件を、いまの会場情報に足します（いまの行は消しません）。足した会場情報は「元に戻す」では戻りません。不要なら、下の「会場情報」の表で消してください。` : '',
+      ].filter(Boolean).join('\n');
+      if (!window.confirm(`${from}ファイルを、会場「${venueName || '（名称未設定）'}」の雛形として読み込みます。\nいまの雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）は、ファイルの内容に置き換わります。会場名・会場費・別名は変わりません。${extra ? `\n\n${extra}` : ''}\n\nよろしいですか？（雛形は「元に戻す」で戻せます）`)) return;
+      // 雛形と会場情報を、1 回の更新で入れる
+      commit(templateFromFile(res.file, cur), added > 0 ? { addFacts: incoming } : undefined, cur);
+      setSel(null);
+      return;
+    }
+    if (res.file.kind === 'venue-template') {
+      // 会場の雛形のファイルを、案件に読み込む:「会場雛形を読み込み直す」と同じ扱いにする
+      // （会場のものだけを置き換える。パーツ・区画・動線・未確認事項は残す。レイアウトとして読み込むと、パーツがすべて消えてしまう）
+      const tpl = templateFromFile(res.file, emptyLayout());
+      if (!window.confirm(`${from}会場の雛形のファイルを、この案件に読み込みます。\n周辺環境のうち会場のもの（いま ${venueEnv(cur.env).length} 個）・図面サイズ・寸法の確認状況が、ファイルの内容（周辺環境 ${n.venueEnv} 個）に置き換わります。\nパーツ（${cur.items.length} 個）と、この案件の区画・動線（${cur.env.filter((e) => isEventEnv(e.kind)).length} 個）は、そのまま残ります。未確認事項は、ファイルにあって、この案件に無い行だけを足します。\n\nよろしいですか？（「元に戻す」で戻せます）`)) return;
+      commit(applyTemplate(cur, tpl), undefined, cur);
+      setSel(null);
+      return;
+    }
+    const plan = planLayoutImport(res.file, now.partTypes);
+    const parts = plan.newParts.length > 0
+      ? `\n\nパーツマスタに無いパーツ ${plan.newParts.length} 種類（${plan.newParts.slice(0, 4).map((x) => x.name).join('、')}${plan.newParts.length > 4 ? ' ほか' : ''}）を、単価 0 円で足します（名称は、表示名と寸法から付けます。パーツマスタで直せます）。`
+      : '';
+    if (!window.confirm(`${from}ファイルを、この案件のレイアウトとして読み込みます。\nいまの配置（周辺環境 ${cur.env.length} 個・パーツ ${cur.items.length} 個）は、ファイルの内容（周辺環境 ${n.venueEnv + n.zones} 個・パーツ ${n.items} 個）に置き換わります。\n図面サイズ・タイトル下の注記・未確認事項・提出用の体裁（寸法の確認状況を含む）も、ファイルの内容になります。${parts}\n\nよろしいですか？（配置は「元に戻す」で戻せます。足したパーツは、パーツマスタに残ります）`)) return;
+    if (plan.newParts.length > 0) now.onAddPartTypes?.(plan.newParts);
+    commit(applyLayoutImport(cur, plan), undefined, cur);
+    setSel(null);
   };
   /** 版の状態の説明（ツールバー） */
   const versionNote = (): string => {
@@ -249,11 +370,12 @@ export default function LayoutEditor({
     { key: 'h', title: '奥行', width: 64, type: 'number', get: (e) => e.h, set: (e, v) => ({ ...e, h: n0(v) }), warn: (e) => (e.h <= 0 ? '奥行が 0 以下です' : undefined) },
     {
       key: 'tone', title: '色', width: 76, type: 'select', get: (e) => e.tone ?? '',
-      options: [{ value: 'gray', label: 'グレー' }, { value: 'purple', label: '紫' }, { value: 'green', label: '緑' }, { value: 'orange', label: '橙/茶' }],
+      options: [{ value: 'gray', label: 'グレー' }, { value: 'purple', label: '紫' }, { value: 'green', label: '緑' }, { value: 'orange', label: '橙/茶' },
+        { value: 'blue', label: '青' }, { value: 'pink', label: 'ピンク' }, { value: 'yellow', label: '黄' }],
       set: (e, v) => ({ ...e, tone: (v || undefined) as EnvElement['tone'] }),
     },
     {
-      key: 'dir', title: '矢印', width: 64, type: 'select', get: (e) => (e.kind === 'entrance' ? e.dir ?? 'left' : ''),
+      key: 'dir', title: '矢印', width: 64, type: 'select', get: (e) => (e.kind === 'entrance' ? e.dir ?? 'left' : e.kind === 'flow' ? e.dir ?? 'right' : ''),
       options: [{ value: 'left', label: '←' }, { value: 'right', label: '→' }, { value: 'up', label: '↑' }, { value: 'down', label: '↓' }],
       set: (e, v) => ({ ...e, dir: (v || undefined) as EnvElement['dir'] }),
     },
@@ -281,9 +403,16 @@ export default function LayoutEditor({
               現在の版 <b>V{state.version}</b>{versionNote()}
             </span>
             <button className="primary" onClick={exportPdf} disabled={busy}>{busy ? '出力中…' : `PDF ダウンロード（V${state.version}）`}</button>
+            <button onClick={() => exportFigure('png')} disabled={busy} data-testid="export-png">画像（PNG）</button>
           </>
         )}
       </div>
+      {exported && (
+        <div className="exported" data-testid="exported">
+          <span>保存しました：{exported.name}</span>
+          {exported.shareable && <button onClick={share} data-testid="export-share">共有…（写真・ファイルに保存、送信）</button>}
+        </div>
+      )}
 
       <div className="editor__body">
         <aside className="editor__side">
@@ -357,8 +486,17 @@ export default function LayoutEditor({
             <div className="panel">
               <div className="panel__title">周辺環境を追加</div>
               <div className="panel__btns">
-                {ENV_KINDS.map((k) => <button key={k.kind} onClick={() => commit(addEnv(layout, k.kind))}>＋ {k.label}</button>)}
+                {VENUE_KINDS.map((k) => <button key={k.kind} onClick={() => commit(addEnv(layout, k.kind))}>＋ {k.label}</button>)}
               </div>
+              {mode === 'project' && (
+                <>
+                  <div className="panel__title" style={{ marginTop: 8 }}>この案件の区画・動線を追加</div>
+                  <div className="panel__btns">
+                    {EVENT_KINDS.map((k) => <button key={k.kind} onClick={() => commit(addEnv(layout, k.kind))} data-testid={`add-${k.kind}`}>＋ {k.label}</button>)}
+                  </div>
+                  <div className="panel__hint">区画・動線は、この案件だけのものです（会場雛形には保存されず、雛形を読み込み直しても残ります）。</div>
+                </>
+              )}
               {/* 1 文字ごとに反映すると途中の値（1→12→120…）で図面が作り直されて打てないため、Enter か欄を離れた時に確定する */}
               <label className="panel__row">図面サイズ(cm) 幅
                 <NumInput value={String(layout.width)} commitOnBlur onValue={(v) => setSize('width', v)} />
@@ -376,20 +514,77 @@ export default function LayoutEditor({
             </div>
           )}
 
-          {mode === 'project' && (
-            <div className="panel panel--notes">
-              <div className="panel__title">タイトル下の注記</div>
-              <input className="full" value={layout.caption} onChange={(e) => commit({ ...layout, caption: e.target.value })} />
-              <div className="panel__title" style={{ marginTop: 8 }}>未確認事項（1行に1項目）</div>
-              <textarea
-                className="full" rows={4} value={layout.notes} placeholder="例: 通路幅の実寸"
-                onChange={(e) => commit({ ...layout, notes: e.target.value })}
-              />
-              {layout.issued.length > 0 && (
-                <div className="panel__hint">出力履歴: {layout.issued.map((v) => `V${v.version}（${v.issuedAt}）`).join('、')}</div>
-              )}
+          <div className="panel panel--notes">
+            {mode === 'project' && (
+              <>
+                <div className="panel__title">タイトル下の注記</div>
+                <input className="full" value={layout.caption} onChange={(e) => commit({ ...layout, caption: e.target.value })} />
+              </>
+            )}
+            <div className="panel__title" style={mode === 'project' ? { marginTop: 8 } : undefined}>
+              {mode === 'project' ? '未確認事項（1行に1項目）' : 'この会場の未確認事項（1行に1項目。新しい案件に引き継がれます）'}
             </div>
-          )}
+            <textarea
+              className="full" rows={4} value={layout.notes} placeholder="例: 通路幅の実寸"
+              onChange={(e) => commit({ ...layout, notes: e.target.value })}
+            />
+            <div className="panel__hint">注記と未確認事項は、図（PDF・画像）にそのまま印字されます。社内だけのメモは書かないでください。</div>
+
+            <div className="panel__title" style={{ marginTop: 10 }}>{mode === 'project' ? '提出用の体裁' : '寸法の確認状況'}</div>
+            {finish ? (
+              <div data-testid="finish-panel">
+                <label className="panel__row">寸法の確認状況
+                  <select value={finish.dimension} data-testid="finish-dimension" onChange={(e) => setFinish({ dimension: e.target.value as DimensionStatus })}>
+                    {DIMENSION_STATUSES.map((d) => <option key={d} value={d}>{DIMENSION_LABEL[d]}</option>)}
+                  </select>
+                </label>
+                {finish.dimension !== 'unconfirmed' && (
+                  <label className="panel__row">確認の根拠
+                    <input value={finish.dimensionNote} maxLength={80} placeholder="例: 12/2 区画図で確認" data-testid="finish-note" onChange={(e) => setFinish({ dimensionNote: e.target.value })} />
+                  </label>
+                )}
+                <div className="panel__hint">
+                  {finish.dimension === 'confirmed'
+                    ? '確認済みの図には、縮尺（スケールバー）が入ります。区画・什器の寸法が、確認した値になっていることを確かめてください。'
+                    : '確認済みにするまで、図に「配置イメージ・寸法未確認」と入り、縮尺は入りません。'}
+                </div>
+                {mode === 'project' && (
+                  <>
+                    <label className="panel__row panel__row--check">
+                      <input type="checkbox" checked={finish.legend} data-testid="finish-legend" onChange={(e) => setFinish({ legend: e.target.checked })} />凡例を入れる
+                    </label>
+                    <label className="panel__row">制作表記
+                      <input value={finish.credit} maxLength={80} placeholder="空欄＝入れない" data-testid="finish-credit" onChange={(e) => setFinish({ credit: e.target.value })} />
+                    </label>
+                  </>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="panel__btns"><button onClick={enableFinish} data-testid="finish-enable">{mode === 'project' ? '提出用の体裁を有効にする' : '寸法の確認状況を記録する'}</button></div>
+                <div className="panel__hint">
+                  {mode === 'project'
+                    ? '凡例・制作表記・寸法の確認状況を図に入れます。図が変わるので、出力済みの版は次の版になります。'
+                    : '記録すると、この会場で新しく作る案件の図に、寸法の確認状況が引き継がれます。'}
+                </div>
+              </>
+            )}
+
+            <div className="panel__title" style={{ marginTop: 10 }}>ファイルでの受け渡し</div>
+            <div className="panel__btns">
+              <button onClick={exportFile} data-testid="file-export">{mode === 'project' ? 'レイアウトを書き出す' : '雛形を書き出す'}</button>
+              <button onClick={() => fileRef.current?.click()} disabled={busy} data-testid="file-import">{mode === 'project' ? 'レイアウトを読み込む' : '雛形を読み込む'}</button>
+              <input ref={fileRef} type="file" accept="application/json,.json" style={{ display: 'none' }} onChange={importFile} data-testid="file-input" />
+            </div>
+            <div className="panel__hint" data-testid="file-hint">
+              {mode === 'project'
+                ? 'ファイルには、図に出るもの（配置・表示名・注記・未確認事項・体裁）と、パーツの寸法・区分だけが入ります。パーツマスタの名称・単価・保有数、案件名・会期、会場費・会場のメモ・別名は入りません。'
+                : 'ファイルには、雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）と、下の「会場情報」（項目・内容・根拠・出典・確認日）が入ります。会場費・会場のメモ・別名は入りません。会場情報の「出典・メモ」も入るので、人に渡すときは、内容を確かめてください。'}
+            </div>
+            {mode === 'project' && layout.issued.length > 0 && (
+              <div className="panel__hint">出力履歴: {layout.issued.map((v) => `V${v.version}（${v.issuedAt}）`).join('、')}</div>
+            )}
+          </div>
         </aside>
 
         <div className="editor__canvas" onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>

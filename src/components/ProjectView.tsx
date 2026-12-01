@@ -7,7 +7,7 @@ import { applyTemplate } from '../domain/layout';
 import { shownStatus } from '../domain/report';
 import { genId, listDates, localDate, num, shortDate, toMinutes, yen } from '../domain/util';
 import { checkNewAssignment, projectWarnings } from '../domain/warnings';
-import { AppData, Assignment, JcosTerms, OtherCost, Project, ProjectContent, ProjectStatus, Venue, Warning } from '../types';
+import { AppData, Assignment, JcosTerms, OtherCost, PartType, Project, ProjectContent, ProjectStatus, Venue, Warning } from '../types';
 import Grid, { Col, n0, nNull } from './Grid';
 import JcosView from './JcosView';
 import LayoutEditor from './LayoutEditor';
@@ -33,6 +33,8 @@ interface Props {
   current: () => Project | undefined;
   onChange: (fn: (p: Project) => Project) => void;
   onSaveVenueTemplate: (venueId: string, project: Project) => void;
+  /** パーツマスタに、パーツを足す（レイアウトのファイルを読み込んだとき） */
+  onAddPartTypes: (parts: PartType[]) => void;
   /** 会場に「日報での会場名（別名）」を足す */
   onAddVenueAlias: (venueId: string, name: string) => void;
   /** 会場を、名前で足す（同じ名前が登録済みなら、その会場）。使う会場を返す（やめたら null） */
@@ -52,7 +54,7 @@ function Field({ label, warn, children }: { label: string; warn?: string; childr
   );
 }
 
-export default function ProjectView({ project: p, data, space, current, onChange, onSaveVenueTemplate, onAddVenueAlias, onAddVenue, onBack }: Props) {
+export default function ProjectView({ project: p, data, space, current, onChange, onSaveVenueTemplate, onAddPartTypes, onAddVenueAlias, onAddVenue, onBack }: Props) {
   const [sheet, setSheet] = useState<Sheet>('basic');
   const [showWarn, setShowWarn] = useState(false);
   const warnings = useMemo(() => projectWarnings(p, data), [p, data]);
@@ -360,16 +362,17 @@ export default function ProjectView({ project: p, data, space, current, onChange
         {sheet === 'layout' && (
           <LayoutEditor
             mode="project" layout={p.layout} partTypes={data.partTypes} composites={data.composites}
-            projectName={p.name} venueName={venue?.name ?? ''} startDate={p.startDate} endDate={p.endDate} warnings={warnings}
+            projectName={p.name} venueName={venue?.name ?? ''} venueAliases={venue?.reportNames} startDate={p.startDate} endDate={p.endDate} warnings={warnings}
             onChange={(layout) => onChange((x) => ({ ...x, layout }))}
             // 出力の記録は、その時点の最新のレイアウトに足す（出力の処理中に、ほかの端末から届いた変更を消さない）
             onIssue={(version, fp, issuedAt) => onChange((x) => ({ ...x, layout: issueAs(x.layout, version, fp, issuedAt) }))}
+            onAddPartTypes={onAddPartTypes}
             onReloadTemplate={venue ? () => {
-              if (!window.confirm(`周辺環境を会場「${venue.name}」の雛形で置き換えます（配置済みパーツは残ります）。よろしいですか？`)) return;
+              if (!window.confirm(`周辺環境を会場「${venue.name}」の雛形で置き換えます（配置済みパーツと、この案件の区画・動線は残ります）。\n寸法の確認状況は、雛形のものになります（雛形に記録が無ければ「未確認」に戻ります）。雛形にある未確認事項のうち、この案件に無い行を足します。\n\nよろしいですか？`)) return;
               onChange((x) => ({ ...x, layout: applyTemplate(x.layout, venue.template) }));
             } : undefined}
             onSaveAsTemplate={venue ? () => {
-              if (window.confirm(`この周辺環境を会場「${venue.name}」の雛形として保存します。今後この会場で作る案件の初期状態になります。よろしいですか？`)) onSaveVenueTemplate(venue.id, p);
+              if (window.confirm(`この周辺環境を会場「${venue.name}」の雛形として保存します。今後この会場で作る案件の初期状態になります（区画・動線・パーツは、雛形には入りません）。よろしいですか？`)) onSaveVenueTemplate(venue.id, p);
             } : undefined}
           />
         )}

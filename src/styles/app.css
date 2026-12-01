@@ -454,3 +454,16 @@ ul.plain { margin: 4px 0; padding-left: 18px; }
   .pv__head h2 { flex-basis: 100%; }
   .pv__head h2 small { margin-left: 0; }
 }
+
+/* ── レイアウト: 出力したファイルの案内・体裁の設定（Version 6） ── */
+.exported { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: #f3f8f3; font-size: 13px; }
+.exported span { overflow-wrap: anywhere; }
+/* レイアウトの画面（.editor）の中だけに効かせる（.panel__row は、ほかの画面でも使っている） */
+.editor .panel__row--check { display: flex; gap: 6px; align-items: center; }
+.editor .panel__row--check input { flex: 0 0 auto; width: 20px; min-width: 0; height: 20px; padding: 0; }
+.editor .panel__row select { flex: 1; min-width: 120px; height: 28px; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 6px; background: #fff; }
+@media (pointer: coarse), (max-width: 700px) {
+  .editor .panel__row select { height: 38px; font-size: 16px; }
+  .editor .panel__row--check input { width: 24px; height: 24px; }
+  .exported button { min-height: 38px; }
+}

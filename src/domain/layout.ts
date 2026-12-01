@@ -1,16 +1,85 @@
 // レイアウト操作（純関数）。UI からはここだけを呼び、試算側は countParts（calc.ts）で個数を読む。
-import { Composite, EnvElement, Layout, PartType, PlacedItem } from '../types';
+import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, PartType, PlacedItem } from '../types';
 import { circled, genId } from './util';
 
 export const DEFAULT_CAPTION = '配置確認用・縮尺なし／実寸・通路幅・防災条件は未確認';
 
+/**
+ * 体裁（finish）の無いレイアウト。保存済みのデータを読むとき・テストの土台に使う。
+ * 新しく作る案件のレイアウトは withFinish を通す（seed.ts の newProject）。
+ */
 export function emptyLayout(width = 1440, height = 1130): Layout {
   return { width, height, env: [], items: [], groups: [], version: 1, issued: [], caption: DEFAULT_CAPTION, notes: '' };
+}
+
+// ── 提出用の体裁（Version 6） ─────────────────────────────────
+// 凡例・制作表記・寸法の確認状況。図に出るので、内部情報は入れない。
+// finish の無いレイアウト（それまでに作った案件）は、従来の図のまま描く＝既存の図と版を変えない。
+
+export const DEFAULT_CREDIT = '企画・運営設計：KitaKita Lab';
+export const DIMENSION_STATUSES: DimensionStatus[] = ['unconfirmed', 'partial', 'confirmed'];
+export const DIMENSION_LABEL: Record<DimensionStatus, string> = {
+  unconfirmed: '未確認（配置イメージ）', partial: '一部確認', confirmed: '確認済み',
+};
+
+/** 初期の体裁。寸法は「未確認」から始める（確認できるまで、縮尺のある図として出さない） */
+export function defaultFinish(): Finish {
+  return { legend: true, credit: DEFAULT_CREDIT, dimension: 'unconfirmed', dimensionNote: '' };
+}
+
+/** 保存されていた体裁を、形の正しいものだけにして返す（読めないときは undefined＝体裁なし） */
+export function hydrateFinish(raw: unknown): Finish | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+  return {
+    legend: r.legend !== false,
+    credit: typeof r.credit === 'string' ? r.credit.slice(0, 80) : DEFAULT_CREDIT,
+    // 読めない値は「未確認」にする（確認していないのに、確認済みの図として出さないため）
+    dimension: DIMENSION_STATUSES.includes(r.dimension as DimensionStatus) ? (r.dimension as DimensionStatus) : 'unconfirmed',
+    dimensionNote: text(r.dimensionNote, 80),
+  };
+}
+
+/**
+ * 新しく作るレイアウトに、体裁を付ける。寸法の確認状況は会場の雛形のもの（無ければ未確認）を引き継ぐ。
+ * 体裁を付けたレイアウトは、タイトル下の注記を空から始める（「縮尺なし」などは、寸法の確認状況として図に出るため）。
+ */
+export function withFinish(layout: Layout, from?: Finish): Layout {
+  const base = defaultFinish();
+  return {
+    ...layout,
+    caption: layout.caption === DEFAULT_CAPTION ? '' : layout.caption,
+    finish: from ? { ...base, dimension: from.dimension, dimensionNote: from.dimensionNote } : base,
+  };
+}
+
+/**
+ * 周辺環境・図面サイズを、ほかのもの（会場の雛形・ファイル）で置き換えたあとの体裁。
+ *   - 置き換える前に体裁が無ければ、付けない（体裁を有効にしていないレイアウトは、そのまま）
+ *   - 寸法の確認状況は、入ってくる側のもの。入ってくる側に無ければ「未確認」に戻す
+ *     （寸法の出どころが入れ替わったのに、前の「確認済み」とスケールバーが残らないようにする）
+ *   - 凡例・制作表記は、置き換える前のものを残す
+ */
+export function finishAfterSwap(mine: Finish | undefined, incoming: Finish | undefined): Finish | undefined {
+  if (!mine) return undefined;
+  return incoming
+    ? { ...mine, dimension: incoming.dimension, dimensionNote: incoming.dimensionNote }
+    : { ...mine, dimension: 'unconfirmed', dimensionNote: '' };
+}
+
+/** 会場の未確認事項のうち、まだ無い行を、後ろに足す（すでにある行は、消さない・並べ替えない） */
+export function mergeNotes(mine: string, venue: string): string {
+  const have = new Set(noteLines(mine));
+  const add = noteLines(venue).filter((l) => !have.has(l));
+  if (add.length === 0) return mine;
+  return [...(mine.trim() === '' ? [] : [mine.replace(/\n+$/, '')]), ...add].join('\n');
 }
 
 /** 旧データ・欠損フィールドを補完する */
 export function hydrateLayout(raw: Partial<Layout> | undefined): Layout {
   const base = emptyLayout();
+  const finish = hydrateFinish(raw?.finish);
   return {
     width: raw?.width ?? base.width,
     height: raw?.height ?? base.height,
@@ -21,6 +90,7 @@ export function hydrateLayout(raw: Partial<Layout> | undefined): Layout {
     issued: raw?.issued ?? [],
     caption: raw?.caption ?? base.caption,
     notes: raw?.notes ?? '',
+    ...(finish ? { finish } : {}),
   };
 }
 
@@ -168,13 +238,46 @@ const ENV_DEFAULTS: Record<EnvElement['kind'], Partial<EnvElement>> = {
   entrance: { w: 12, h: 180, label: '入口', dir: 'left' },
   stairs:   { w: 150, h: 110, label: '階段' },
   text:     { w: 160, h: 30, label: 'テキスト' },
+  zone:     { w: 360, h: 300, label: '区画名', tone: 'purple' },
+  flow:     { w: 240, h: 40, label: '', dir: 'right', tone: 'orange' },
+  pillar:   { w: 60, h: 60, label: '' },
+  power:    { w: 30, h: 30, label: '電源' },
+  nogo:     { w: 200, h: 100, label: '設置不可' },
 };
+
+/**
+ * 案件ごとの要素（区画・動線）か。会場の雛形には保存せず、雛形を読み込み直しても残す。
+ * それ以外（通路・入口・柱・電源・設置不可範囲・周辺店舗など）は、会場のもの。
+ */
+export function isEventEnv(kind: EnvKind): boolean {
+  return kind === 'zone' || kind === 'flow';
+}
+
+/** 区画を差し込む位置＝最後の「会場区画・通路」の直後（区画の上に、文字・入口などが描かれるようにする） */
+function zoneIndex(env: EnvElement[]): number {
+  let at = -1;
+  env.forEach((e, i) => { if (e.kind === 'booth' || e.kind === 'passage' || e.kind === 'zone') at = i; });
+  return at + 1;
+}
+function insertEnv(env: EnvElement[], el: EnvElement): EnvElement[] {
+  if (el.kind !== 'zone') return [...env, el];
+  const at = zoneIndex(env);
+  return [...env.slice(0, at), el, ...env.slice(at)];
+}
+
+/** 新しい周辺環境の初期位置。会場区画があれば、その中に置く */
+function envSpawn(layout: Layout, kind: EnvKind): { x: number; y: number } {
+  const n = layout.env.length % 10;
+  const b = booth(layout);
+  if (b && (isEventEnv(kind) || kind === 'pillar' || kind === 'power' || kind === 'nogo')) return { x: b.x + 30 + n * 20, y: b.y + 50 + n * 20 };
+  return { x: 40 + n * 20, y: 40 + n * 20 };
+}
 
 export function addEnv(layout: Layout, kind: EnvElement['kind']): Layout {
   const d = ENV_DEFAULTS[kind];
-  const n = layout.env.length % 10;
-  const el: EnvElement = { id: genId(), kind, x: 40 + n * 20, y: 40 + n * 20, w: 100, h: 100, label: '', ...d };
-  return { ...layout, env: [...layout.env, el] };
+  const el: EnvElement = { id: genId(), kind, ...envSpawn(layout, kind), w: 100, h: 100, label: '', ...d };
+  const c = clamp(layout, el.x, el.y, { w: el.w, h: el.h });
+  return { ...layout, env: insertEnv(layout.env, { ...el, ...c }) };
 }
 
 export function updateEnv(layout: Layout, id: string, patch: Partial<EnvElement>): Layout {
@@ -334,12 +437,46 @@ export function undoTo(current: Layout, prev: Layout): Layout {
  * 雛形はコピーして使う（id を振り直す）。出力済みの版なら、図が変わるので次の版にする。
  */
 export function applyTemplate(layout: Layout, template: Layout): Layout {
+  // 会場のものは雛形で置き換え、案件ごとのもの（区画・動線）は残す
+  let env = venueEnv(template.env).map((e) => ({ ...e, id: genId() }));
+  for (const e of layout.env.filter((x) => isEventEnv(x.kind))) env = insertEnv(env, e);
+  // 寸法の確認状況は会場のものなので、雛形に合わせる。雛形に無ければ「未確認」に戻す（体裁を有効にしていない案件は、体裁なしのまま）
+  const finish = finishAfterSwap(layout.finish, template.finish);
   return bumpIfIssued({
     ...layout,
     width: template.width,
     height: template.height,
-    env: template.env.map((e) => ({ ...e, id: genId() })),
+    env,
+    // 会場の未確認事項（雛形に書いたもの）のうち、案件に無い行を足す。案件の行は消さない
+    notes: mergeNotes(layout.notes, template.notes ?? ''),
+    ...(finish ? { finish } : {}),
   });
+}
+
+/** 会場のもの（案件ごとの区画・動線を除いた周辺環境） */
+export function venueEnv(env: EnvElement[]): EnvElement[] {
+  return env.filter((e) => !isEventEnv(e.kind));
+}
+
+/**
+ * 案件のレイアウトから、会場の雛形を作る（「この周辺環境を会場雛形として保存」）。
+ * 会場のものだけを写す。区画・動線・パーツ・注記・版は入れない。寸法の確認状況は引き継ぐ。
+ */
+export function templateOf(layout: Layout, prev?: Layout): Layout {
+  // 案件に体裁があれば、その寸法の確認状況を雛形に写す。無ければ、雛形の確認状況は「未確認」に戻す
+  // （雛形の中身が、確認状況の分からない寸法に入れ替わるため。雛形に体裁が無ければ、無いまま）
+  const finish = layout.finish
+    ? { ...defaultFinish(), dimension: layout.finish.dimension, dimensionNote: layout.finish.dimensionNote }
+    : finishAfterSwap(prev?.finish, undefined);
+  const { finish: _old, ...base } = prev ?? emptyLayout();
+  return {
+    ...base,
+    width: layout.width,
+    height: layout.height,
+    env: venueEnv(layout.env).map((e) => ({ ...e, id: genId() })),
+    // 体裁の付いた雛形には、体裁なしの頃の決まり文句の注記（「縮尺なし…」）を残さない（寸法の確認状況と食い違うため）
+    ...(finish ? { caption: base.caption === DEFAULT_CAPTION ? '' : base.caption, finish } : {}),
+  };
 }
 
 export function layoutTitle(projectName: string, venueName: string, version: number): string {

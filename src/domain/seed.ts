@@ -3,7 +3,7 @@
 import {
   AppData, Assignment, Composite, Content, EnvElement, Layout, PartType, PlacedItem, Project, Staff, Venue,
 } from '../types';
-import { DEFAULT_CAPTION, emptyLayout } from './layout';
+import { DEFAULT_CAPTION, emptyLayout, venueEnv, withFinish } from './layout';
 import { genId } from './util';
 
 const T = 'pt-table', CH = 'pt-chair', CHO = 'pt-chair-other', NEG = 'pt-nego', REG = 'pt-reg', WORK = 'pt-work',
@@ -139,12 +139,17 @@ function sampleItems(): Pick<Layout, 'items' | 'groups'> {
   return { items, groups: [{ id: g1, name: 'L字' }, { id: g2, name: 'L字' }] };
 }
 
-/** 会場雛形から案件用レイアウトを作る（雛形はコピーするので、案件側の変更は雛形に影響しない） */
+/**
+ * 会場雛形から案件用レイアウトを作る（雛形はコピーするので、案件側の変更は雛形に影響しない）。
+ * 体裁（凡例・制作表記・寸法の確認状況）は付けない。新しい案件に付けるのは newProject。
+ */
 export function layoutFromTemplate(tpl: Layout): Layout {
   return {
     ...emptyLayout(tpl.width, tpl.height),
-    env: tpl.env.map((e) => ({ ...e, id: genId() })),
+    env: venueEnv(tpl.env).map((e) => ({ ...e, id: genId() })),
     caption: DEFAULT_CAPTION,
+    // 会場の未確認事項（雛形に書いたもの）は、新しい案件に引き継ぐ（確認できるまで、どの案件の図にも出るように）
+    notes: tpl.notes ?? '',
   };
 }
 
@@ -166,7 +171,8 @@ export function newProject(venue?: Venue): Project {
     venueFeePerDay: venue?.feePerDay ?? 0,
     venueFeeRatePct: venue?.feeRatePct ?? 0,
     otherCosts: [],
-    layout: venue ? layoutFromTemplate(venue.template) : emptyLayout(),
+    // 新しく作る案件は、提出用の体裁（凡例・制作表記・寸法の確認状況）を有効にして始める
+    layout: withFinish(venue ? layoutFromTemplate(venue.template) : emptyLayout(), venue?.template.finish),
     updatedAt: Date.now(),
   };
 }
@@ -247,6 +253,9 @@ export function sampleData(): AppData {
   };
   const partTypes = defaultPartTypes().map((t) => ({ ...t, ...sampleCost[t.id] }));
 
+  // サンプルの図は、従来の体裁（凡例・制作表記なし）のままにする。サンプルで確かめている内容（図の寸法・PDF の向き・版の流れ）を
+  // 変えないため。体裁は、レイアウト画面の「提出用の体裁を有効にする」で付けられる
+  const legacyLayout = () => layoutFromTemplate(venue.template);
   const demoBase = newProject(venue);
   const demo: Project = {
     ...demoBase,
@@ -257,7 +266,7 @@ export function sampleData(): AppData {
     contents: [{ id: genId(), contentId: content.id, plannedCount: 120, priceOverride: null, sparePct: 10, maxTurns: 4 }],   // 上限回転数 4 回/席・日（仮）
     assignments: [sampleAssignment(a, '2026-12-05'), sampleAssignment(b, '2026-12-05'), sampleAssignment(a, '2026-12-06'), sampleAssignment(c, '2026-12-06')],
     otherCosts: [{ id: genId(), name: '印刷費（POP・バナー）', amount: 12000 }],
-    layout: { ...demoBase.layout, ...sampleItems(), notes: '実寸（ブース・通路幅）\n防災条件（避難経路・消火設備）\n電源の位置' },
+    layout: { ...legacyLayout(), ...sampleItems(), notes: '実寸（ブース・通路幅）\n防災条件（避難経路・消火設備）\n電源の位置' },
   };
 
   // ── ラソラ札幌 2026-11-13(金)〜17(火)・フラワーボトル（ikyu）の土台。数値はすべて仮置き ──
@@ -284,7 +293,7 @@ export function sampleData(): AppData {
       { id: genId(), name: '運搬・送料 ※仮', amount: 10000 },
     ],
     layout: {
-      ...lasoraBase.layout, ...sampleItems(),
+      ...legacyLayout(), ...sampleItems(),
       notes: '什器（テーブル・椅子など）の台数とサイズは仮置き\n実寸（ブース・通路幅）\n防災条件（避難経路・消火設備）\n電源の位置',
     },
   };

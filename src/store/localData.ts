@@ -2,9 +2,11 @@
 // ここにあるデータは同期しない。共有データ（Firestore）とは別の入れ物で、自動では混ざらない。
 import { hydrateJcos } from '../domain/jcos';
 import { hydrateLayout } from '../domain/layout';
+import { FACT_BASES } from '../domain/layoutFile';
 import { hydrateReportSync } from '../domain/report';
 import { emptyData } from '../domain/seed';
-import { AppData, Composite, Content, PartType, Project, Staff, Venue } from '../types';
+import { genId } from '../domain/util';
+import { AppData, Composite, Content, FactBasis, PartType, Project, Staff, Venue, VenueFact } from '../types';
 
 /** V1 から変えていない（以前の版で保存したデータを、そのまま「この端末だけのデータ」として読める） */
 export const LS_KEY = 'kkl_workshop_v1';
@@ -48,10 +50,29 @@ export function hydrateProject(p: Project): Project {
   return out;
 }
 
+/**
+ * 会場情報（Version 6 の任意の項目）を、形の正しい行だけにする。根拠が読めない行は「未確認」として読む
+ * （確かめていない情報を、確認済みとして扱わないため）。
+ */
+export function hydrateFacts(raw: unknown): VenueFact[] {
+  if (!Array.isArray(raw)) return [];
+  const text = (v: unknown) => (typeof v === 'string' ? v : '');
+  return raw.filter((f): f is Record<string, unknown> => !!f && typeof f === 'object' && !Array.isArray(f)).map((f) => ({
+    id: typeof f.id === 'string' && f.id ? f.id : genId(),
+    label: text(f.label), value: text(f.value),
+    basis: FACT_BASES.includes(f.basis as FactBasis) ? (f.basis as FactBasis) : 'unconfirmed',
+    source: text(f.source), checkedAt: text(f.checkedAt),
+  }));
+}
+
 /** マスタ 1 件を整える（共有データは 1 件ずつ届くので、1 件単位でも使う） */
 export const hydrateItem = {
   staff: (s: Staff): Staff => s,
-  venues: (v: Venue): Venue => ({ ...v, template: hydrateLayout(v.template) }),
+  // 会場情報は、ある会場だけ整える（無い会場には足さない＝保存済みのデータの形を変えない）
+  venues: (v: Venue): Venue => ({
+    ...v, template: hydrateLayout(v.template),
+    ...((v as { facts?: unknown }).facts !== undefined ? { facts: hydrateFacts((v as { facts?: unknown }).facts) } : {}),
+  }),
   contents: (c: Content): Content => ({ ...c, materials: c.materials ?? [] }),
   partTypes: (p: PartType): PartType => p,
   composites: (c: Composite): Composite => c,

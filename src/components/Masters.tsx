@@ -1,11 +1,12 @@
 // マスタ画面（スタッフ／会場／コンテンツ／パーツ）。すべて表計算風グリッドで直接編集する。
 import { useState } from 'react';
 import { unitMaterialCost } from '../domain/calc';
+import { FACT_BASES, FACT_BASIS_LABEL, mergeFacts } from '../domain/layoutFile';
 import { registeredElsewhere, venueKey, venueKeys } from '../domain/report';
 import { looseVenueKey } from '../domain/reportImport';
 import { newVenue } from '../domain/seed';
 import { genId, yen } from '../domain/util';
-import { AppData, Composite, CompositeMember, Content, Material, PartType, Staff, Venue } from '../types';
+import { AppData, Composite, CompositeMember, Content, FactBasis, Material, PartType, Staff, Venue, VenueFact } from '../types';
 import Grid, { Col, n0 } from './Grid';
 import LayoutEditor from './LayoutEditor';
 
@@ -84,6 +85,19 @@ export function VenueMaster({ data, setMaster }: Props) {
     { key: 'memo', title: 'メモ', width: 280, get: (v) => v.memo, set: (v, x) => ({ ...v, memo: x }) },
   ];
   const used = (id: string) => data.projects.filter((p) => p.venueId === id).length;
+  const setVenue = (id: string, fn: (v: Venue) => Venue) => setMaster('venues', data.venues.map((v) => (v.id === id ? fn(v) : v)));
+  // 会場情報（内容と、その根拠）。内部の記録で、図には出ない。寸法・設備などを、何で確かめたかと一緒に残す
+  const factCols: Col<VenueFact>[] = [
+    { key: 'label', title: '項目', width: 150, get: (f) => f.label, set: (f, v) => ({ ...f, label: v }), placeholder: () => '例: 面積、電源、柱の位置' },
+    { key: 'value', title: '内容', width: 280, get: (f) => f.value, set: (f, v) => ({ ...f, value: v }) },
+    {
+      key: 'basis', title: '根拠', width: 130, type: 'select', get: (f) => f.basis,
+      options: FACT_BASES.map((b) => ({ value: b, label: FACT_BASIS_LABEL[b] })),
+      set: (f, v) => ({ ...f, basis: (FACT_BASES.includes(v as FactBasis) ? v : 'unconfirmed') as FactBasis }),
+    },
+    { key: 'source', title: '出典・メモ', width: 260, get: (f) => f.source, set: (f, v) => ({ ...f, source: v }), placeholder: () => '例: 公式サイトのスペース案内、12/2 現地で採寸' },
+    { key: 'checkedAt', title: '確認日', width: 120, type: 'date', get: (f) => f.checkedAt, set: (f, v) => ({ ...f, checkedAt: v }) },
+  ];
   return (
     <section>
       <h2>会場<small>会場費の既定値と、レイアウトの雛形（周辺店舗・入口・通路など）を管理します。日報にある会場は、案件一覧の「日報から案件を作成・更新」で自動で登録されます（ここで登録し直す必要はありません）。日報の同期は、会場名（または別名）と会期で照合します</small></h2>
@@ -100,9 +114,24 @@ export function VenueMaster({ data, setMaster }: Props) {
           {/* key を会場ごとに変える: 「元に戻す」の履歴を会場をまたいで持ち越さない（別の会場の雛形で上書きしてしまうため） */}
           <LayoutEditor
             key={venue.id}
-            mode="template" layout={venue.template} partTypes={data.partTypes} composites={data.composites} venueName={venue.name}
-            onChange={(template) => setMaster('venues', data.venues.map((v) => (v.id === venue.id ? { ...v, template } : v)))}
+            mode="template" layout={venue.template} partTypes={data.partTypes} composites={data.composites} venueName={venue.name} venueAliases={venue.reportNames}
+            // 雛形と、雛形のファイルにあった会場情報は、1 回の更新で入れる（別々に更新すると、「この端末だけのデータ」では、
+            // 後の更新が、前の更新＝取り込んだ雛形を消してしまう）。会場情報は、いまの行に足す（消さない）
+            onChange={(template, extra) => setVenue(venue.id, (v) => ({
+              ...v, template, ...(extra?.addFacts ? { facts: mergeFacts(v.facts ?? [], extra.addFacts) } : {}),
+            }))}
+            facts={venue.facts ?? []}
           />
+          <h3>会場情報：{venue.name || '（名称未設定）'}<small>寸法・設備などを、何で確かめたか（公式情報／自社撮影の写真／実測／推定／未確認）と一緒に残します。内部の記録で、図には出ません</small></h3>
+          <div data-testid="venue-facts">
+            <Grid
+              rows={venue.facts ?? []} cols={factCols} rowKey={(f) => f.id} deletable
+              onChange={(facts) => setVenue(venue.id, (v) => ({ ...v, facts }))}
+              onAdd={() => setVenue(venue.id, (v) => ({ ...v, facts: [...(v.facts ?? []), { id: genId(), label: '', value: '', basis: 'unconfirmed', source: '', checkedAt: '' }] }))}
+              addLabel="＋ 会場情報を追加"
+              emptyText="会場情報がありません。面積・寸法・電源・柱などを、根拠と一緒に記録できます"
+            />
+          </div>
         </>
       )}
     </section>

@@ -89,9 +89,15 @@ export type EnvKind =
   | 'wall'      // 壁
   | 'entrance'  // 入口（帯＋矢印＋ラベル）
   | 'stairs'    // 階段
-  | 'text';     // 注記テキスト
+  | 'text'      // 注記テキスト
+  // ── ここから下は Version 6 で追加 ──
+  | 'zone'      // コンテンツの区画（案件ごと。会場の雛形には保存しない）
+  | 'flow'      // 参加者の動線（矢印。案件ごと。会場の雛形には保存しない）
+  | 'pillar'    // 柱（会場のもの）
+  | 'power'     // 電源（会場のもの）
+  | 'nogo';     // 設置不可範囲（会場のもの）
 
-export type Tone = 'gray' | 'purple' | 'green' | 'orange';
+export type Tone = 'gray' | 'purple' | 'green' | 'orange' | 'blue' | 'pink' | 'yellow';
 export type Dir = 'up' | 'down' | 'left' | 'right';
 
 export interface EnvElement {
@@ -104,7 +110,7 @@ export interface EnvElement {
   label: string;
   sublabel?: string;
   tone?: Tone;
-  /** entrance の矢印の向き（人が入ってくる方向） */
+  /** entrance の矢印の向き（人が入ってくる方向）。flow では、動線の進む向き */
   dir?: Dir;
 }
 
@@ -153,6 +159,43 @@ export interface Layout {
   caption: string;
   /** 未確認事項（1行1項目） */
   notes: string;
+  /**
+   * 提出用の体裁（凡例・制作表記・寸法の確認状況）。Version 6 で追加。
+   * この項目が無いレイアウト（それまでに作った案件）は、従来の図のまま描く＝既存の図と版を変えない。
+   */
+  finish?: Finish;
+}
+
+/** 寸法の確認状況。unconfirmed＝未確認（配置イメージ）／partial＝一部だけ確認／confirmed＝確認済み */
+export type DimensionStatus = 'unconfirmed' | 'partial' | 'confirmed';
+
+/** 提出用の体裁（図に出る。内部情報は入れない） */
+export interface Finish {
+  /** 凡例を入れる */
+  legend: boolean;
+  /** 制作表記（空なら出さない） */
+  credit: string;
+  /** 寸法の確認状況。確認済みのときだけ、縮尺（スケールバー）を出す */
+  dimension: DimensionStatus;
+  /** 確認の根拠（例: 2026-12-02 区画図で確認）。一部確認・確認済みのときに、図に出す */
+  dimensionNote: string;
+}
+
+/** 会場情報の根拠。official＝公式情報／photo＝自社で撮った写真／measured＝実測／estimated＝推定／unconfirmed＝未確認 */
+export type FactBasis = 'official' | 'photo' | 'measured' | 'estimated' | 'unconfirmed';
+
+/** 会場情報の 1 行（内部の記録。図には出ない） */
+export interface VenueFact {
+  id: string;
+  /** 項目（例: 面積、電源、柱の位置） */
+  label: string;
+  /** 内容 */
+  value: string;
+  basis: FactBasis;
+  /** 出典・メモ（例: 公式サイトのスペース案内、現地で撮影） */
+  source: string;
+  /** 確認した日（YYYY-MM-DD。空でもよい） */
+  checkedAt: string;
 }
 
 export interface Venue {
@@ -170,6 +213,8 @@ export interface Venue {
    * 未設定なら、会場名（name）と一致する回答だけを対象にする。
    */
   reportNames?: string[];
+  /** 会場情報（内容と根拠の記録。図には出ない）。Version 6 で追加 */
+  facts?: VenueFact[];
 }
 
 // ── 案件 ────────────────────────────────────────────────────

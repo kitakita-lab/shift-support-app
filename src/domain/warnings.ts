@@ -3,7 +3,7 @@
 import { AppData, Assignment, PlacedItem, Project, Warning } from '../types';
 import { assignmentHours, countParts, countSeats, seatDemand } from './calc';
 import { isJcos } from './jcos';
-import { buildLabels, findOverlaps, itemSize } from './layout';
+import { buildLabels, findOverlaps, itemSize, venueEnv } from './layout';
 import { classifyUnmatched, contestedReportDays, syncStaleness } from './report';
 import { MAX_DAYS, daySpan, listDates, num, shortDate, toMinutes } from './util';
 
@@ -168,7 +168,8 @@ export function projectWarnings(p: Project, data: AppData): Warning[] {
     const names = outside.slice(0, 3).map(nameOf).join('、');
     add('layout:outside', `図面の外にパーツがあります（${outside.length}個: ${names}${outside.length > 3 ? ' ほか' : ''}）。図面サイズを広げるか、パーツを図面の中に動かしてください。`);
   }
-  if (p.layout.env.length === 0) add('layout:env', '会場の雛形（周辺環境）が未設定です。', 'info');
+  // 会場のもの（この案件の区画・動線を除く）が 1 つも無ければ、未設定（区画や動線だけを置いても、会場の雛形は未設定のまま）
+  if (venueEnv(p.layout.env).length === 0) add('layout:env', '会場の雛形（周辺環境）が未設定です。', 'info');
 
   // ── 制作席の過不足（上限回転数が入力されているときだけ。作業ログ D-16） ──
   // 必要量（席・日）＝ Σ 予定個数 ÷ 上限回転数。制作席 × 日数 を超えたら警告（ちょうどなら警告しない）

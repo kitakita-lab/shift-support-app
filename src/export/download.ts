@@ -18,3 +18,37 @@ export function downloadBlob(blob: Blob, fileName: string): void {
   setTimeout(() => a.remove(), 1000);
   setTimeout(() => URL.revokeObjectURL(url), KEEP_MS);
 }
+
+/**
+ * ファイルを、端末の「共有」に渡せるか（iPhone・iPad・Android。写真に保存・ファイルに保存・メッセージで送る、などを選べる）。
+ * 使えない端末（PC のブラウザの多く）では false。そのときは、ダウンロードだけを使う。
+ */
+export function canShareFile(blob: Blob, fileName: string): boolean {
+  try {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
+    return navigator.canShare({ files: [new File([blob], fileName, { type: blob.type })] });
+  } catch {
+    return false;
+  }
+}
+
+/** 端末の「共有」を開く。利用者が閉じた（取りやめた）場合は false */
+export async function shareFile(blob: Blob, fileName: string): Promise<boolean> {
+  try {
+    await navigator.share({ files: [new File([blob], fileName, { type: blob.type })] });
+    return true;
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return false;     // 利用者が閉じた
+    throw e;
+  }
+}
+
+/** ファイルを選んでもらい、中身の文字列を読む（取りやめたら null） */
+export function readTextFile(file: File): Promise<string> {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result ?? ''));
+    r.onerror = () => rej(new Error('ファイルを読み込めませんでした'));
+    r.readAsText(file);
+  });
+}
