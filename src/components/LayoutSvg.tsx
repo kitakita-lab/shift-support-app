@@ -322,18 +322,27 @@ function finishHead(m: FigureModel, k: number) {
 }
 
 interface LegendCell { key: LegendKey; x: number; row: number }
-/** 凡例の項目を、幅に収まるように行に並べる */
-function packLegend(keys: LegendKey[], width: number, k: number): { cells: LegendCell[]; rows: number } {
+/** 凡例の 1 項目の幅（倍率 1 のとき）: 記号 34 ＋ 文字 ＋ 次の項目との間 22 */
+const legendCellWidth = (key: LegendKey): number => 34 + units(LEGEND_LABEL[key]) * 14 + 22;
+/**
+ * 凡例の項目を、幅に収まるように行に並べる。
+ * いちばん長い項目が、1 行に入らないほど幅の狭い図では、凡例の全体（記号・文字・行の高さ）を小さくして収める
+ * （行の先頭の項目は、折り返せない。図の外にはみ出した文字は、出力で切れる）。返す k が、凡例を描く倍率。
+ */
+function packLegend(keys: LegendKey[], width: number, k: number): { cells: LegendCell[]; rows: number; k: number } {
+  const HEAD = 62;                             // 「凡例」の見出しのぶん（倍率 1 のとき）
+  const widest = Math.max(0, ...keys.map(legendCellWidth));
+  const lk = Math.min(k, Math.max(0, width) / (HEAD + widest));
   const cells: LegendCell[] = [];
-  const start = 62 * k;                       // 「凡例」の見出しのぶん
+  const start = HEAD * lk;
   let x = start, row = 0;
   for (const key of keys) {
-    const w = (34 + units(LEGEND_LABEL[key]) * 14 + 22) * k;
+    const w = legendCellWidth(key) * lk;
     if (x > start && x + w > width) { row += 1; x = start; }
     cells.push({ key, x, row });
     x += w;
   }
-  return { cells, rows: keys.length > 0 ? row + 1 : 0 };
+  return { cells, rows: keys.length > 0 ? row + 1 : 0, k: lk };
 }
 
 /** 凡例の記号（(x, y) が左端・行の中心） */
@@ -366,7 +375,7 @@ function finishFoot(m: FigureModel, k: number) {
   const mx = 20 * k;                            // 左右の余白
   let y = H + 14 * k;
   const legend = packLegend(f.legend, W - mx * 2 - 14 * k, k);
-  const legendBox = legend.rows > 0 ? { y, h: (16 + legend.rows * 30) * k } : null;
+  const legendBox = legend.rows > 0 ? { y, h: (16 + legend.rows * 30) * legend.k } : null;
   if (legendBox) y += legendBox.h + 10 * k;
   const notesBox = m.notes.length > 0 ? { y, h: (48 + m.notes.length * 24) * k } : null;
   if (notesBox) y += notesBox.h + 10 * k;
@@ -517,14 +526,16 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
           {foot.legendBox && (
             <g data-testid="figure-legend">
               <rect x={foot.mx} y={foot.legendBox.y} width={W - foot.mx * 2} height={foot.legendBox.h} rx={6 * k} fill="#ffffff" stroke="#d8d2c4" strokeWidth={1.2 * k} />
-              <text x={foot.mx + 14 * k} y={foot.legendBox.y + 28 * k} fontSize={15 * k} fontWeight={700} fill={INK}>凡例</text>
+              {/* 凡例の中は、凡例の倍率（ふつうは図の倍率と同じ。幅の狭い図では、収まるように小さくなる）で描く */}
+              <text x={foot.mx + 14 * foot.legend.k} y={foot.legendBox.y + 28 * foot.legend.k} fontSize={15 * foot.legend.k} fontWeight={700} fill={INK}>凡例</text>
               {foot.legend.cells.map((c) => {
-                const y = foot.legendBox!.y + (23 + c.row * 30) * k;
+                const lk = foot.legend.k;
+                const y = foot.legendBox!.y + (23 + c.row * 30) * lk;
                 const x = foot.mx + c.x;
                 return (
                   <g key={c.key}>
-                    <Swatch k={k} x={x} y={y} kind={c.key} />
-                    <text x={x + 34 * k} y={y + 5 * k} fontSize={14 * k} fill="#333">{LEGEND_LABEL[c.key]}</text>
+                    <Swatch k={lk} x={x} y={y} kind={c.key} />
+                    <text x={x + 34 * lk} y={y + 5 * lk} fontSize={14 * lk} fill="#333">{LEGEND_LABEL[c.key]}</text>
                   </g>
                 );
               })}

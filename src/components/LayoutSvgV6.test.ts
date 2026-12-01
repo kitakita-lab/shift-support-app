@@ -226,6 +226,28 @@ describe('体裁ありの図の枠と文字の大きさ', () => {
     expect(fitSize('', 500, 15)).toBe(15);
     expect(fitSize('あ', -10, 15)).toBe(0);
   });
+  it('幅の狭い図でも、凡例の項目が、図の外にはみ出さない（いちばん長い項目が 1 行に入らないときは、凡例の全体を小さくする）', () => {
+    const units = (t: string) => [...t].reduce((s, ch) => s + (ch.charCodeAt(0) < 0x2000 ? 0.58 : 1), 0);
+    for (const W of [100, 160, 240, 300, 600, 1440, 2880]) {
+      const l = { ...rich(), width: W };                                   // 凡例の項目が、すべて出るレイアウト
+      const svg = render(l);
+      const k = Math.max(1, W / 1440);
+      const legend = /data-testid="figure-legend">(.*?)<\/g><\/g>/s.exec(svg)![1];
+      const box = /^<rect x="([\d.]+)"[^>]* width="([\d.]+)"/.exec(legend)!.slice(1).map(Number);
+      const labels = [...legend.matchAll(/<text x="([\d.]+)"[^>]*font-size="([\d.]+)"[^>]*>([^<]*)<\/text>/g)].map((m) => ({ text: m[3], x: Number(m[1]), size: Number(m[2]) }));
+      expect(labels.map((t) => t.text)).toEqual(['凡例', 'テーブル', '参加者席', '椅子（商談・待合など）', '展示台・花材バー', 'バナー・POP', '通路', '入口', '参加者の動線', '柱', '電源', '設置不可']);
+      // どの文字も、凡例の枠（＝図の幅から、左右の余白を引いた範囲）の中に収まる
+      for (const t of labels) {
+        expect(t.x).toBeGreaterThanOrEqual(box[0]);
+        expect(t.x + units(t.text) * t.size).toBeLessThanOrEqual(box[0] + box[1] + 0.001);
+        expect(t.size).toBeGreaterThan(2);
+      }
+      // いちばん長い項目が 1 行に入る幅（600cm 以上）では、文字の大きさは、これまでどおり（図の倍率どおり）
+      const item = labels.find((t) => t.text === 'テーブル')!.size;
+      if (W >= 600) expect(item).toBe(14 * k);
+      else expect(item).toBeLessThan(14);
+    }
+  });
   it('確認の根拠が長いときは、根拠だけを次の行に分ける。注意の文（未確認の箇所があります…）は、元の大きさのまま', () => {
     const size = (svg: string, id: string) => Number(new RegExp(`<text[^>]* font-size="([\\d.]+)"[^>]*data-testid="${id}"`).exec(svg)?.[1]);
     const text = (svg: string, id: string) => new RegExp(`data-testid="${id}"[^>]*>([^<]*)</text>`).exec(svg)?.[1];

@@ -1214,17 +1214,19 @@ add('F12', 'スマホ幅でも、区画の追加・体裁の設定・画像の�
   ok(box.width <= 390 && box.width >= 340, `図の幅: ${box.width}`);
 }, { viewport: { width: 390, height: 844 } });
 
-add('F13', '幅の狭い図・長い根拠・長い制作表記でも、「寸法未確認」の表示・寸法の確認状況・制作表記が、図の外にはみ出さない（実際の字形で測る）', async ({ page }) => {
+add('F13', '幅の狭い図・長い根拠・長い制作表記でも、「寸法未確認」の表示・寸法の確認状況・制作表記・凡例が、図の外にはみ出さない（実際の字形で測る）', async ({ page }) => {
   await newLayout(page);
+  // 凡例で、いちばん長い項目（椅子（商談・待合など））が出るようにする
+  await page.getByRole('button', { name: '椅子（その他）を増やす' }).click();
   await envLayer(page);
   const inside = async (label) => {
     const r = await page.evaluate(() => {
       const svg = document.querySelector('svg.layout-svg');
       const vb = svg.viewBox.baseVal;
       const box = (sel) => { const el = svg.querySelector(sel); if (!el) return null; const b = el.getBBox(); return [b.x, b.x + b.width, b.y, b.y + b.height]; };
-      return { vb: [vb.x, vb.x + vb.width, vb.y, vb.y + vb.height], badge: box('[data-testid="figure-dimension-badge"]'), dim: box('[data-testid="figure-dimension"]'), note: box('[data-testid="figure-dimension-note"]'), credit: box('[data-testid="figure-credit"]'), scale: box('[data-testid="figure-scale"]') };
+      return { vb: [vb.x, vb.x + vb.width, vb.y, vb.y + vb.height], badge: box('[data-testid="figure-dimension-badge"]'), dim: box('[data-testid="figure-dimension"]'), note: box('[data-testid="figure-dimension-note"]'), credit: box('[data-testid="figure-credit"]'), scale: box('[data-testid="figure-scale"]'), legend: box('[data-testid="figure-legend"]') };
     });
-    for (const k of ['badge', 'dim', 'note', 'credit', 'scale']) {
+    for (const k of ['badge', 'dim', 'note', 'credit', 'scale', 'legend']) {
       const b = r[k];
       if (!b) continue;
       ok(b[0] >= r.vb[0] - 0.5 && b[1] <= r.vb[1] + 0.5 && b[2] >= r.vb[2] - 0.5 && b[3] <= r.vb[3] + 0.5, `${label}: ${k} が図の外にはみ出しています（${b.map(Math.round)}／図 ${r.vb.map(Math.round)}）`);
@@ -1241,7 +1243,8 @@ add('F13', '幅の狭い図・長い根拠・長い制作表記でも、「寸�
     await page.locator('[data-testid="finish-dimension"]').selectOption('unconfirmed');
     await page.locator('[data-testid="finish-credit"]').fill('企画・運営設計：KitaKita Lab');
     let r = await inside(`幅 ${w}・未確認`);
-    ok(r.badge && r.dim && r.credit, `幅 ${w}: 表示が欠けています`);
+    ok(r.badge && r.dim && r.credit && r.legend, `幅 ${w}: 表示が欠けています`);
+    ok((await figTexts(page)).includes('椅子（商談・待合など）'), `幅 ${w}: 凡例に、いちばん長い項目が出ていない`);
     // 一部確認＋長い根拠＋長い制作表記
     await page.locator('[data-testid="finish-dimension"]').selectOption('partial');
     await page.locator('[data-testid="finish-note"]').fill(long);
