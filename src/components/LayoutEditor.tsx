@@ -3,6 +3,10 @@
 // - 置いたパーツ／周辺環境はドラッグで位置調整。矢印キーで微調整、Delete で削除、Ctrl+Z で元に戻す
 //   （Delete は選択枠のとおりに消す＝グループを選んでいればグループごと。1 台だけ消すのは左の「削除」ボタン。作業ログ D-17）
 // - mode='template' は会場マスタの雛形編集用（周辺環境のみ）
+// - 図の拡大表示（Version 6.1）: 図の上の「＋」「−」、2 本の指、Ctrl＋ホイール。拡大している間は、図の何もない所をドラッグすると表示が動く。
+//   図の上で起きた操作は、すべて図のもの（パーツの移動・表示の移動・拡大）として扱い、ページのスクロールとは取り合わない。
+//   指で、図の何もない所（動かせるもの以外の、図のどこでも）をなぞったときだけ、表示が端まで動いた残り（拡大していなければ全部）を、ページのスクロールに回す。
+//   指では、周辺環境は、選んであるものだけを動かす（通路・会場区画は、図のほとんどを覆う。なぞるたびに動くと、ページを送れず、雛形もずれる）
 // - 版の表示と PDF 出力は、図の内容の指紋（domain/figure.ts）で決める。出力後に、エディタの外（案件名・会場名・会期・
 //   パーツマスタ）で図が変わった場合は、次の版（未出力）として表示し、次に出力した時点でその版として記録する（作業ログ D-21）
 import { ChangeEvent, KeyboardEvent, PointerEvent, useEffect, useMemo, useRef, useState } from 'react';
@@ -10,19 +14,22 @@ import { countParts } from '../domain/calc';
 import { FigureContext, Fingerprint, SECTION_LABEL, figureModel, figureState, fingerprint, issue, pdfFileName, pngFileName } from '../domain/figure';
 import {
   DEFAULT_CAPTION, DIMENSION_LABEL, DIMENSION_STATUSES,
-  addComposite, addEnv, addPart, applyTemplate, bumpIfIssued, defaultFinish, dragSet, emptyLayout, isEventEnv, itemSize,
-  moveEnv, moveItems, nextVersion, removeEnv, removeItems, removeLastPart, rotateItem, undoTo, ungroup, updateItem, venueEnv,
+  addComposite, addEnv, addPart, applyTemplate, bbox, bumpIfIssued, defaultFinish, dragSet, duplicateEnv, duplicateItems, emptyLayout, isEventEnv, itemSize,
+  moveEnv, moveItems, moveZoneWithContents, nextVersion, removeEnv, removeItems, removeLastPart, resizeEnv, rotateItem, rotateItems, undoTo, ungroup, updateEnv,
+  updateItem, venueEnv, zoneContents,
 } from '../domain/layout';
+import type { ZoneContents } from '../domain/layout';
 import {
   applyLayoutImport, buildLayoutFile, buildTemplateFile, differentVenueName, factsFromFile, fileSummary, layoutFileName, mergeFacts, parseLayoutFile,
   planLayoutImport, templateFromFile,
 } from '../domain/layoutFile';
 import { localDate } from '../domain/util';
+import { MAX_ZOOM, View, fitTo, panBy, pinch, viewBoxOf, zoomBy, zoomPercent } from '../domain/view';
 import { canShareFile, downloadBlob, readTextFile, shareFile } from '../export/download';
 import { downloadSvgAsPdf, downloadSvgAsPng } from '../export/pdf';
 import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, PartType, VenueFact, Warning } from '../types';
 import Grid, { Col, n0 } from './Grid';
-import LayoutSvg from './LayoutSvg';
+import LayoutSvg, { figureBox } from './LayoutSvg';
 import NumInput from './NumInput';
 
 /** 会場のもの（雛形に保存される） */
@@ -52,6 +59,24 @@ export interface LayoutChangeExtra {
   /** 雛形のファイルにあった会場情報（template モード）。受け取った側が、いまの会場情報に足す */
   addFacts?: VenueFact[];
 }
+const TONE_OPTIONS = [{ value: 'gray', label: 'グレー' }, { value: 'purple', label: '紫' }, { value: 'green', label: '緑' }, { value: 'orange', label: '橙/茶' },
+  { value: 'blue', label: '青' }, { value: 'pink', label: 'ピンク' }, { value: 'yellow', label: '黄' }];
+const DIR_OPTIONS = [{ value: 'left', label: '←' }, { value: 'right', label: '→' }, { value: 'up', label: '↑' }, { value: 'down', label: '↓' }];
+/** 色を選べる種別・補足を書ける種別・矢印の向きを持つ種別 */
+const HAS_TONE = new Set<EnvKind>(['shop', 'text', 'zone', 'flow', 'wall']);
+const HAS_SUB = new Set<EnvKind>(['shop', 'zone']);
+const HAS_DIR = new Set<EnvKind>(['entrance', 'flow']);
+/** ボタン 1 回で変える倍率 */
+const ZOOM_STEP = 1.5;
+/**
+ * 指・ペンで触れたときに、「動かした」とみなすまでの遊び（画面の px）。これより小さい動きは、触れただけ（選ぶ・選択を外す）として扱う。
+ * （指は、触れただけでも数 px 動く。拡大していない図では、1px が数 cm に当たるので、遊びが無いと、選ぶたびにパーツがずれる）
+ */
+const TOUCH_SLOP = 8;
+/** マウスで、表示の移動を始めるまでの遊び（px） */
+const MOUSE_SLOP = 4;
+/** マウスの左ボタン・指・ペン（右クリックなどでは、図の操作を始めない。離した合図が届かずに、操作が残るのを避ける） */
+const primaryButton = (ev: PointerEvent) => ev.pointerType !== 'mouse' || ev.button === 0;
 
 interface Props {
   mode: 'project' | 'template';
@@ -103,6 +128,9 @@ export default function LayoutEditor({
   const [draft, setDraft] = useState<Layout | null>(null);
   const [busy, setBusy] = useState(false);
   const svgRef = useRef<SVGSVGElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  // 図の拡大表示（null＝全体）。画面の表示だけのもので、保存しない
+  const [view, setView] = useState<View | null>(null);
   // 上部のツールバーが画面に見えているか。見えていない間は、図の近く（画面の右下）に「元に戻す」を固定で出す
   // （図は縦に長く、スマホでは、図を操作するたびにツールバーまで戻らないと元に戻せなかったため。Issue #87）
   const barRef = useRef<HTMLDivElement>(null);
@@ -116,11 +144,17 @@ export default function LayoutEditor({
     return () => io.disconnect();
   }, []);
   const drag = useRef<{
+    /** 押している指（ポインタ）。ほかの指・ボタンの動きでは、動かさない */
+    id: number;
     /** 押した位置（画面上） */
     cx: number; cy: number;
     /** 押した位置を図面座標に直したもの・動かす元のレイアウト。どちらも最初に動いた時点で確定する */
     origin: { x: number; y: number } | null; base: Layout | null;
     moved: boolean;
+    /** 指・ペンで押した（少し動くまでは、動かさない） */
+    coarse: boolean;
+    /** 押す前の選択。2 本目の指が来て、拡大・縮小に切り替えたときに、戻す */
+    prevSel: Sel;
   } | null>(null);
   const history = useRef<Layout[]>([]);
 
@@ -136,6 +170,15 @@ export default function LayoutEditor({
   const model = useMemo(() => (draft ? figureModel(draft, partTypes, ctx) : committed), [draft, committed, partTypes, ctx]);
   const fp = useMemo(() => fingerprint(committed), [committed]);
   const state = useMemo(() => figureState(layout, fp), [layout, fp]);
+  // 図の全体の枠と、いま見えている範囲。拡大していなければ、見えている範囲＝全体
+  const full = useMemo(() => figureBox(model), [model]);
+  const vb = useMemo(() => viewBoxOf(full, view), [full, view]);
+  const fullRef = useRef(full); fullRef.current = full;
+  const viewRef = useRef(view); viewRef.current = view;
+  /** 表示を変える。続けて届く合図（ホイール・指の動き）が、描き直しを待たずに、直前の結果から続けられるよう、控えもその場で書き換える */
+  const applyView = (v: View | null) => { viewRef.current = v; setView(v); };
+  /** 新しく置くものの位置。拡大している間は、見えている範囲の中心（置いたものが、画面の外に出ないように） */
+  const spawnAt = view ? { x: vb.x + vb.w / 2, y: vb.y + vb.h / 2, spread: Math.min(vb.w, vb.h) / 4 } : undefined;
   // 図に入れる作成日。開いたまま日付が変わっても追従する（図に描いた日付と、出力の記録の日付を、必ず同じ値にする）
   const [today, setToday] = useState(() => localDate());
   useEffect(() => {
@@ -155,16 +198,27 @@ export default function LayoutEditor({
    * base は、変更する前のレイアウト（ふつうは、いま表示しているもの。ファイルの読み込みのように、待ったあとで確定するときは、
    * 待ち終えた時点の最新のものを渡す）。
    */
-  const commit = (next: Layout, extra?: LayoutChangeExtra, base: Layout = layout) => {
+  // 区画を、中身ごと続けて動かす間は、初めに中にあったものだけを動かす（下の moveEnvSel）。
+  // at は、その中身が当てはまるレイアウト（動かす前のもの → 動かして確定したもの、と付け替えていく）。
+  // いまのレイアウトが、それと違うもの（ほかの変更・「元に戻す」・ほかの端末から届いた変更）なら、使わない（次に動かすときに、決め直す）。選択が変わったら、捨てる
+  const zoneKeep = useRef<{ id: string; contents: ZoneContents; at: Layout } | null>(null);
+  if (zoneKeep.current && !(sel?.type === 'env' && sel.id === zoneKeep.current.id)) zoneKeep.current = null;
+  /**
+   * keepZone は、区画の移動のとき（区画の中身の控えを、確定したあとのレイアウトに付け替えて、残す）。
+   */
+  const commit = (next: Layout, extra?: LayoutChangeExtra, base: Layout = layout, keepZone = false) => {
     // PDF 出力の処理中は編集を受け付けない（出力した図と「出力済み」の記録がずれないようにする）
     if (busy || next === base) return;
+    const out = mode === 'project' ? bumpIfIssued(next) : next;
+    zoneKeep.current = keepZone && zoneKeep.current ? { ...zoneKeep.current, at: out } : null;
     history.current = [...history.current.slice(-49), base];
-    live.current.onChange(mode === 'project' ? bumpIfIssued(next) : next, extra);
+    live.current.onChange(out, extra);
   };
   const undo = () => {
     if (busy) return;
     const prev = history.current.pop();
     if (!prev) return;
+    zoneKeep.current = null;
     // 図面の内容だけを戻す。出力の記録は消さず、版番号は undoTo が決める（同じ版番号で違う図を出さないため）
     onChange(mode === 'project' ? undoTo(layout, prev) : prev);
     setSel(null);
@@ -175,6 +229,28 @@ export default function LayoutEditor({
     if (sel?.type === 'item' && !layout.items.some((i) => i.id === sel.primary)) setSel(null);
     if (sel?.type === 'env' && !layout.env.some((e) => e.id === sel.id)) setSel(null);
   }, [layout, sel]);
+  // 複製したものに、選択を移す。複製がレイアウトに入ってから選ぶ（入る前に選ぶと、すぐ上の「消えたら外す」で外れてしまう）
+  const wantSel = useRef<Sel>(null);
+  useEffect(() => {
+    const w = wantSel.current;
+    if (!w) return;
+    const there = w.type === 'item' ? layout.items.some((i) => i.id === w.primary) : layout.env.some((e) => e.id === w.id);
+    if (there) { wantSel.current = null; setSel(w); }
+  }, [layout]);
+
+  // 区画を動かすときに、中のパーツ・動線も一緒に動かすか（寸法が分かって、区画の位置を直すときのため）。画面の表示だけの設定で、保存しない
+  const [withContents, setWithContents] = useState(true);
+  /**
+   * 周辺環境を動かす。区画は、設定に応じて、中身ごと動かす（ドラッグ・矢印キー・微調整のボタンで、同じ決まり）。
+   * 中身は、その区画を動かし始めたときに中にあったもの。続けて動かす間は、決め直さない（少しずつ動かしていく途中で、通り道にあるものを巻き込まない）。
+   */
+  const moveEnvSel = (base: Layout, id: string, dx: number, dy: number, g: number): Layout => {
+    if (!withContents || base.env.find((e) => e.id === id)?.kind !== 'zone') return moveEnv(base, id, dx, dy, g);
+    const k = zoneKeep.current;
+    const keep = k && k.id === id && k.at === base ? k : { id, contents: zoneContents(base, id, partTypes), at: base };
+    zoneKeep.current = keep;
+    return moveZoneWithContents(base, id, dx, dy, partTypes, g, keep.contents);
+  };
 
   // ── ドラッグ ──
   /** 画面上の点を、いまの図の位置・縮尺で図面座標（cm）に直す */
@@ -184,15 +260,69 @@ export default function LayoutEditor({
     const p = new DOMPoint(clientX, clientY).matrixTransform(m.inverse());
     return { x: p.x, y: p.y };
   };
+  // 図に触れている指（ポインタ）。2 本になったら、拡大・縮小に切り替える。数えるのは 2 本まで
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ view: View | null; dist: number; mid: { x: number; y: number } } | null>(null);
+  /**
+   * 図の何もない所（動かせるもの以外）を押してからの、表示の移動。動かさずに離したとき（タップ）は、tap を選ぶ（null は、選択の解除）。
+   * coarse は、指・ペン（残りを、ページのスクロールに回す）。
+   */
+  const panRef = useRef<{ id: number; cx: number; cy: number; view: View | null; scrollY: number; moved: boolean; coarse: boolean; tap: Sel } | null>(null);
+  /** 画面上の点を、図の左上を (0, 0)・右下を (1, 1) とした割合にする */
+  const fracOf = (clientX: number, clientY: number) => {
+    const r = svgRef.current?.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) return { x: 0.5, y: 0.5 };
+    return { x: (clientX - r.left) / r.width, y: (clientY - r.top) / r.height };
+  };
+  const twoFingers = () => {
+    const [a, b] = [...pointers.current.values()];
+    return { dist: Math.hypot(a.x - b.x, a.y - b.y), mid: fracOf((a.x + b.x) / 2, (a.y + b.y) / 2) };
+  };
+  /** 動かしかけのもの（パーツの移動・表示の移動）を、確定せずにやめる */
+  const endGesture = () => {
+    drag.current = null;
+    panRef.current = null;
+    setDraft(null);
+  };
+  /** 図の上で押した瞬間（パーツ・周辺環境・背景の、どの処理よりも先に呼ばれる） */
+  const onCanvasDown = (ev: PointerEvent) => {
+    if (!(ev.target instanceof Element) || !svgRef.current?.contains(ev.target) || !primaryButton(ev)) return;
+    // 1 本目の指（マウス）なら、前の操作の残りは無いはず。離した合図を取りこぼしていても、ここで仕切り直す
+    if (ev.isPrimary) { pointers.current.clear(); pinchRef.current = null; endGesture(); }
+    // 3 本目からは、数えない（拡大・縮小は、初めの 2 本だけで行う。途中で指が入れ替わって、表示が飛ばないように）
+    if (pointers.current.size >= 2) return;
+    pointers.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    // 図の外で指を離しても、離した合図が届くようにする
+    ev.target.setPointerCapture?.(ev.pointerId);
+    if (pointers.current.size === 2) {
+      // 2 本目の指: パーツの移動・表示の移動をやめて、拡大・縮小に切り替える（動かしかけたパーツは、元の位置に戻る）。
+      // 1 本目の指がパーツに乗って、選択が変わっていたら、それも戻す（拡大のために置いた指で、選択を変えない）
+      if (drag.current) setSel(drag.current.prevSel);
+      endGesture();
+      pinchRef.current = { view: viewRef.current, ...twoFingers() };
+    }
+  };
   const startDrag = (ev: PointerEvent, s: Sel) => {
     ev.stopPropagation();
+    // 2 本目の指がパーツの上に乗っただけ（拡大・縮小の途中）・右クリックなどでは、始めない
+    if (!primaryButton(ev) || pointers.current.size >= 2 || pinchRef.current) return;
     (ev.currentTarget as Element).setPointerCapture?.(ev.pointerId);
     // ここでは押した位置だけを覚える。図面上の起点と、動かす元のレイアウトは、最初に動いた時点で決める（onMove）。
     // 押した瞬間に決めてしまうと、押したことで起きる変化を取りこぼす:
     //   - 狭い画面では、パーツを選ぶと図の上の「選択中のパーツ」欄が伸びて図が下へ押され、その分だけパーツが飛ぶ
     //   - 図面サイズを打ちかけのまま図を押すと、その入力が確定する前のレイアウトを動かしてしまい、サイズの変更が消える
-    drag.current = { cx: ev.clientX, cy: ev.clientY, origin: null, base: null, moved: false };
+    drag.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, origin: null, base: null, moved: false, coarse: ev.pointerType !== 'mouse', prevSel: sel };
     setSel(s);
+  };
+  /**
+   * 動かせるもの以外を押した: 動かせば、表示の移動（指では、残りをページのスクロールに回す）。動かさずに離せば、tap を選ぶ（null は、選択の解除）。
+   * マウスで、拡大していないときは、動かす表示が無いので、押した時点で選ぶ・外す（これまでと同じ）。
+   */
+  const startPan = (ev: PointerEvent, tap: Sel) => {
+    if (!primaryButton(ev) || pointers.current.size >= 2 || pinchRef.current) return;
+    const coarse = ev.pointerType !== 'mouse';
+    if (!coarse && !viewRef.current) { setSel(tap); return; }
+    panRef.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, view: viewRef.current, scrollY: window.scrollY, moved: false, coarse, tap };
   };
   const onItemDown = (ev: PointerEvent, id: string) => {
     if (layer !== 'parts') return;
@@ -200,11 +330,52 @@ export default function LayoutEditor({
   };
   const onEnvDown = (ev: PointerEvent, id: string) => {
     if (layer !== 'env') return;
+    // 指・ペンでは、選んである要素だけを動かす。選んでいない要素の上は、何もない所と同じに扱い（表示の移動・ページのスクロール）、
+    // 動かさずに離したときに、その要素を選ぶ。通路・会場区画は、図のほとんどを覆うので、なぞるたびに動くと、ページを送れず、雛形もずれる
+    if (ev.pointerType !== 'mouse' && !(sel?.type === 'env' && sel.id === id)) {
+      ev.stopPropagation();
+      startPan(ev, { type: 'env', id });
+      return;
+    }
     startDrag(ev, { type: 'env', id });
   };
+  /** 図の、動かせるもの以外の所を押した（背景・タイトル・凡例・未確認事項など。図の中で、ほかの処理が受け取らなかったもの） */
+  const onBackgroundDown = (ev: PointerEvent) => startPan(ev, null);
   const onMove = (ev: PointerEvent) => {
+    const known = pointers.current.has(ev.pointerId);
+    if (known) pointers.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    // 2 本の指: 拡大・縮小と、表示の移動
+    const pin = pinchRef.current;
+    if (pin) {
+      if (known && pointers.current.size >= 2) applyView(pinch(fullRef.current, pin, twoFingers()));
+      return;
+    }
+    // ボタンを押していないマウス（ペン）の動き: 離した合図を取りこぼしている（図の外でメニューが開いた、など）。押していないのに動かさない。
+    // 見るのは、その操作を始めたポインタだけ（指で動かしている途中の、別のマウスの動きでは、やめない）
+    const going = drag.current ?? panRef.current;
+    if (going && going.id === ev.pointerId && ev.pointerType !== 'touch' && ev.buttons === 0) { endGesture(); return; }
+    const pan = panRef.current;
+    if (pan) {
+      if (ev.pointerId !== pan.id) return;
+      const dxPx = ev.clientX - pan.cx, dyPx = ev.clientY - pan.cy;
+      if (!pan.moved && Math.hypot(dxPx, dyPx) < (pan.coarse ? TOUCH_SLOP : MOUSE_SLOP)) return;
+      pan.moved = true;
+      let rest = dyPx;                                  // 表示を動かしきれなかった分（画面の px）。ページのスクロールに回す
+      const r = svgRef.current?.getBoundingClientRect();
+      if (pan.view && r && r.width > 0) {
+        const scale = fullRef.current.w / pan.view.z / r.width;          // 画面の 1px が、図面の何 cm か
+        const next = panBy(fullRef.current, pan.view, -dxPx * scale, -dyPx * scale);
+        applyView(next.view);
+        rest = dyPx + next.moved.y / scale;
+      }
+      // 指でなぞったときだけ、残りをページのスクロールに回す（図の上をなぞっても、ページを送れるように）。マウスでは、ページを動かさない
+      if (pan.coarse && Math.abs(rest) >= 1) window.scrollTo(window.scrollX, pan.scrollY - rest);
+      return;
+    }
     const d = drag.current;
-    if (!d || !sel) return;
+    if (!d || !sel || ev.pointerId !== d.id) return;
+    // 指では、少し動くまでは、動かさない（選ぶために触れただけで、位置がずれないように）
+    if (!d.moved && d.coarse && Math.hypot(ev.clientX - d.cx, ev.clientY - d.cy) < TOUCH_SLOP) return;
     // 起点＝「押した位置」を、表示が落ち着いたいまの図の位置で図面座標に直したもの。
     // 以後は図面座標どうしの差で移動量を出すので、ドラッグ中にページをスクロールしてもパーツはカーソルに付いてくる
     d.origin ??= toSvg(d.cx, d.cy);
@@ -215,13 +386,63 @@ export default function LayoutEditor({
     const base = d.base ?? layout;
     setDraft(sel.type === 'item'
       ? moveItems(base, sel.ids, dx, dy, partTypes, grid)
-      : moveEnv(base, sel.id, dx, dy, grid));
+      : moveEnvSel(base, sel.id, dx, dy, grid));
   };
-  const onUp = () => {
-    if (drag.current?.moved && draft) commit(draft);
+  const onUp = (ev: PointerEvent) => {
+    // 図に触れていない指・ボタン（拡大の帯のボタンを押した・3 本目の指 など）の合図では、何もしない（ほかの指で動かしている途中のものを、確定しない）
+    if (!pointers.current.delete(ev.pointerId)) return;
+    if (pinchRef.current) {
+      // 拡大・縮小の途中で 1 本離した: 残った指では、何も動かさない（離すまで待つ）
+      if (pointers.current.size === 0) pinchRef.current = null;
+      endGesture();
+      return;
+    }
+    const pan = panRef.current;
+    if (pan) {
+      panRef.current = null;
+      // 動かさずに離した（タップ）: 選ぶ・選択を外す。途中で取り消された（pointercancel）ときは、何もしない
+      if (!pan.moved && ev.type !== 'pointercancel') setSel(pan.tap);
+      return;
+    }
+    if (drag.current?.moved && draft) commit(draft, undefined, layout, sel?.type === 'env');
     drag.current = null;
     setDraft(null);
   };
+
+  // ── 拡大・縮小（ボタン・Ctrl＋ホイール） ──
+  /**
+   * ボタン・ホイールで、表示を変える。表示の移動（なぞっている途中）は、やめる
+   * （移動の起点が、変える前の表示なので、続けると、変えた表示が、次の動きで打ち消される）。
+   */
+  const changeView = (v: View | null) => { panRef.current = null; applyView(v); };
+  const changeViewRef = useRef(changeView); changeViewRef.current = changeView;
+  const zoom = (factor: number) => changeView(zoomBy(full, viewRef.current, factor));
+  // 全体表示の間に届いた、小さなホイールの動きをためる（1 回分が小さいと、全体表示に丸められて、いつまでも拡大が始まらない。
+  // トラックパッドの 2 本指・細かいホイールは、1 回の量が小さい）
+  const wheelZ = useRef(1);
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return undefined;
+    const onWheel = (e: WheelEvent) => {
+      // そのままのホイールは、ページのスクロール。Ctrl（Mac は ⌘）を押しながらのときだけ、カーソルの位置を中心に拡大・縮小する
+      // （トラックパッドの 2 本指のピンチも、Ctrl＋ホイールとして届く）
+      if (!(e.ctrlKey || e.metaKey) || !(e.target instanceof Element) || !svgRef.current?.contains(e.target)) return;
+      e.preventDefault();
+      const cur = viewRef.current;
+      const b = viewBoxOf(fullRef.current, cur);
+      const f = fracOf(e.clientX, e.clientY);
+      let factor = Math.exp(-e.deltaY * 0.0015);
+      if (!cur) { wheelZ.current = Math.max(1, wheelZ.current * factor); factor = wheelZ.current; }
+      const next = zoomBy(fullRef.current, cur, factor, { x: b.x + f.x * b.w, y: b.y + f.y * b.h });
+      if (next) wheelZ.current = 1;
+      changeViewRef.current(next);
+    };
+    // iPhone の Safari: 図の上の 2 本指で、ページ全体が拡大されるのを止める（図の拡大だけにする）
+    const stop = (e: Event) => { if (e.target instanceof Element && svgRef.current?.contains(e.target)) e.preventDefault(); };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('gesturestart', stop);
+    return () => { el.removeEventListener('wheel', onWheel); el.removeEventListener('gesturestart', stop); };
+  }, []);
 
   const onKey = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest('input,textarea,select')) return;
@@ -234,7 +455,8 @@ export default function LayoutEditor({
     if (delta[e.key]) {
       e.preventDefault();
       const [dx, dy] = delta[e.key];
-      commit(sel.type === 'item' ? moveItems(layout, sel.ids, dx, dy, partTypes, 0) : moveEnv(layout, sel.id, dx, dy, 0));
+      if (sel.type === 'item') commit(moveItems(layout, sel.ids, dx, dy, partTypes, 0));
+      else commit(moveEnvSel(layout, sel.id, dx, dy, 0), undefined, layout, true);
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
       // 選択枠のとおりに消す（グループを選んでいれば、グループごと）
@@ -360,6 +582,139 @@ export default function LayoutEditor({
   const partWarn = (id: string) => warnings.find((w) => w.target === `part:${id}`)?.message;
   const layoutWarnings = warnings.filter((w) => /^(part|item|layout):/.test(w.target));
 
+  // ── 選択中のもの（パーツ・周辺環境）への操作: 微調整・回転・複製・大きさ（スマホで、数値を打たずに済むように） ──
+  const selEnv = sel?.type === 'env' ? layout.env.find((e) => e.id === sel.id) : undefined;
+  /** 1 回で動かす量（cm）＝吸着の設定。吸着なしのときは 1cm */
+  const step = Math.max(grid, 1);
+  const nudge = (dx: number, dy: number) => {
+    if (!sel) return;
+    if (sel.type === 'item') commit(moveItems(layout, sel.ids, dx * step, dy * step, partTypes, 0));
+    else commit(moveEnvSel(layout, sel.id, dx * step, dy * step, 0), undefined, layout, true);
+  };
+  /** 選んだ区画の中にあるもの（パーツ・動線など）。「一緒に動かす」の欄に、数を出す。続けて動かしている間は、初めに中にあったもの */
+  const inZone = selEnv?.kind === 'zone'
+    ? (zoneKeep.current?.id === selEnv.id && zoneKeep.current.at === layout ? zoneKeep.current.contents : zoneContents(layout, selEnv.id, partTypes)) : null;
+  const duplicate = () => {
+    if (!sel || busy) return;
+    if (sel.type === 'item') {
+      const r = duplicateItems(layout, sel.ids, partTypes);
+      if (r.ids.length === 0) return;
+      // 複製は、元のパーツと同じ並び順で返る。元の「選んでいた 1 台」に当たる複製を、選んでいる 1 台にする（表示名・1 台の回転・削除の対象が、ずれないように）
+      const k = layout.items.filter((i) => sel.ids.includes(i.id)).findIndex((i) => i.id === sel.primary);
+      wantSel.current = { type: 'item', ids: r.ids, primary: r.ids[k >= 0 ? k : 0] };
+      commit(r.layout);
+    } else {
+      const r = duplicateEnv(layout, sel.id);
+      if (!r.id) return;
+      wantSel.current = { type: 'env', id: r.id };
+      commit(r.layout);
+    }
+  };
+  /** 選択中のものの範囲（「選択を拡大」に使う） */
+  const selBox = sel?.type === 'item'
+    ? (() => { const its = layout.items.filter((i) => sel.ids.includes(i.id)); return its.length > 0 ? bbox(its, partTypes) : null; })()
+    : selEnv ? { x: selEnv.x, y: selEnv.y, w: selEnv.w, h: selEnv.h } : null;
+  /** グループを回せるか（回した形が、図面に入らないときは、回さない＝同じレイアウトが返る） */
+  const canRotateGroup = !!selGroup && sel?.type === 'item' && rotateItems(layout, sel.ids, partTypes) !== layout;
+  const nudgePad = (
+    <div className="nudge" data-testid="nudge">
+      <span className="nudge__label">微調整（{step}cm ずつ。吸着の設定と同じ）</span>
+      <button onClick={() => nudge(-1, 0)} aria-label="左へ動かす">←</button>
+      <button onClick={() => nudge(0, -1)} aria-label="上へ動かす">↑</button>
+      <button onClick={() => nudge(0, 1)} aria-label="下へ動かす">↓</button>
+      <button onClick={() => nudge(1, 0)} aria-label="右へ動かす">→</button>
+    </div>
+  );
+  const selPanel = (
+    <div className="panel panel--sel">
+      <div className="panel__title">{layer === 'parts' ? '選択中のパーツ' : '選択中の周辺環境'}</div>
+      {selItem && sel?.type === 'item' ? (
+        <>
+          <div className="panel__row">{partTypes.find((t) => t.id === selItem.partTypeId)?.name ?? '（削除済みの種別）'}
+            {selGroup && <span className="tag">グループ: {selGroup.name}</span>}</div>
+          <label className="panel__row">表示名
+            <input
+              value={(selItem.label ?? '').replace(/\n/g, '｜')} placeholder="空欄＝自動（番号）"
+              onChange={(e) => commit(updateItem(layout, selItem.id, { label: e.target.value.replace(/｜/g, '\n') || undefined }))}
+            />
+          </label>
+          <div className="panel__row">
+            位置 X {Math.round(selItem.x)} / Y {Math.round(selItem.y)}・
+            {(() => { const s = itemSize(selItem, partTypes.find((t) => t.id === selItem.partTypeId)); return `${s.w}×${s.h}cm`; })()}
+          </div>
+          {nudgePad}
+          <div className="panel__btns">
+            <button onClick={() => commit(rotateItem(layout, selItem.id, partTypes))}>⟳ 90°回転</button>
+            {selGroup && <button onClick={() => commit(rotateItems(layout, sel.ids, partTypes))} disabled={!canRotateGroup} data-testid="rotate-group">⟳ グループを回転</button>}
+            <button onClick={duplicate} data-testid="duplicate">{selGroup ? 'グループを複製' : '複製'}</button>
+            {selGroup && <button onClick={() => { commit(ungroup(layout, selGroup.id)); setSel(null); }}>グループ解除</button>}
+            <button onClick={() => commit(removeItems(layout, [selItem.id]))}>{selGroup ? 'この 1 台を削除' : '削除'}</button>
+            {selGroup && <button onClick={() => commit(removeItems(layout, layout.items.filter((i) => i.groupId === selGroup.id).map((i) => i.id)))}>グループごと削除</button>}
+            <button onClick={() => setSel(null)} data-testid="deselect">選択を外す</button>
+          </div>
+          {selGroup && !canRotateGroup && <div className="panel__hint" data-testid="rotate-group-hint">グループを回した形が、図面に入らないため、回転できません。</div>}
+          {selGroup && <div className="panel__hint">Delete キーは、選択枠のとおりグループごと削除します（Ctrl+Z で戻せます）。</div>}
+        </>
+      ) : selEnv ? (
+        <>
+          <div className="panel__row">{KIND_LABEL[selEnv.kind]}</div>
+          <label className="panel__row">表示名
+            <input
+              value={selEnv.label.replace(/\n/g, '｜')} data-testid="env-label"
+              onChange={(e) => commit(updateEnv(layout, selEnv.id, { label: e.target.value.replace(/｜/g, '\n') }))}
+            />
+          </label>
+          {HAS_SUB.has(selEnv.kind) && (
+            <label className="panel__row">補足
+              <input value={selEnv.sublabel ?? ''} data-testid="env-sublabel" onChange={(e) => commit(updateEnv(layout, selEnv.id, { sublabel: e.target.value }))} />
+            </label>
+          )}
+          {HAS_TONE.has(selEnv.kind) && (
+            <label className="panel__row">色
+              <select value={selEnv.tone ?? ''} data-testid="env-tone" onChange={(e) => commit(updateEnv(layout, selEnv.id, { tone: (e.target.value || undefined) as EnvElement['tone'] }))}>
+                <option value="">（選択）</option>
+                {TONE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </label>
+          )}
+          {HAS_DIR.has(selEnv.kind) && (
+            <label className="panel__row">矢印
+              <select value={selEnv.dir ?? (selEnv.kind === 'flow' ? 'right' : 'left')} data-testid="env-dir" onChange={(e) => commit(updateEnv(layout, selEnv.id, { dir: e.target.value as EnvElement['dir'] }))}>
+                {DIR_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </label>
+          )}
+          <div className="panel__row" data-testid="env-size">位置 X {Math.round(selEnv.x)} / Y {Math.round(selEnv.y)}・{selEnv.w}×{selEnv.h}cm</div>
+          {inZone && (
+            <label className="panel__row panel__row--check">
+              <input type="checkbox" checked={withContents} data-testid="zone-with-contents" onChange={(e) => { zoneKeep.current = null; setWithContents(e.target.checked); }} />
+              中のパーツ・動線も一緒に動かす（いま {inZone.itemIds.length + inZone.envIds.length} 個）
+            </label>
+          )}
+          {nudgePad}
+          <div className="nudge" data-testid="sizer">
+            <span className="nudge__label">大きさ（{step}cm ずつ）</span>
+            <button onClick={() => commit(resizeEnv(layout, selEnv.id, -step, 0))} aria-label="幅を狭くする">幅 −</button>
+            <button onClick={() => commit(resizeEnv(layout, selEnv.id, step, 0))} aria-label="幅を広くする">幅 ＋</button>
+            <button onClick={() => commit(resizeEnv(layout, selEnv.id, 0, -step))} aria-label="奥行を短くする">奥行 −</button>
+            <button onClick={() => commit(resizeEnv(layout, selEnv.id, 0, step))} aria-label="奥行を長くする">奥行 ＋</button>
+          </div>
+          <div className="panel__btns">
+            <button onClick={duplicate} data-testid="duplicate">複製</button>
+            <button onClick={() => commit(removeEnv(layout, selEnv.id))}>削除</button>
+            <button onClick={() => setSel(null)} data-testid="deselect">選択を外す</button>
+          </div>
+        </>
+      ) : (
+        <div className="panel__hint">
+          {layer === 'parts'
+            ? '図面上のパーツをクリックすると選択、ドラッグで移動できます。表示名の改行は「｜」。'
+            : '図面上の周辺環境をクリックすると選択、ドラッグで移動できます（指では、選んでから動かします）。名称・色・大きさを、ここで変えられます。'}
+        </div>
+      )}
+    </div>
+  );
+
   const envCols: Col<EnvElement>[] = [
     { key: 'kind', title: '種別', width: 80, get: (e) => KIND_LABEL[e.kind] },
     { key: 'label', title: '表示名', width: 150, get: (e) => e.label.replace(/\n/g, '｜'), set: (e, v) => ({ ...e, label: v.replace(/｜/g, '\n') }) },
@@ -433,7 +788,7 @@ export default function LayoutEditor({
                           <div className="stepper">
                             <button onClick={() => commit(removeLastPart(layout, pt.id))} disabled={c === 0} aria-label={`${pt.name}を減らす`}>−</button>
                             <span data-testid={`count-${pt.id}`}>{c}</span>
-                            <button onClick={() => commit(addPart(layout, pt))} aria-label={`${pt.name}を増やす`}>＋</button>
+                            <button onClick={() => commit(addPart(layout, pt, spawnAt))} aria-label={`${pt.name}を増やす`}>＋</button>
                           </div>
                         </td>
                       </tr>
@@ -449,50 +804,26 @@ export default function LayoutEditor({
                       <th className="grid__rownum">{i + 1}</th>
                       <td className="is-ro"><div className="grid__ro">{cp.name}</div></td>
                       <td className="is-ro"><div className="grid__ro" style={{ textAlign: 'right' }}>{cp.members.length}台</div></td>
-                      <td><button className="cellbtn cellbtn--wide" onClick={() => commit(addComposite(layout, cp, partTypes))}>＋ 配置</button></td>
+                      <td><button className="cellbtn cellbtn--wide" onClick={() => commit(addComposite(layout, cp, partTypes, spawnAt))}>＋ 配置</button></td>
                     </tr>
                   ))}
                 </tbody>
               </table>
 
-              <div className="panel panel--sel">
-                <div className="panel__title">選択中のパーツ</div>
-                {selItem ? (
-                  <>
-                    <div className="panel__row">{partTypes.find((t) => t.id === selItem.partTypeId)?.name ?? '（削除済みの種別）'}
-                      {selGroup && <span className="tag">グループ: {selGroup.name}</span>}</div>
-                    <label className="panel__row">表示名
-                      <input
-                        value={(selItem.label ?? '').replace(/\n/g, '｜')} placeholder="空欄＝自動（番号）"
-                        onChange={(e) => commit(updateItem(layout, selItem.id, { label: e.target.value.replace(/｜/g, '\n') || undefined }))}
-                      />
-                    </label>
-                    <div className="panel__row">
-                      位置 X {Math.round(selItem.x)} / Y {Math.round(selItem.y)}・
-                      {(() => { const s = itemSize(selItem, partTypes.find((t) => t.id === selItem.partTypeId)); return `${s.w}×${s.h}cm`; })()}
-                    </div>
-                    <div className="panel__btns">
-                      <button onClick={() => commit(rotateItem(layout, selItem.id, partTypes))}>⟳ 90°回転</button>
-                      {selGroup && <button onClick={() => { commit(ungroup(layout, selGroup.id)); setSel(null); }}>グループ解除</button>}
-                      <button onClick={() => commit(removeItems(layout, [selItem.id]))}>{selGroup ? 'この 1 台を削除' : '削除'}</button>
-                      {selGroup && <button onClick={() => commit(removeItems(layout, layout.items.filter((i) => i.groupId === selGroup.id).map((i) => i.id)))}>グループごと削除</button>}
-                    </div>
-                    {selGroup && <div className="panel__hint">Delete キーは、選択枠のとおりグループごと削除します（Ctrl+Z で戻せます）。</div>}
-                  </>
-                ) : <div className="panel__hint">図面上のパーツをクリックすると選択、ドラッグで移動できます。表示名の改行は「｜」。</div>}
-              </div>
+              {selPanel}
             </>
           ) : (
+            <>
             <div className="panel">
               <div className="panel__title">周辺環境を追加</div>
               <div className="panel__btns">
-                {VENUE_KINDS.map((k) => <button key={k.kind} onClick={() => commit(addEnv(layout, k.kind))}>＋ {k.label}</button>)}
+                {VENUE_KINDS.map((k) => <button key={k.kind} onClick={() => commit(addEnv(layout, k.kind, spawnAt))}>＋ {k.label}</button>)}
               </div>
               {mode === 'project' && (
                 <>
                   <div className="panel__title" style={{ marginTop: 8 }}>この案件の区画・動線を追加</div>
                   <div className="panel__btns">
-                    {EVENT_KINDS.map((k) => <button key={k.kind} onClick={() => commit(addEnv(layout, k.kind))} data-testid={`add-${k.kind}`}>＋ {k.label}</button>)}
+                    {EVENT_KINDS.map((k) => <button key={k.kind} onClick={() => commit(addEnv(layout, k.kind, spawnAt))} data-testid={`add-${k.kind}`}>＋ {k.label}</button>)}
                   </div>
                   <div className="panel__hint">区画・動線は、この案件だけのものです（会場雛形には保存されず、雛形を読み込み直しても残ります）。</div>
                 </>
@@ -512,6 +843,8 @@ export default function LayoutEditor({
               )}
               <div className="panel__hint">下の表で名称・位置・サイズを編集できます。図面上でドラッグしても動かせます。上にある行ほど奥に描かれます。</div>
             </div>
+            {selPanel}
+            </>
           )}
 
           <div className="panel panel--notes">
@@ -587,17 +920,26 @@ export default function LayoutEditor({
           </div>
         </aside>
 
-        <div className="editor__canvas" onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+        <div className="editor__canvas" ref={canvasRef} onPointerDownCapture={onCanvasDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
           {layoutWarnings.length > 0 && (
             <ul className="warnlist">{layoutWarnings.map((w, i) => <li key={i} className={`warnlist__${w.severity}`}>⚠ {w.message}</li>)}</ul>
           )}
+          <div className="zoombar" data-testid="zoombar">
+            <button onClick={() => zoom(1 / ZOOM_STEP)} disabled={!view} aria-label="図を縮小">−</button>
+            <span className="zoombar__pct" data-testid="zoom-pct">{zoomPercent(view)}%</span>
+            <button onClick={() => zoom(ZOOM_STEP)} disabled={(view?.z ?? 1) >= MAX_ZOOM} aria-label="図を拡大">＋</button>
+            <button onClick={() => changeView(null)} disabled={!view} data-testid="zoom-reset">全体</button>
+            <button onClick={() => selBox && changeView(fitTo(full, selBox))} disabled={!selBox} data-testid="zoom-fit">選択を拡大</button>
+            <span className="zoombar__hint">{view ? '何もない所をなぞると、表示が動きます（2 本の指でも動かせます）' : '2 本の指でも拡大できます'}</span>
+          </div>
           <LayoutSvg
             ref={svgRef} model={model} version={state.version}
             stamp={mode === 'project' ? `作成日 ${stampDate}` : undefined}
             selectedItemIds={sel?.type === 'item' ? sel.ids : []}
             selectedEnvId={sel?.type === 'env' ? sel.id : null}
-            onItemDown={layer === 'parts' ? onItemDown : undefined} onEnvDown={layer === 'env' ? onEnvDown : undefined} onBackgroundDown={() => setSel(null)}
+            onItemDown={layer === 'parts' ? onItemDown : undefined} onEnvDown={layer === 'env' ? onEnvDown : undefined} onBackgroundDown={onBackgroundDown}
             gridCm={grid >= 50 ? grid : 0}
+            view={view ? vb : undefined}
           />
         </div>
       </div>

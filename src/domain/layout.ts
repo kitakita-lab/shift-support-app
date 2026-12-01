@@ -124,8 +124,32 @@ function spawnPoint(layout: Layout): { x: number; y: number } {
   return { x: ox + n * 20, y: oy + n * 20 };
 }
 
-export function addPart(layout: Layout, pt: PartType): Layout {
-  const p = spawnPoint(layout);
+/**
+ * 置く場所の指定（図面上の点）。拡大表示している間は、見えている範囲の中心に置くために使う。
+ * spread は、続けて足すときに、中心からずらしてよい幅（cm）。見えている範囲が狭い（大きく拡大している）ときに、ずらした先が、画面の外に出ないようにする。
+ */
+export interface At { x: number; y: number; spread?: number }
+
+/**
+ * at を中心にして置くときの左上（図面の中に収めたもの）。その位置に、すでに何かが置いてあるとき（続けて足したとき）は、
+ * ぴったり重ならないよう、空いている所まで、少しずつずらす（右下へ 5 つ、ふさがっていれば、左上へ 5 つ。11 か所まで）。
+ * 左上へも探すのは、図面の右下の角では、右下へずらしても、同じ所に収め直されるため。
+ * ずらす幅は、ふつうは 20cm ずつ。spread が小さいときは、いちばん遠くても spread までになるように、狭める。
+ */
+function spawnAt(layout: Layout, at: At, s: Size, taken: (p: { x: number; y: number }) => boolean): { x: number; y: number } {
+  const step = Math.min(20, Math.max(0, at.spread ?? 100) / 5);
+  // ずらす起点は、図面の中に収めたあとの位置（at が図面の外にあっても、角から内側へ、ずらせるように）
+  const base = clamp(layout, at.x - s.w / 2, at.y - s.h / 2, s);
+  const cand = (n: number) => clamp(layout, Math.round(base.x + n * step), Math.round(base.y + n * step), s);
+  for (const n of [0, 1, 2, 3, 4, 5, -1, -2, -3, -4, -5]) {
+    const p = cand(n);
+    if (!taken(p)) return p;
+  }
+  return cand(0);
+}
+
+export function addPart(layout: Layout, pt: PartType, at?: At): Layout {
+  const p = at ? spawnAt(layout, at, { w: pt.widthCm, h: pt.depthCm }, (q) => layout.items.some((i) => i.x === q.x && i.y === q.y)) : spawnPoint(layout);
   const item: PlacedItem = { id: genId(), partTypeId: pt.id, rot: 0, ...p };
   const c = clamp(layout, item.x, item.y, itemSize(item, pt));
   return { ...layout, items: [...layout.items, { ...item, ...c }] };
@@ -147,13 +171,20 @@ export function removeItems(layout: Layout, ids: string[]): Layout {
   return { ...layout, items, groups: layout.groups.filter((g) => alive.has(g.id)) };
 }
 
-export function addComposite(layout: Layout, comp: Composite, partTypes: PartType[]): Layout {
-  const p = spawnPoint(layout);
+export function addComposite(layout: Layout, comp: Composite, partTypes: PartType[], at?: At): Layout {
   const groupId = genId();
-  const items: PlacedItem[] = comp.members
-    .filter((m) => partTypes.some((t) => t.id === m.partTypeId))
-    .map((m) => ({ id: genId(), partTypeId: m.partTypeId, x: p.x + m.dx, y: p.y + m.dy, rot: m.rot, groupId }));
-  if (items.length === 0) return layout;
+  const members = comp.members.filter((m) => partTypes.some((t) => t.id === m.partTypeId));
+  const draft: PlacedItem[] = members.map((m) => ({ id: genId(), partTypeId: m.partTypeId, x: m.dx, y: m.dy, rot: m.rot, groupId }));
+  if (draft.length === 0) return layout;
+  let p = spawnPoint(layout);
+  if (at) {
+    // 組み合わせ全体の外接矩形の中心を at に合わせ、図面の中に収める。続けて置いても、ぴったり重ならないよう、少しずつずらす
+    const bb = bbox(draft, partTypes);
+    const first = { x: draft[0].x - bb.x, y: draft[0].y - bb.y };          // 外接矩形の左上から見た、1 台目の位置
+    const c = spawnAt(layout, at, { w: bb.w, h: bb.h }, (q) => layout.items.some((i) => i.x === q.x + first.x && i.y === q.y + first.y));
+    p = { x: c.x - bb.x, y: c.y - bb.y };
+  }
+  const items = draft.map((i) => ({ ...i, x: p.x + i.x, y: p.y + i.y }));
   return {
     ...layout,
     items: [...layout.items, ...items],
@@ -212,6 +243,85 @@ export function rotateItem(layout: Layout, itemId: string, partTypes: PartType[]
       return { ...next, ...c };
     }),
   };
+}
+
+const round1 = (v: number) => Math.round(v * 10) / 10;
+
+/**
+ * 選んだパーツ全体を、まとめて 90° 回す（全体の外接矩形の中心を軸に、時計回り）。Version 6.1。
+ * L 字などの組み合わせの「向き」を変えるのに使う。4 回で、元の配置に戻る（位置は 0.1cm 単位）。1 個だけなら rotateItem と同じ。
+ * 回したあとで図面の外に出る場合は、まとめて中に寄せる。回した形が、図面に入らない（図面より長い）ときは、回さない（同じレイアウトを返す）。
+ */
+export function rotateItems(layout: Layout, ids: string[], partTypes: PartType[]): Layout {
+  const set = new Set(ids);
+  const src = layout.items.filter((i) => set.has(i.id));
+  if (src.length === 0) return layout;
+  if (src.length === 1) return rotateItem(layout, src[0].id, partTypes);
+  const ptOf = (id: string) => partTypes.find((t) => t.id === id);
+  const bb = bbox(src, partTypes);
+  const cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
+  const turned = src.map((i) => {
+    const s = itemSize(i, ptOf(i.partTypeId));
+    const mx = i.x + s.w / 2, my = i.y + s.h / 2;
+    // 画面は y が下向きなので、時計回りの 90° は (dx, dy) → (−dy, dx)
+    const nx = cx - (my - cy), ny = cy + (mx - cx);
+    const next: PlacedItem = { ...i, rot: i.rot === 0 ? 90 : 0 };
+    const ns = itemSize(next, ptOf(i.partTypeId));
+    return { ...next, x: round1(nx - ns.w / 2), y: round1(ny - ns.h / 2) };
+  });
+  const nb = bbox(turned, partTypes);
+  if (nb.w > layout.width || nb.h > layout.height) return layout;
+  const c = clamp(layout, nb.x, nb.y, { w: nb.w, h: nb.h });
+  const dx = c.x - nb.x, dy = c.y - nb.y;
+  const byId = new Map(turned.map((i) => [i.id, { ...i, x: round1(i.x + dx), y: round1(i.y + dy) }]));
+  return { ...layout, items: layout.items.map((i) => byId.get(i.id) ?? i) };
+}
+
+/**
+ * 複製を置く位置のずらし量。右隣 → 入らなければ下 → 左 → 上の順に、元のものと重ならずに入る所を探す。
+ * どこにも入らない（図面いっぱいの大きさ）ときは、少し斜めにずらす。図面の中に収める。
+ */
+function copyOffset(layout: Layout, b: { x: number; y: number; w: number; h: number }): { dx: number; dy: number } {
+  const gap = 10;
+  const tries = [
+    { dx: b.w + gap, dy: 0 }, { dx: 0, dy: b.h + gap }, { dx: -(b.w + gap), dy: 0 }, { dx: 0, dy: -(b.h + gap) },
+  ];
+  const fits = (t: { dx: number; dy: number }) => b.x + t.dx >= 0 && b.y + t.dy >= 0 && b.x + t.dx + b.w <= layout.width && b.y + t.dy + b.h <= layout.height;
+  const t = tries.find(fits);
+  if (t) return t;
+  // 入る範囲で、少し斜めにずらす（右・下が図面の端なら、左・上へ。元のものの真上に、ぴったり重ねない）
+  const shift = (pos: number, size: number, max: number) => {
+    if (pos + size + 20 <= max) return 20;
+    if (pos >= 20) return -20;
+    if (pos + size < max) return max - (pos + size);
+    return pos > 0 ? -pos : 0;
+  };
+  return { dx: shift(b.x, b.w, layout.width), dy: shift(b.y, b.h, layout.height) };
+}
+
+/**
+ * 選んだパーツを複製する（Version 6.1）。グループをまるごと選んでいれば、新しいグループとして複製する（L字③ のように、番号は自動で続く）。
+ * グループの一部だけを選んでいる場合は、グループに入れずに複製する。表示名を手入力していれば、それも写す。
+ * 返すのは、複製後のレイアウトと、複製したパーツの ID（選択を移すため。元のパーツの、レイアウトでの並び順と同じ順）。
+ */
+export function duplicateItems(layout: Layout, ids: string[], partTypes: PartType[]): { layout: Layout; ids: string[] } {
+  const set = new Set(ids);
+  const src = layout.items.filter((i) => set.has(i.id));
+  if (src.length === 0) return { layout, ids: [] };
+  const { dx, dy } = copyOffset(layout, bbox(src, partTypes));
+  // まるごと選ばれているグループだけ、新しいグループにする
+  const whole = new Map<string, string>();
+  for (const g of layout.groups) {
+    const members = layout.items.filter((i) => i.groupId === g.id);
+    if (members.length > 0 && members.every((m) => set.has(m.id))) whole.set(g.id, genId());
+  }
+  const copies: PlacedItem[] = src.map((i) => {
+    const { groupId: _g, ...rest } = i;
+    const groupId = i.groupId ? whole.get(i.groupId) : undefined;
+    return { ...rest, id: genId(), x: i.x + dx, y: i.y + dy, ...(groupId ? { groupId } : {}) };
+  });
+  const groups = [...layout.groups, ...layout.groups.filter((g) => whole.has(g.id)).map((g) => ({ id: whole.get(g.id)!, name: g.name }))];
+  return { layout: { ...layout, items: [...layout.items, ...copies], groups }, ids: copies.map((c) => c.id) };
 }
 
 export function updateItem(layout: Layout, itemId: string, patch: Partial<PlacedItem>): Layout {
@@ -273,11 +383,45 @@ function envSpawn(layout: Layout, kind: EnvKind): { x: number; y: number } {
   return { x: 40 + n * 20, y: 40 + n * 20 };
 }
 
-export function addEnv(layout: Layout, kind: EnvElement['kind']): Layout {
+export function addEnv(layout: Layout, kind: EnvElement['kind'], at?: At): Layout {
   const d = ENV_DEFAULTS[kind];
   const el: EnvElement = { id: genId(), kind, ...envSpawn(layout, kind), w: 100, h: 100, label: '', ...d };
-  const c = clamp(layout, el.x, el.y, { w: el.w, h: el.h });
+  // 拡大表示している間は、見えている範囲の中心に置く（続けて足しても、ぴったり重ならないよう、少しずつずらす）
+  const p = at ? spawnAt(layout, at, { w: el.w, h: el.h }, (q) => layout.env.some((e) => e.x === q.x && e.y === q.y)) : { x: el.x, y: el.y };
+  const c = clamp(layout, p.x, p.y, { w: el.w, h: el.h });
   return { ...layout, env: insertEnv(layout.env, { ...el, ...c }) };
+}
+
+/** 周辺環境の要素を複製する（Version 6.1）。区画は、元の区画と同じ決まりの位置に入る。返すのは、複製後のレイアウトと、複製の ID */
+export function duplicateEnv(layout: Layout, id: string): { layout: Layout; id: string | null } {
+  const src = layout.env.find((e) => e.id === id);
+  if (!src) return { layout, id: null };
+  const { dx, dy } = copyOffset(layout, src);
+  const copy: EnvElement = { ...src, id: genId(), x: src.x + dx, y: src.y + dy };
+  return { layout: { ...layout, env: insertEnv(layout.env, copy) }, id: copy.id };
+}
+
+/** いちばん小さい大きさ（cm）。これより小さくすると、図の上で押せなくなる */
+export const MIN_ENV_SIZE = 5;
+
+/**
+ * 周辺環境の要素の幅・奥行を、指定した分だけ増減する（Version 6.1。スマホで、数値を打たずに大きさを変えるため）。
+ * 左上の位置は変えない。小さくなりすぎず、図面の外にも出ないようにする。
+ */
+export function resizeEnv(layout: Layout, id: string, dw: number, dh: number): Layout {
+  const e = layout.env.find((x) => x.id === id);
+  if (!e) return layout;
+  // 変えるのは、増減を指定した辺だけ（もう一方の辺は、下限より細くても、そのまま。壁の太さ 3cm などを、勝手に太らせない）
+  // 下限（5cm）より細い辺を、さらに「−」で細くしようとしても、太らせない（そのまま）
+  const fit = (size: number, d: number, room: number) => {
+    if (d === 0) return size;
+    const lo = d < 0 ? Math.min(size, MIN_ENV_SIZE) : MIN_ENV_SIZE;
+    return Math.min(Math.max(lo, size + d), Math.max(lo, room));
+  };
+  const w = fit(e.w, dw, layout.width - e.x), h = fit(e.h, dh, layout.height - e.y);
+  // 変わらないとき（下限・図面の端）は、同じレイアウトを返す（「元に戻す」の履歴と、版を、進めない）
+  if (w === e.w && h === e.h) return layout;
+  return { ...layout, env: layout.env.map((x) => (x.id === id ? { ...x, w, h } : x)) };
 }
 
 export function updateEnv(layout: Layout, id: string, patch: Partial<EnvElement>): Layout {
@@ -289,13 +433,92 @@ export function removeEnv(layout: Layout, id: string): Layout {
 }
 
 export function moveEnv(layout: Layout, id: string, dx: number, dy: number, grid = 0): Layout {
+  const e = layout.env.find((x) => x.id === id);
+  if (!e) return layout;
+  const c = clamp(layout, snapTo(e.x + dx, grid), snapTo(e.y + dy, grid), { w: e.w, h: e.h });
+  // 動かないとき（図面の端）は、同じレイアウトを返す（「元に戻す」の履歴と、版を、進めない）
+  if (c.x === e.x && c.y === e.y) return layout;
+  return { ...layout, env: layout.env.map((x) => (x.id === id ? { ...x, ...c } : x)) };
+}
+
+/** 区画の中にあるもの（パーツと、周辺環境のうち動線・小さい区画） */
+export interface ZoneContents { itemIds: string[]; envIds: string[] }
+
+/**
+ * 区画の中にあるもの（Version 6.1）。区画を、中身ごと動かすときに使う。
+ *   - パーツ: 中心が、区画の中にあるもの。グループは、まとまりを崩さないよう、グループ全体の外接矩形の中心で決める
+ *   - 動線: 枠の中心が、区画の中にあるもの
+ *   - 区画の中の、小さい区画（中心が中にあり、面積が小さいもの）と、その中身。同じ大きさ・大きい区画は、重なっていても、含めない（互いに引っぱり合わない）
+ * 会場のもの（入口・柱など）は、区画の中にあっても、含めない（会場のものは、会場の位置にあるため）。
+ */
+export function zoneContents(layout: Layout, zoneId: string, partTypes: PartType[]): ZoneContents {
+  const top = layout.env.find((e) => e.id === zoneId && e.kind === 'zone');
+  if (!top) return { itemIds: [], envIds: [] };
+  // グループの中心は、区画ごとに計算し直さない
+  const groupCenter = new Map<string, { x: number; y: number }>();
+  const centerOf = (i: PlacedItem) => {
+    if (!i.groupId) {
+      const s = itemSize(i, partTypes.find((t) => t.id === i.partTypeId));
+      return { x: i.x + s.w / 2, y: i.y + s.h / 2 };
+    }
+    let c = groupCenter.get(i.groupId);
+    if (!c) {
+      const b = bbox(layout.items.filter((x) => x.groupId === i.groupId), partTypes);
+      c = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+      groupCenter.set(i.groupId, c);
+    }
+    return c;
+  };
+  const zones = new Set<string>([top.id]);
+  const items = new Set<string>(), envs = new Set<string>();
+  const collect = (z: EnvElement) => {
+    const inside = (p: { x: number; y: number }) => p.x >= z.x && p.x <= z.x + z.w && p.y >= z.y && p.y <= z.y + z.h;
+    for (const i of layout.items) if (inside(centerOf(i))) items.add(i.id);
+    for (const e of layout.env) {
+      if (zones.has(e.id) || !inside({ x: e.x + e.w / 2, y: e.y + e.h / 2 })) continue;
+      if (e.kind === 'flow') envs.add(e.id);
+      else if (e.kind === 'zone' && e.w * e.h < z.w * z.h) { zones.add(e.id); envs.add(e.id); collect(e); }
+    }
+  };
+  collect(top);
+  // 返す順番は、レイアウトでの並び順（決まった順になるように）
+  return { itemIds: layout.items.filter((i) => items.has(i.id)).map((i) => i.id), envIds: layout.env.filter((e) => envs.has(e.id)).map((e) => e.id) };
+}
+
+/**
+ * d を [lo, hi] に収める。lo は 0 以下・hi は 0 以上として扱う（＝すでに、その向きにはみ出しているときは、それ以上はみ出させないだけで、引き戻さない。
+ * 引き戻すと、縦に動かしただけなのに、横にも動く）。
+ */
+const within = (d: number, lo: number, hi: number) => Math.min(Math.max(d, Math.min(lo, 0)), Math.max(hi, 0));
+
+/**
+ * 区画を、中のパーツ・動線ごと動かす（Version 6.1）。寸法が分かって区画の位置を直すときに、中身を 1 つずつ動かさなくて済むようにする。
+ * 吸着は、区画の左上に合わせる。区画と中身は、同じ量だけ動かす（相対位置を保つ）。
+ * 図面の外には出さない: 区画と中身の全体の外接矩形が、図面の端に当たった所で止める（中身は、中心で決めるので、区画からはみ出していることがある。
+ * 区画だけで止めると、はみ出した中身が、図面の外に出る）。すでに図面の外にあるもの（図面を小さくした・表で数値を入れた）は、それ以上、外へ出さない。
+ * keep を渡すと、中身を決め直さずに、それを動かす（同じ区画を続けて動かす間は、初めに中にあったものだけを動かす。通り道にあるものを、巻き込まない）。
+ * 区画でないものは、moveEnv と同じ。動かないときは、同じレイアウトを返す。
+ */
+export function moveZoneWithContents(
+  layout: Layout, zoneId: string, dx: number, dy: number, partTypes: PartType[], grid = 0, keep?: ZoneContents,
+): Layout {
+  const z = layout.env.find((e) => e.id === zoneId);
+  if (!z || z.kind !== 'zone') return moveEnv(layout, zoneId, dx, dy, grid);
+  const { itemIds, envIds } = keep ?? zoneContents(layout, zoneId, partTypes);
+  const items = new Set(itemIds), envs = new Set(envIds);
+  envs.delete(zoneId);
+  const movingItems = layout.items.filter((i) => items.has(i.id));
+  const rects: { x: number; y: number; w: number; h: number }[] = [z, ...layout.env.filter((e) => envs.has(e.id))];
+  if (movingItems.length > 0) rects.push(bbox(movingItems, partTypes));
+  const x0 = Math.min(...rects.map((r) => r.x)), y0 = Math.min(...rects.map((r) => r.y));
+  const x1 = Math.max(...rects.map((r) => r.x + r.w)), y1 = Math.max(...rects.map((r) => r.y + r.h));
+  const ddx = within(snapTo(z.x + dx, grid) - z.x, -x0, layout.width - x1);
+  const ddy = within(snapTo(z.y + dy, grid) - z.y, -y0, layout.height - y1);
+  if (ddx === 0 && ddy === 0) return layout;
   return {
     ...layout,
-    env: layout.env.map((e) => {
-      if (e.id !== id) return e;
-      const c = clamp(layout, snapTo(e.x + dx, grid), snapTo(e.y + dy, grid), { w: e.w, h: e.h });
-      return { ...e, ...c };
-    }),
+    env: layout.env.map((e) => (e.id === zoneId || envs.has(e.id) ? { ...e, x: e.x + ddx, y: e.y + ddy } : e)),
+    items: layout.items.map((i) => (items.has(i.id) ? { ...i, x: i.x + ddx, y: i.y + ddy } : i)),
   };
 }
 

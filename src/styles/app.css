@@ -467,3 +467,20 @@ ul.plain { margin: 4px 0; padding-left: 18px; }
   .editor .panel__row--check input { width: 24px; height: 24px; }
   .exported button { min-height: 38px; }
 }
+
+/* ── レイアウト: 図の拡大表示と、選択中のものへの操作（Version 6.1） ── */
+/* 図の上では、文字の選択・長押しのメニューを出さない（ドラッグ・2 本指の操作のじゃまになる。iPhone の Safari は -webkit- の指定が要る） */
+.layout-svg { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.zoombar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line); background: #fff; font-size: 13px; }
+.zoombar button { min-width: 36px; height: 30px; }
+.zoombar__pct { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
+.zoombar__hint { color: #6b7280; font-size: 12px; }
+.nudge { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.nudge__label { flex: 1 0 100%; font-size: 12px; color: #6b7280; }
+.nudge button { min-width: 44px; height: 32px; }
+@media (pointer: coarse), (max-width: 700px) {
+  .zoombar button, .nudge button { min-width: 48px; height: 44px; font-size: 16px; }
+  .zoombar__hint { flex: 1 0 100%; }
+  /* 「選択中」の欄のボタン（回転・複製・削除など）も、指で押せる大きさにする */
+  .panel--sel .panel__btns button { min-height: 44px; }
+}

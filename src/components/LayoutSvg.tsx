@@ -437,13 +437,18 @@ interface Props {
   selectedEnvId?: string | null;
   onItemDown?: (ev: PointerEvent, id: string) => void;
   onEnvDown?: (ev: PointerEvent, id: string) => void;
-  onBackgroundDown?: () => void;
+  onBackgroundDown?: (ev: PointerEvent) => void;
   /** 編集中だけ表示する補助グリッドの間隔（cm）。0 で非表示。出力には含めない */
   gridCm?: number;
+  /**
+   * 拡大表示（Version 6.1）: 画面に見せる範囲。指定しなければ、図の全体（それまでと同じ）。
+   * 指定したときは、図の全体の枠を data-fullbox に持たせる（PDF・画像の出力は、見えている範囲ではなく、全体を使う）。
+   */
+  view?: { x: number; y: number; w: number; h: number };
 }
 
 const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
-  { model, version = 1, stamp, selectedItemIds = [], selectedEnvId, onItemDown, onEnvDown, onBackgroundDown, gridCm = 0 },
+  { model, version = 1, stamp, selectedItemIds = [], selectedEnvId, onItemDown, onEnvDown, onBackgroundDown, gridCm = 0, view },
   ref,
 ) {
   const notes = model.notes;
@@ -465,10 +470,14 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
   return (
     <svg
       ref={ref}
-      viewBox={`${box.x} ${box.y} ${box.w} ${box.h}`}
+      viewBox={view ? `${view.x} ${view.y} ${view.w} ${view.h}` : `${box.x} ${box.y} ${box.w} ${box.h}`}
+      {...(view ? { 'data-fullbox': `${box.x} ${box.y} ${box.w} ${box.h}` } : {})}
       className="layout-svg"
       fontFamily={FONT}
       style={{ touchAction: 'none', userSelect: 'none' }}
+      // パーツ・周辺環境が受け取らなかった「押した」合図は、図のどこで起きても、ここで受ける（背景だけでなく、タイトル・凡例・未確認事項の上でも。
+      // 図は、指の操作をすべて受け取るので、背景の四角だけで受けると、それ以外の所をなぞっても、ページを送れない）
+      onPointerDown={onBackgroundDown}
     >
       {hatch && (
         <defs>
@@ -477,7 +486,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
           </pattern>
         </defs>
       )}
-      <rect x={box.x} y={box.y} width={box.w} height={box.h} fill="#faf9f6" onPointerDown={onBackgroundDown} />
+      <rect x={box.x} y={box.y} width={box.w} height={box.h} fill="#faf9f6" />
       {head && fin ? (
         <>
           <text x={W / 2} y={-HEAD + head.title} textAnchor="middle" fontSize={Math.min(36 * k, (W - 48 * k) / Math.max(1, units(title)))} fontWeight={700} fill={INK}>{title}</text>
