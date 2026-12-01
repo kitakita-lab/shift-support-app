@@ -484,6 +484,8 @@ add('D6', 'ドラッグの途中でページをスクロールしても、パー
   await setup(page);
   await sheet(page, 'レイアウト');
   const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  // 動かすパーツを、画面の中ほどに出してから押す（画面の下端は、固定のシートタブが覆っている。図の上に帯を足して図が下がっても、タブを押さないように）
+  await label.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   const b = await label.boundingBox();
   await page.mouse.move(b.x + 3, b.y + 3);
   await page.mouse.down();

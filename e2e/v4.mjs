@@ -750,6 +750,797 @@ add('S1', '一覧の「状態」: 「確定」の案件は、会期中だけ「�
   eq(await listStatus(page), ['中止'], '中止の案件（会期中）');
 });
 
+// Z. 図の拡大表示と、選んだものへの操作（Version 6.1。iPhone 相当の幅・タッチ）
+const vbOf = (page) => page.evaluate(() => { const b = document.querySelector('svg.layout-svg').viewBox.baseVal; return [b.x, b.y, b.width, b.height]; });
+const zoomPct = (page) => page.locator('[data-testid="zoom-pct"]').innerText();
+const scrollYOf = (page) => page.evaluate(() => Math.round(window.scrollY));
+const near = (a, b, tol) => Math.abs(a - b) <= tol;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const figure = (page) => page.locator('svg.layout-svg');
+/** 図を、画面の中ほどに出す（画面上部の固定の見出し・下のタブに隠れないように） */
+const showFigure = (page) => figure(page).evaluate((el) => el.scrollIntoView({ block: 'center' }));
+/** 図の中で、何も置かれていない（背景を押せる）画面上の点。固定の見出し・下のタブに隠れていない所から探す */
+const bgPoint = (page) => page.evaluate(() => {
+  const svg = document.querySelector('svg.layout-svg');
+  const r = svg.getBoundingClientRect();
+  const top = Math.max(r.top, 120), bottom = Math.min(r.bottom, window.innerHeight - 100);
+  for (let j = 1; j < 12; j++) for (let i = 1; i < 12; i++) {
+    const x = r.left + (r.width * i) / 12, y = top + ((bottom - top) * j) / 12;
+    const el = document.elementFromPoint(x, y);
+    if (el && el.tagName === 'rect' && el.parentNode === svg && el.getAttribute('fill') === '#faf9f6') return { x, y };
+  }
+  return null;
+});
+/**
+ * 図の中の、画面上の点を探す。kind: 'other' ＝背景の四角でも、動かせるものでもない所（タイトル・未確認事項の枠など）／'movable' ＝動かせるもの（パーツ・周辺環境）の上
+ */
+const figurePoint = (page, kind) => page.evaluate((k) => {
+  const svg = document.querySelector('svg.layout-svg');
+  const r = svg.getBoundingClientRect();
+  const top = Math.max(r.top, 120), bottom = Math.min(r.bottom, window.innerHeight - 100);
+  for (let j = 1; j < 24; j++) for (let i = 2; i < 23; i++) {
+    const x = r.left + (r.width * i) / 24, y = top + ((bottom - top) * j) / 24;
+    const el = document.elementFromPoint(x, y);
+    if (!el || el === svg || !svg.contains(el)) continue;
+    const bg = el.tagName === 'rect' && el.parentNode === svg && el.getAttribute('fill') === '#faf9f6';
+    const movable = !!el.closest('g[style*="cursor"]');
+    if (k === 'other' ? !bg && !movable : movable) return { x, y };
+  }
+  return null;
+}, kind);
+const undoDisabled = (page) => page.getByRole('button', { name: /元に戻す/ }).first().isDisabled();
+/** 指の操作（1 本でなぞる・2 本で広げる／狭める）を、ブラウザのタッチの入力として送る */
+async function touches(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map((p, i) => ({ x: p.x, y: p.y, id: p.id ?? i })) });
+  return {
+    /**
+     * 指の合図を、そのまま送る（指を 1 本ずつ置く・途中で増やす・1 本だけ離す、など）。
+     * touchStart・touchMove の pts は、いま触れている指すべて（id で、どの指かを決める。省くと、並び順）。
+     * touchEnd の pts は、離す指（空なら、すべての指を離す）
+     */
+    raw: send,
+    async drag(from, dx, dy, steps = 8) {
+      await send('touchStart', [from]);
+      for (let i = 1; i <= steps; i++) { await send('touchMove', [{ x: from.x + (dx * i) / steps, y: from.y + (dy * i) / steps }]); await sleep(16); }
+      await send('touchEnd', []);
+      await sleep(120);
+    },
+    /** 2 本の指を、c の左右に d0 ずつ離して置き、d1 まで広げる（狭める） */
+    async pinch(c, d0, d1, steps = 10) {
+      const at = (d) => [{ x: c.x - d, y: c.y }, { x: c.x + d, y: c.y }];
+      await send('touchStart', at(d0));
+      for (let i = 1; i <= steps; i++) { await send('touchMove', at(d0 + ((d1 - d0) * i) / steps)); await sleep(16); }
+      await send('touchEnd', []);
+      await sleep(120);
+    },
+  };
+}
+const zoomIn = (page) => page.getByRole('button', { name: '図を拡大' });
+/** 「拡大」を 2 回押して、225% にする（1 回ごとに、倍率が変わったことを確かめてから、次を押す） */
+async function zoomTo225(page) {
+  for (const want of ['150%', '225%']) {
+    await sleep(350);                 // 続けて触れるまでの間（人の操作では 0.3 秒以上あく。U1 の注記と同じ）
+    await tapOn(page, zoomIn(page));
+    eq(await until(() => zoomPct(page), (s) => s === want), want, '「拡大」を押したあとの倍率');
+  }
+}
+const selPanel = (page) => page.locator('.panel--sel');
+/** 「選択中」の欄の、位置と大きさ [X, Y, 幅, 奥行] */
+const posOf = async (page) => { const m = /位置 X (-?\d+) \/ Y (-?\d+)・([\d.]+)×([\d.]+)cm/.exec(await selPanel(page).innerText()); return m ? m.slice(1).map(Number) : null; };
+/** 図の近くの「元に戻す」（上部のツールバーが見えていないときに出る）。無ければ、ツールバーのもの */
+async function undoTap(page) {
+  const fab = page.locator('[data-testid="undo-fab"] button');
+  if (await fab.count()) { await sleep(200); const b = await fab.boundingBox(); await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2); } else await page.getByRole('button', { name: /元に戻す/ }).first().click();
+  await sleep(120);
+}
+const countOf = async (page, id) => Number(await page.locator(`[data-testid="count-${id}"]`).innerText());
+const figureTexts = (page) => page.locator('svg.layout-svg text').allTextContents();
+
+add('Z1', '図を拡大・縮小できる（＋／−／全体）。拡大しても、画面の図の大きさは変わらず、ページは横にはみ出さない。拡大中に出力した画像も、図の全体', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const vb0 = await vbOf(page);
+  const box0 = await figure(page).boundingBox();
+  eq(await zoomPct(page), '100%', '初めの倍率');
+  ok(await page.getByRole('button', { name: '図を縮小' }).isDisabled(), '全体表示のときは、「縮小」を押せないはずです');
+  // 「選択を拡大」は、選んでいないときも出ている（押せないだけ）。選ぶたびに、帯の高さが変わって、図が上下に動かないように
+  ok(await page.locator('[data-testid="zoom-fit"]').isDisabled(), '何も選んでいないときは、「選択を拡大」を押せないはずです');
+  eq(await figure(page).getAttribute('data-fullbox'), null, '全体表示のときは、図に余分な属性を付けない');
+  for (const name of ['図を拡大', '図を縮小']) {
+    const b = await page.getByRole('button', { name }).boundingBox();
+    ok(b.height >= 44 && b.width >= 44, `「${name}」が、指で押すには小さすぎます（${Math.round(b.width)}×${Math.round(b.height)}）`);
+  }
+  await tapOn(page, zoomIn(page));
+  eq(await until(() => zoomPct(page), (t) => t === '150%'), '150%', '1 回押したあとの倍率');
+  const vb1 = await vbOf(page);
+  ok(near(vb1[2], vb0[2] / 1.5, 0.5) && near(vb1[3], vb0[3] / 1.5, 0.5), `見えている範囲の大きさ（${vb1} ／ 全体 ${vb0}）`);
+  ok(near(vb1[0] + vb1[2] / 2, vb0[0] + vb0[2] / 2, 0.5) && near(vb1[1] + vb1[3] / 2, vb0[1] + vb0[3] / 2, 0.5), 'ボタンでの拡大は、見えている範囲の中心で行う');
+  const box1 = await figure(page).boundingBox();
+  ok(near(box1.width, box0.width, 1) && near(box1.height, box0.height, 1), `拡大で、画面の図の大きさが変わった（${box0.width}×${box0.height} → ${box1.width}×${box1.height}）`);
+  eq(await overflowX(page), 0, 'ページの横のはみ出し');
+  await tapOn(page, zoomIn(page));
+  eq(await until(() => zoomPct(page), (t) => t === '225%'), '225%', '2 回押したあとの倍率');
+  // 拡大中に出力しても、図の全体が画像になる（全体表示で出力したものと、同じ大きさ。画像にする SVG の範囲も、全体）
+  const pngSize = async () => {
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-testid="export-png"]').click()]);
+    const b = await saved(dl);
+    await page.waitForFunction(() => !document.querySelector('.toolbar button.primary')?.disabled);
+    return [b.readUInt32BE(16), b.readUInt32BE(20)];
+  };
+  /** アプリが、画像にするために作った SVG（最後のもの）の viewBox */
+  const exportedBox = async () => {
+    const t = await until(() => page.evaluate(() => window.__svgs.at(-1)), (x) => !!x);
+    return /viewBox="([^"]+)"/.exec(t)[1].split(/\s+/).map(Number);
+  };
+  const zoomed = await pngSize();
+  eq(await zoomPct(page), '225%', '出力しても、拡大の状態は変わらない');
+  ok((await vbOf(page))[2] < vb0[2] / 2, '前提: 画面は、拡大した範囲を見せている');
+  eq(await exportedBox(), vb0, '拡大中に出力した画像の範囲（見えている範囲ではなく、図の全体）');
+  await tapOn(page, page.locator('[data-testid="zoom-reset"]'));
+  eq(await until(() => zoomPct(page), (t) => t === '100%'), '100%', '「全体」を押したあとの倍率');
+  eq(await vbOf(page), vb0, '全体表示に戻ったときの範囲');
+  eq(await pngSize(), zoomed, '拡大中に出力した画像の大きさ（全体表示で出力したものと同じ）');
+  ok(zoomed[0] === 3000 && near(zoomed[1] / zoomed[0], (vb0[3] + vb0[2] * 0.04) / (vb0[2] * 1.04), 0.01), `画像の縦横比が、図の全体と合わない（${zoomed} ／ 図 ${vb0}）`);
+  eq(await exportedBox(), vb0, '全体表示で出力した画像の範囲');
+  // 拡大・縮小は、図の内容ではない: 出力済みの版は、拡大しても「出力済み」のまま（版が進まない）
+  const status = () => page.locator('[data-testid="version-state"]').getAttribute('data-status');
+  eq(await status(), 'issued', '出力したあとの版の状態');
+  await tapOn(page, zoomIn(page));
+  eq(await until(() => zoomPct(page), (t) => t === '150%'), '150%', 'もう一度、拡大');
+  eq(await status(), 'issued', '拡大したあとの版の状態（変わらない）');
+}, { ...phone, init: () => {
+  // 画像にする前の SVG（アプリが画像化に使った文字列）を覚えておく
+  window.__svgs = [];
+  const orig = URL.createObjectURL.bind(URL);
+  URL.createObjectURL = (b) => { if (b instanceof Blob && b.type === 'image/svg+xml') b.text().then((t) => window.__svgs.push(t)); return orig(b); };
+} });
+
+add('Z2', '図の何もない所を指でなぞる: 拡大していなければ、ページがスクロールする。拡大中は、表示が動き（ページは動かない）、端まで動かしきった残りだけが、ページのスクロールになる', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const t = await touches(page);
+  const vb0 = await vbOf(page);
+  // 拡大していない: 図の上をなぞっても、ページを送れる
+  let p = await bgPoint(page);
+  ok(p, '前提: 図の中に、何も置かれていない所がある');
+  let y0 = await scrollYOf(page);
+  await t.drag(p, 0, -120);
+  const y1 = await until(() => scrollYOf(page), (y) => y > y0 + 60);
+  ok(y1 > y0 + 60, `拡大していないときに、図の上をなぞっても、ページが動かない（${y0} → ${y1}）`);
+  eq(await vbOf(page), vb0, '拡大していないときは、表示の範囲は変わらない');
+  // 拡大中: 横になぞると、表示が動く。ページは動かない
+  await zoomTo225(page);
+  await showFigure(page);
+  p = await bgPoint(page);
+  ok(p, '前提: 拡大した図の中に、何も置かれていない所がある');
+  const a = await vbOf(page);
+  const box = await figure(page).boundingBox();
+  const cmPerPx = a[2] / box.width;
+  y0 = await scrollYOf(page);
+  await t.drag(p, -40, 0);
+  const b = await until(() => vbOf(page), (v) => v[0] > a[0] + 1);
+  ok(near(b[0] - a[0], 40 * cmPerPx, 40 * cmPerPx * 0.2 + 2) && near(b[1], a[1], 0.5), `横になぞったあとの表示（${a} → ${b}。期待する移動 ${Math.round(40 * cmPerPx)}cm）`);
+  ok(near(await scrollYOf(page), y0, 2), '横になぞっても、ページは動かない');
+  // 縦になぞる: 表示が動く間は、ページは動かない
+  p = await bgPoint(page);
+  await t.drag(p, 0, -30);
+  const c = await until(() => vbOf(page), (v) => v[1] > b[1] + 1);
+  ok(near(c[1] - b[1], 30 * cmPerPx, 30 * cmPerPx * 0.2 + 2), `縦になぞったあとの表示（${b} → ${c}）`);
+  ok(near(await scrollYOf(page), y0, 2), '表示が動いている間は、ページは動かない');
+  // 下の端まで動かしきると、残りがページのスクロールになる
+  const bottom = vb0[1] + vb0[3];
+  for (let i = 0; i < 12; i++) {
+    const v = await vbOf(page);
+    if (near(v[1] + v[3], bottom, 0.5)) break;
+    await showFigure(page);
+    p = await bgPoint(page);
+    ok(p, '何も置かれていない所が見つからない');
+    await t.drag(p, 0, -140);
+  }
+  const end = await vbOf(page);
+  ok(near(end[1] + end[3], bottom, 0.5), `表示が、下の端まで動かない（${end} ／ 下端 ${bottom}）`);
+  await showFigure(page);
+  p = await bgPoint(page);
+  y0 = await scrollYOf(page);
+  await t.drag(p, 0, -120);
+  const y2 = await until(() => scrollYOf(page), (y) => y > y0 + 60);
+  ok(y2 > y0 + 60, `端まで動かしきったあとは、ページがスクロールするはずです（${y0} → ${y2}）`);
+  eq(await vbOf(page), end, '端では、表示はそれ以上動かない');
+}, phone);
+
+add('Z3', '2 本の指で広げると、図が拡大する（ページ全体は拡大されない・パーツは動かない）。狭めると、全体表示に戻る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const t = await touches(page);
+  const vb0 = await vbOf(page);
+  const box = await figure(page).boundingBox();
+  const c = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await t.pinch(c, 30, 90);                                    // 指の間隔を 3 倍に
+  const pct = Number((await until(() => zoomPct(page), (s) => s !== '100%')).replace('%', ''));
+  ok(near(pct, 300, 20), `広げたあとの倍率（${pct}%。指の間隔 3 倍 → 約 300%）`);
+  const v = await vbOf(page);
+  // 指の中点（図のまん中）の下にあった所は、動かない
+  ok(near(v[0] + v[2] / 2, vb0[0] + vb0[2] / 2, vb0[2] * 0.02) && near(v[1] + v[3] / 2, vb0[1] + vb0[3] / 2, vb0[3] * 0.02), `指の中点を中心に拡大していない（${v} ／ 全体 ${vb0}）`);
+  eq(await page.evaluate(() => window.visualViewport?.scale ?? 1), 1, 'ページ全体の拡大率（図だけが拡大される）');
+  eq(await overflowX(page), 0, 'ページの横のはみ出し');
+  ok(await page.getByRole('button', { name: /元に戻す/ }).first().isDisabled(), '拡大の操作で、パーツが動いた（「元に戻す」が押せる）');
+  // 続けて、もう一度広げても、上限（800%）で止まる
+  await t.pinch(c, 20, 140);
+  eq(await until(() => zoomPct(page), (s) => s === '800%'), '800%', '上限の倍率');
+  ok(await zoomIn(page).isDisabled(), '上限では、「拡大」を押せないはずです');
+  // 狭めると、全体表示に戻る
+  await t.pinch(c, 140, 10);
+  eq(await until(() => zoomPct(page), (s) => s === '100%'), '100%', '狭めたあとの倍率');
+  eq(await vbOf(page), vb0, '全体表示に戻ったときの範囲');
+  ok(await page.getByRole('button', { name: /元に戻す/ }).first().isDisabled(), '縮小の操作で、パーツが動いた');
+}, phone);
+
+add('Z4', '選んだパーツを、ボタンで少しずつ動かせる（吸着の設定の幅）。回転・複製ができ、「元に戻す」で 1 つずつ戻る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  await tapOn(page, label);
+  const panel = selPanel(page);
+  await panel.locator('[data-testid="nudge"]').waitFor();
+  const p0 = await posOf(page);
+  const n0 = await countOf(page, 'pt-nego');
+  for (const name of ['左へ動かす', '上へ動かす', '下へ動かす', '右へ動かす']) {
+    const b = await panel.getByRole('button', { name }).boundingBox();
+    ok(b.height >= 44 && b.width >= 44, `「${name}」が、指で押すには小さすぎます（${Math.round(b.width)}×${Math.round(b.height)}）`);
+  }
+  ok((await panel.locator('[data-testid="nudge"]').innerText()).includes('5cm ずつ'), '動かす幅の表示');
+  for (const b of [panel.getByRole('button', { name: '⟳ 90°回転' }), panel.locator('[data-testid="duplicate"]'), panel.locator('[data-testid="deselect"]')]) {
+    const r = await b.boundingBox();
+    ok(r.height >= 44, `「${await b.innerText()}」が、指で押すには小さすぎます（高さ ${Math.round(r.height)}）`);
+  }
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  await tapOn(page, panel.getByRole('button', { name: '下へ動かす' }));
+  eq(await until(() => posOf(page), (p) => p && p[0] === p0[0] + 10 && p[1] === p0[1] + 5), [p0[0] + 10, p0[1] + 5, p0[2], p0[3]], '3 回押したあとの位置（右へ 10cm・下へ 5cm）');
+  await tapOn(page, panel.getByRole('button', { name: '左へ動かす' }));
+  await tapOn(page, panel.getByRole('button', { name: '上へ動かす' }));
+  eq(await until(() => posOf(page), (p) => p && p[0] === p0[0] + 5 && p[1] === p0[1]), [p0[0] + 5, p0[1], p0[2], p0[3]], '左・上へ 1 回ずつ戻したあとの位置');
+  // 回転: 幅と奥行が入れ替わる
+  await tapOn(page, panel.getByRole('button', { name: '⟳ 90°回転' }));
+  const r = await until(() => posOf(page), (p) => p && p[2] === p0[3]);
+  eq([r[2], r[3]], [p0[3], p0[2]], '回転したあとの大きさ');
+  // 複製: 1 つ増え、複製したほうが選ばれる（続けて動かせる）
+  await tapOn(page, panel.locator('[data-testid="duplicate"]'));
+  eq(await until(() => countOf(page, 'pt-nego'), (c) => c === n0 + 1), n0 + 1, '複製したあとの数');
+  const d = await until(() => posOf(page), (p) => p && (p[0] !== r[0] || p[1] !== r[1]));
+  ok(d && (d[0] !== r[0] || d[1] !== r[1]) && d[2] === r[2] && d[3] === r[3], `複製したほうが選ばれていない（元 ${r} ／ いま ${d}）`);
+  ok((await page.locator('svg.layout-svg tspan').allTextContents()).includes(`商談席${n0 + 1}`), '複製したパーツの番号が、図に無い');
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  eq((await until(() => posOf(page), (p) => p && p[0] === d[0] + 5))[0], d[0] + 5, '複製したパーツを、続けて動かせる');
+  // 元に戻す: 1 つずつ戻る（複製の移動 → 複製 → 回転 → 微調整 5 回）
+  await undoTap(page);
+  await undoTap(page);
+  eq(await until(() => countOf(page, 'pt-nego'), (c) => c === n0), n0, '2 回戻したあとの数（複製が取り消される）');
+  for (let i = 0; i < 6; i++) await undoTap(page);
+  await tapOn(page, label);
+  eq(await until(() => posOf(page), (p) => same(p, p0)), p0, 'すべて戻したあとの位置と大きさ');
+}, phone);
+
+add('Z5', 'グループ（L 字）を選ぶと、まとめて回転・複製できる。複製は、新しいグループになる（番号は自動で続く）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const titles = () => figureTexts(page).then((t) => t.filter((x) => /^L字/.test(x)).sort());
+  eq(await titles(), ['L字①', 'L字②'], '前提: L 字が 2 組');
+  const tables = await countOf(page, 'pt-table');
+  await tapOn(page, page.locator('svg.layout-svg tspan', { hasText: /^①-1$/ }));
+  const panel = selPanel(page);
+  await panel.locator('[data-testid="rotate-group"]').waitFor();
+  ok((await panel.innerText()).includes('グループ: L字'), 'グループの表示');
+  const shape = () => page.evaluate(() => [...document.querySelectorAll('svg.layout-svg tspan')].filter((t) => /^①-\d$/.test(t.textContent))
+    .map((t) => [t.textContent, Math.round(Number(t.getAttribute('x'))), Math.round(Number(t.getAttribute('y')))]).sort());
+  const s0 = await shape();
+  eq(s0.length, 3, '前提: L 字 ① は 3 台');
+  await tapOn(page, panel.locator('[data-testid="rotate-group"]'));
+  const s1 = await until(shape, (s) => !same(s, s0));
+  ok(!same(s1, s0), 'グループを回しても、配置が変わらない');
+  ok((await panel.innerText()).includes('グループ: L字'), '回したあとも、グループが選ばれたまま');
+  for (let i = 0; i < 3; i++) { await tapOn(page, panel.locator('[data-testid="rotate-group"]')); await sleep(150); }
+  eq(await until(shape, (s) => same(s, s0)), s0, '4 回まわすと、元の配置に戻る');
+  // グループを複製: 新しいグループ（L字③）になり、テーブルが 3 台増える
+  await tapOn(page, panel.locator('[data-testid="duplicate"]'));
+  eq(await until(titles, (t) => t.length === 3), ['L字①', 'L字②', 'L字③'], '複製したあとのグループ');
+  eq(await countOf(page, 'pt-table'), tables + 3, '複製したあとのテーブルの数');
+  ok((await page.locator('svg.layout-svg tspan').allTextContents()).includes('③-1'), '複製したグループの番号が、図に無い');
+  ok((await panel.innerText()).includes('グループ: L字'), '複製したグループが選ばれている');
+  await undoTap(page);
+  eq(await until(titles, (t) => t.length === 2), ['L字①', 'L字②'], '元に戻したあとのグループ');
+  eq(await countOf(page, 'pt-table'), tables, '元に戻したあとのテーブルの数');
+}, phone);
+
+add('Z6', '周辺環境（区画）を選ぶと、図のそばの欄で、名称・補足・色・大きさを変えられ、複製できる（下の表まで行かなくてよい）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await page.locator('[data-testid="add-zone"]').click();
+  const zoneLabel = page.locator('svg.layout-svg text', { hasText: /^区画名$/ });
+  await zoneLabel.waitFor();
+  // 図の上で、区画の端（ほかのものが重なっていない所）を押して選ぶ
+  await center(zoneLabel);
+  const zb = await page.evaluate(() => {
+    const r = [...document.querySelectorAll('svg.layout-svg rect')].find((x) => x.getAttribute('fill-opacity') === '0.62' || x.getAttribute('stroke-dasharray') === '14 8');
+    const b = (r ?? document.querySelector('svg.layout-svg')).getBoundingClientRect();
+    return { x: b.left, y: b.top, w: b.width, h: b.height, found: !!r };
+  });
+  ok(zb.found, '前提: 図に区画の枠がある');
+  const panel = selPanel(page);
+  let picked = false;
+  for (const [fx, fy] of [[0.5, 0.5], [0.12, 0.12], [0.88, 0.12], [0.12, 0.88], [0.88, 0.88], [0.5, 0.1], [0.5, 0.9]]) {
+    await page.touchscreen.tap(zb.x + zb.w * fx, zb.y + zb.h * fy);
+    await sleep(120);
+    if ((await panel.innerText()).includes('区画（コンテンツ）')) { picked = true; break; }
+  }
+  ok(picked, `図の上で区画を選べない（欄: ${(await panel.innerText()).slice(0, 40)}）`);
+  ok(await page.getByRole('button', { name: /元に戻す/ }).first().isEnabled(), '前提: 区画を足したので、「元に戻す」は押せる');
+  // 名称・補足・色
+  await panel.locator('[data-testid="env-label"]').fill('ワークショップ');
+  await panel.locator('[data-testid="env-sublabel"]').fill('運営：テスト');
+  await panel.locator('[data-testid="env-tone"]').selectOption('pink');
+  const t = await until(() => figureTexts(page), (x) => x.includes('ワークショップ') && x.includes('運営：テスト'));
+  ok(t.includes('ワークショップ') && t.includes('運営：テスト'), '名称・補足が、図に出ない');
+  // 大きさ・位置（5cm ずつ）
+  const size = async () => { const m = /位置 X (-?\d+) \/ Y (-?\d+)・([\d.]+)×([\d.]+)cm/.exec(await panel.locator('[data-testid="env-size"]').innerText()); return m.slice(1).map(Number); };
+  const s0 = await size();
+  await tapOn(page, panel.getByRole('button', { name: '幅を広くする' }));
+  await tapOn(page, panel.getByRole('button', { name: '幅を広くする' }));
+  await tapOn(page, panel.getByRole('button', { name: '奥行を短くする' }));
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  eq(await until(size, (s) => s[2] === s0[2] + 10 && s[3] === s0[3] - 5 && s[0] === s0[0] + 5), [s0[0] + 5, s0[1], s0[2] + 10, s0[3] - 5], '大きさと位置を変えたあと');
+  // 複製: 区画が 2 つになり、複製したほうが選ばれる
+  await tapOn(page, panel.locator('[data-testid="duplicate"]'));
+  await until(() => figureTexts(page).then((x) => x.filter((y) => y === 'ワークショップ').length), (n) => n === 2);
+  eq((await figureTexts(page)).filter((y) => y === 'ワークショップ').length, 2, '複製したあとの区画の数');
+  const s1 = await until(size, (s) => s[0] !== s0[0] + 5 || s[1] !== s0[1]);
+  ok(s1[2] === s0[2] + 10 && s1[3] === s0[3] - 5 && (s1[0] !== s0[0] + 5 || s1[1] !== s0[1]), `複製した区画が選ばれていない（${s1}）`);
+  await undoTap(page);
+  await until(() => figureTexts(page).then((x) => x.filter((y) => y === 'ワークショップ').length), (n) => n === 1);
+  eq((await figureTexts(page)).filter((y) => y === 'ワークショップ').length, 1, '元に戻したあとの区画の数');
+}, phone);
+
+add('Z7', '拡大している間に足したパーツは、見えている範囲の中に出る。拡大したまま、指でパーツを動かせる（指の動きと、動く量が合う。ページは動かない）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  await zoomTo225(page);
+  const rects = () => page.evaluate(() => [...document.querySelectorAll('svg.layout-svg > g > rect:first-child')].map((r) => ['x', 'y', 'width', 'height'].map((a) => r.getAttribute(a)).join(',')));
+  const before = new Set(await rects());
+  await page.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
+  const fresh = (await until(rects, (r) => r.some((x) => !before.has(x)))).filter((x) => !before.has(x));
+  eq(fresh.length, 1, '足したパーツ（1 個）');
+  const [x, y, w, h] = fresh[0].split(',').map(Number);
+  await showFigure(page);
+  const vb = await vbOf(page);
+  ok(x >= vb[0] && x + w <= vb[0] + vb[2] && y >= vb[1] && y + h <= vb[1] + vb[3], `足したパーツが、見えている範囲の外にある（${fresh[0]} ／ 範囲 ${vb}）`);
+  // 指で動かす: 画面の 40px ＝ 図面の 40 × 見えている幅 ÷ 図の画面上の幅（吸着 5cm ぶんの誤差）
+  const box = await figure(page).boundingBox();
+  const cmPerPx = vb[2] / box.width;
+  const at = { x: box.x + ((x + w / 2 - vb[0]) / vb[2]) * box.width, y: box.y + ((y + h / 2 - vb[1]) / vb[3]) * box.height };
+  const t = await touches(page);
+  const y0 = await scrollYOf(page);
+  await t.drag(at, 40, 24);
+  const after = (await until(rects, (r) => !r.includes(fresh[0]))).filter((v) => !before.has(v));
+  eq(after.length, 1, '動かしたあとも、足したパーツは 1 個');
+  const [x2, y2] = after[0].split(',').map(Number);
+  ok(near(x2 - x, 40 * cmPerPx, 6) && near(y2 - y, 24 * cmPerPx, 6), `動いた量が、指の動きと合わない（${x2 - x}, ${y2 - y} ／ 期待 ${Math.round(40 * cmPerPx)}, ${Math.round(24 * cmPerPx)}）`);
+  ok(near(await scrollYOf(page), y0, 2), 'パーツを動かしている間に、ページが動いた');
+  eq(await vbOf(page), vb, 'パーツを動かしても、表示の範囲は変わらない');
+  eq(await zoomPct(page), '225%', '倍率');
+}, phone);
+
+add('Z8', '微調整した配置は、再読み込みしても残る。拡大の状態は、表示だけのものなので、全体表示に戻る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  await tapOn(page, label);
+  const panel = selPanel(page);
+  await panel.locator('[data-testid="nudge"]').waitFor();
+  const p0 = await posOf(page);
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  await until(() => posOf(page), (p) => p && p[0] === p0[0] + 10);
+  await tapOn(page, zoomIn(page));
+  eq(await until(() => zoomPct(page), (s) => s === '150%'), '150%', '拡大');
+  // 選んだものを拡大（「選択を拡大」）: 選んだパーツが、見えている範囲に入る
+  await tapOn(page, page.locator('[data-testid="zoom-fit"]'));
+  const v = await until(() => vbOf(page), (b) => b[2] < 900);
+  ok(p0[0] + 10 >= v[0] && p0[0] + 10 + p0[2] <= v[0] + v[2] && p0[1] >= v[1] && p0[1] + p0[3] <= v[1] + v[3], `「選択を拡大」で、選んだパーツが見えている範囲に入らない（${v}）`);
+  await sleep(1300);
+  await page.reload();
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  eq(await zoomPct(page), '100%', '再読み込みしたあとの倍率（全体表示）');
+  await tapOn(page, label);
+  eq(await until(() => posOf(page), (p) => !!p), [p0[0] + 10, p0[1], p0[2], p0[3]], '再読み込みしたあとの位置');
+}, phone);
+
+add('Z9', '区画を動かすと、中のパーツも一緒に動く（寸法が分かって、区画の位置を直すとき）。「一緒に動かす」を外すと、区画だけが動く', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  // 商談席 1 の位置を覚える
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  await tapOn(page, label);
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  const p0 = await posOf(page);
+  // 区画を足し、表で、商談席 1 を囲む位置・大きさにする
+  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await page.locator('[data-testid="add-zone"]').click();
+  const row = page.locator('.editor__envgrid tbody tr', { has: page.locator('.grid__ro', { hasText: '区画（コンテンツ）' }) });
+  const setCell = async (c, v) => { const el = row.locator(`[data-c="${c}"]`); await center(el); await el.fill(String(v)); await el.press('Enter'); };
+  await setCell('x', p0[0] - 60);
+  await setCell('y', p0[1] - 60);
+  await setCell('w', p0[2] + 120);
+  await setCell('h', p0[3] + 120);
+  // 表の行を選ぶ（図の上では、ほかのものと重なっていることがあるため）
+  await center(row.locator('th').first());
+  await row.locator('th').first().click();
+  const panel = selPanel(page);
+  await panel.locator('[data-testid="zone-with-contents"]').waitFor();
+  ok(await panel.locator('[data-testid="zone-with-contents"]').isChecked(), '初めは、「一緒に動かす」が選ばれている');
+  ok(/いま [1-9]\d* 個/.test(await panel.innerText()), `区画の中のものの数の表示: ${(await panel.innerText()).slice(0, 80)}`);
+  const size = async () => { const m = /位置 X (-?\d+) \/ Y (-?\d+)・([\d.]+)×([\d.]+)cm/.exec(await panel.locator('[data-testid="env-size"]').innerText()); return m.slice(1).map(Number); };
+  const z0 = await size();
+  // 区画を右へ 2 回・下へ 1 回（5cm ずつ）→ 中の商談席も、同じだけ動く
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  await tapOn(page, panel.getByRole('button', { name: '下へ動かす' }));
+  eq((await until(size, (z) => z[0] === z0[0] + 10 && z[1] === z0[1] + 5)).slice(0, 2), [z0[0] + 10, z0[1] + 5], '区画の位置');
+  // 指で、選んである区画をなぞっても、中の商談席が一緒に動く（商談席の上＝区画の中を押す）
+  await center(label);
+  const lb = await label.boundingBox();
+  const t = await touches(page);
+  await t.drag({ x: lb.x + lb.width / 2, y: lb.y + lb.height / 2 }, 30, 0);
+  const z1 = await until(size, (z) => z[0] > z0[0] + 10);
+  const dragged = z1[0] - (z0[0] + 10);
+  ok(dragged > 0 && z1[1] === z0[1] + 5, `指でなぞっても、区画が動かない（${z1}）`);
+  // 「一緒に動かす」を外して、区画だけを動かす
+  await tapOn(page, panel.locator('[data-testid="zone-with-contents"]'));
+  ok(!(await panel.locator('[data-testid="zone-with-contents"]').isChecked()), '「一緒に動かす」を外せない');
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  eq((await until(size, (z) => z[0] === z1[0] + 5))[0], z1[0] + 5, '区画だけを動かしたあとの位置');
+  // 商談席 1 は、一緒に動かした分（ボタンで右 10・下 5 ＋ 指でなぞった分）だけ動いている
+  await page.getByRole('button', { name: 'パーツ配置' }).click();
+  await tapOn(page, label);
+  eq(await until(() => posOf(page), (p) => !!p), [p0[0] + 10 + dragged, p0[1] + 5, p0[2], p0[3]], '商談席 1 の位置（区画と一緒に動いた分だけ）');
+  // 元に戻す（区画だけの移動 → 指での移動 → ボタンでの移動 3 回）と、商談席は元の位置に戻る
+  for (let i = 0; i < 5; i++) await undoTap(page);
+  await tapOn(page, label);
+  eq(await until(() => posOf(page), (p) => p && p[0] === p0[0]), p0, '元に戻したあとの、商談席 1 の位置');
+}, phone);
+
+add('Z10', '図の、背景の四角ではない所（タイトル・未確認事項の枠など）からなぞっても、ページを送れる。拡大中は、そこからでも、表示が動く', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  // 図の上の端（タイトルのあたり）を、画面に出す
+  await figure(page).evaluate((el) => window.scrollTo(0, window.scrollY + el.getBoundingClientRect().top - 150));
+  const t = await touches(page);
+  const vb0 = await vbOf(page);
+  let p = await figurePoint(page, 'other');
+  ok(p, '前提: 図の中に、背景の四角でも、動かせるものでもない所（タイトルなど）がある');
+  let y0 = await scrollYOf(page);
+  await t.drag(p, 0, -120);
+  const y1 = await until(() => scrollYOf(page), (y) => y > y0 + 60);
+  ok(y1 > y0 + 60, `タイトル・枠の上からなぞっても、ページが動かない（${y0} → ${y1}）`);
+  eq(await vbOf(page), vb0, '拡大していないときは、表示の範囲は変わらない');
+  ok(await undoDisabled(page), 'なぞっただけで、図が変わった（「元に戻す」が押せる）');
+  // 拡大中: 同じような所からなぞると、表示が動く（ページは動かない）
+  await figure(page).evaluate((el) => window.scrollTo(0, window.scrollY + el.getBoundingClientRect().top - 150));
+  p = await figurePoint(page, 'other');
+  ok(p, '前提: タイトルなどが、画面に見えている');
+  const box = await figure(page).boundingBox();
+  await t.pinch({ x: box.x + box.width / 2, y: p.y }, 30, 60);          // その高さを中心に、2 倍に
+  const pct = Number((await until(() => zoomPct(page), (x) => x !== '100%')).replace('%', ''));
+  ok(near(pct, 200, 15), `前提: 2 本の指で、約 200% に拡大（${pct}%）`);
+  p = await figurePoint(page, 'other');
+  ok(p, '前提: 拡大した図の中に、背景でも、動かせるものでもない所が見えている');
+  const a = await vbOf(page);
+  y0 = await scrollYOf(page);
+  await t.drag(p, -40, 0);
+  const b = await until(() => vbOf(page), (v) => v[0] > a[0] + 1);
+  ok(b[0] > a[0] + 1 && near(b[1], a[1], 0.5), `タイトル・枠の上からなぞっても、表示が動かない（${a} → ${b}）`);
+  ok(near(await scrollYOf(page), y0, 2), '横になぞっても、ページは動かない');
+}, phone);
+
+add('Z11', '指で触れただけ（数 px のぶれ）では、パーツは動かない（選ばれるだけで、「元に戻す」に残らない）。はっきり動かせば、動く', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  await center(label);
+  const lb = await label.boundingBox();
+  const at = { x: lb.x + lb.width / 2, y: lb.y + lb.height / 2 };
+  const t = await touches(page);
+  // 触れて、5px・4px ぶれて、離す（拡大していない図では、1px が 3〜4cm。遊びが無いと、20cm ほど動いてしまう）
+  await t.drag(at, 5, 4, 2);
+  const panel = selPanel(page);
+  await panel.locator('[data-testid="nudge"]').waitFor();
+  const p0 = await posOf(page);
+  ok(await undoDisabled(page), '触れただけで、パーツが動いた（「元に戻す」が押せる）');
+  // はっきり動かす（40px）と、動く
+  await t.drag(at, 40, 0);
+  const p1 = await until(() => posOf(page), (p) => p && p[0] !== p0[0]);
+  ok(p1 && p1[0] > p0[0] + 50, `はっきり動かしても、パーツが動かない（${p0} → ${p1}）`);
+  ok(!(await undoDisabled(page)), '動かしたあとは、「元に戻す」を押せるはずです');
+}, phone);
+
+add('Z12', 'パーツを動かしている途中で 2 本目の指を置くと、拡大・縮小に切り替わる。動かしかけたパーツは、元の位置に戻り（「元に戻す」に残らない）、選択も、指を置く前のまま', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  // 商談席 1 を選んでおく
+  const nego = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  await tapOn(page, nego);
+  const panel = selPanel(page);
+  await panel.locator('[data-testid="nudge"]').waitFor();
+  const p0 = await posOf(page);
+  await showFigure(page);
+  const shape = () => page.evaluate(() => [...document.querySelectorAll('svg.layout-svg tspan')].filter((x) => /^①-\d$/.test(x.textContent))
+    .map((x) => [x.textContent, Math.round(Number(x.getAttribute('x'))), Math.round(Number(x.getAttribute('y')))]).sort());
+  const s0 = await shape();
+  eq(s0.length, 3, '前提: L 字 ① は 3 台');
+  // 1 本目の指を、L 字のテーブルに置いて、40px 動かす（動かしかけ。まだ離していない）
+  const lb = await page.locator('svg.layout-svg tspan', { hasText: /^①-1$/ }).boundingBox();
+  const box = await figure(page).boundingBox();
+  const f0 = { x: lb.x + lb.width / 2, y: lb.y + lb.height / 2 };
+  const dir = f0.x + 140 < box.x + box.width ? 1 : -1;                   // 図の中で、指を広げられる向き
+  const t = await touches(page);
+  await t.raw('touchStart', [f0]);
+  for (let i = 1; i <= 4; i++) { await t.raw('touchMove', [{ x: f0.x + dir * 10 * i, y: f0.y }]); await sleep(16); }
+  const f1 = { x: f0.x + dir * 40, y: f0.y };
+  ok(!same(await until(shape, (x) => !same(x, s0)), s0), '前提: 1 本目の指で、L 字が動きかけている');
+  // 2 本目の指を置いて、広げる
+  const g = (d) => [f1, { x: f1.x + dir * d, y: f1.y }];
+  await t.raw('touchStart', g(40));
+  for (let i = 1; i <= 8; i++) { await t.raw('touchMove', g(40 + 6 * i)); await sleep(16); }
+  await t.raw('touchEnd', []);
+  await sleep(150);
+  const pct = Number((await until(() => zoomPct(page), (x) => x !== '100%')).replace('%', ''));
+  ok(pct > 150, `2 本目の指を置いても、拡大に切り替わらない（${pct}%）`);
+  eq(await shape(), s0, '動かしかけた L 字の位置（元に戻っている）');
+  ok(await undoDisabled(page), '動かしかけた移動が、確定している（「元に戻す」が押せる）');
+  eq(await posOf(page), p0, '選択（指を置く前に選んでいた、商談席 1 のまま）');
+}, phone);
+
+add('Z13', '周辺環境の層で、指でなぞっても、選んでいないもの（通路・会場区画など）は動かず、ページが送られる。触れて選んでからなぞると、動く。「選択を外す」で、外せる', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await showFigure(page);
+  const t = await touches(page);
+  const panel = selPanel(page);
+  const selected = () => panel.locator('[data-testid="env-size"]').count();
+  const size = async () => { const m = /位置 X (-?\d+) \/ Y (-?\d+)・([\d.]+)×([\d.]+)cm/.exec(await panel.locator('[data-testid="env-size"]').innerText()); return m.slice(1).map(Number); };
+  let p = await figurePoint(page, 'movable');
+  ok(p, '前提: 図の中に、周辺環境がある');
+  // 選んでいないものの上をなぞる: 動かさず、ページを送る
+  let y0 = await scrollYOf(page);
+  await t.drag(p, 0, -120);
+  const y1 = await until(() => scrollYOf(page), (y) => y > y0 + 60);
+  ok(y1 > y0 + 60, `周辺環境の上からなぞっても、ページが動かない（${y0} → ${y1}）`);
+  ok(await undoDisabled(page), 'なぞっただけで、周辺環境が動いた（「元に戻す」が押せる）');
+  eq(await selected(), 0, 'なぞっただけでは、選ばれない');
+  // 触れると、選ばれる（動かない）
+  await showFigure(page);
+  p = await figurePoint(page, 'movable');
+  await t.drag(p, 3, 2, 2);                                   // 触れて、少し（3px・2px）ぶれて、離す
+  await panel.locator('[data-testid="env-size"]').waitFor();
+  const s0 = await size();
+  ok(await undoDisabled(page), '触れただけで、周辺環境が動いた');
+  // 選んだものの上をなぞると、動く（ページは動かない）
+  y0 = await scrollYOf(page);
+  await t.drag(p, 30, 24);
+  const s1 = await until(size, (x) => x[0] !== s0[0] || x[1] !== s0[1]);
+  ok(s1[0] !== s0[0] || s1[1] !== s0[1], `選んでからなぞっても、動かない（${s0} → ${s1}）`);
+  ok(near(await scrollYOf(page), y0, 2), '周辺環境を動かしている間に、ページが動いた');
+  ok(!(await undoDisabled(page)), '動かしたあとは、「元に戻す」を押せるはずです');
+  // 「選択を外す」
+  await tapOn(page, panel.locator('[data-testid="deselect"]'));
+  eq(await until(selected, (n) => n === 0), 0, '「選択を外す」を押したあとの選択');
+}, phone);
+
+add('Z14', '何も変わらない操作（図面の端にあるものを、さらに外へ動かす）では、版が進まない（出力済みの図は、出力済みのまま）。動いたときだけ、次の版になる', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await page.locator('[data-testid="add-zone"]').click();
+  const row = page.locator('.editor__envgrid tbody tr', { has: page.locator('.grid__ro', { hasText: '区画（コンテンツ）' }) });
+  const setCell = async (c, v) => { const el = row.locator(`[data-c="${c}"]`); await center(el); await el.fill(String(v)); await el.press('Enter'); };
+  await setCell('x', 0);
+  await setCell('y', 0);
+  // 出力して、「出力済み」にする
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-testid="export-png"]').click()]);
+  await saved(dl);
+  await page.waitForFunction(() => !document.querySelector('.toolbar button.primary')?.disabled);
+  const state = async () => { const el = page.locator('[data-testid="version-state"]'); return [await el.getAttribute('data-status'), (await el.innerText()).replace(/\s+/g, ' ')]; };
+  const s0 = await state();
+  eq(s0[0], 'issued', '出力したあとの版の状態');
+  // 区画を選び、図面の左上の角から、さらに左・上へ
+  await center(row.locator('th').first());
+  await row.locator('th').first().click();
+  const panel = selPanel(page);
+  await panel.locator('[data-testid="nudge"]').waitFor();
+  await tapOn(page, panel.getByRole('button', { name: '左へ動かす' }));
+  await tapOn(page, panel.getByRole('button', { name: '上へ動かす' }));
+  await sleep(200);
+  eq(await state(), s0, '動かなかったあとの版（変わらない）');
+  // 「一緒に動かす」を外したとき（区画だけを動かす）も、同じ
+  await tapOn(page, panel.locator('[data-testid="zone-with-contents"]'));
+  ok(!(await panel.locator('[data-testid="zone-with-contents"]').isChecked()), '前提: 「一緒に動かす」を外した');
+  await tapOn(page, panel.getByRole('button', { name: '左へ動かす' }));
+  await tapOn(page, panel.getByRole('button', { name: '上へ動かす' }));
+  await sleep(200);
+  eq(await state(), s0, '区画だけを動かそうとして、動かなかったあとの版（変わらない）');
+  await tapOn(page, panel.locator('[data-testid="zone-with-contents"]'));
+  // 動いたときは、次の版（未出力）になる
+  await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+  const s1 = await until(state, (x) => x[0] !== 'issued');
+  ok(s1[0] !== 'issued' && s1[1] !== s0[1], `動かしたのに、版が変わらない（${s1}）`);
+}, phone);
+
+add('Z15', 'PC: Ctrl＋ホイールで拡大できる（細かい動きも、たまって効く）。そのままのホイールでは、拡大しない。拡大中は、何もない所のドラッグで表示が動く。ボタンを押していないマウスの動きでは、何も動かない', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const mid = async () => { const b = await figure(page).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2, w: b.width }; };
+  let c = await mid();
+  const vb0 = await vbOf(page);
+  // そのままのホイール: 拡大しない（ページのスクロール）
+  await page.mouse.move(c.x, c.y);
+  await page.mouse.wheel(0, -40);
+  await sleep(150);
+  eq(await zoomPct(page), '100%', 'そのままのホイールのあとの倍率');
+  // Ctrl＋細かいホイール（1 回の量が小さい。トラックパッドの 2 本指など）: たまって、拡大する
+  await showFigure(page);
+  c = await mid();
+  await page.mouse.move(c.x, c.y);
+  await page.keyboard.down('Control');
+  for (let i = 0; i < 60; i++) await page.mouse.wheel(0, -4);
+  await page.keyboard.up('Control');
+  const pct = Number((await until(() => zoomPct(page), (x) => x !== '100%')).replace('%', ''));
+  ok(near(pct, 143, 10), `細かいホイール 60 回（合計 240）のあとの倍率（${pct}%。期待 約 143%）`);
+  let v = await vbOf(page);
+  ok(near(v[0] + v[2] / 2, vb0[0] + vb0[2] / 2, vb0[2] * 0.02) && near(v[1] + v[3] / 2, vb0[1] + vb0[3] / 2, vb0[3] * 0.02), `カーソルの位置（図のまん中）を中心に拡大していない（${v}）`);
+  eq(await overflowX(page), 0, 'ページの横のはみ出し');
+  // 拡大中: 何もない所をドラッグすると、表示が動く
+  await showFigure(page);
+  let p = await bgPoint(page);
+  ok(p, '前提: 拡大した図の中に、何も置かれていない所がある');
+  const cmPerPx = v[2] / (await mid()).w;
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.move(p.x - 40, p.y, { steps: 4 });
+  await page.mouse.up();
+  const b = await until(() => vbOf(page), (x) => x[0] > v[0] + 1);
+  ok(near(b[0] - v[0], 40 * cmPerPx, 40 * cmPerPx * 0.2 + 2), `ドラッグしたあとの表示（${v} → ${b}。期待する移動 ${Math.round(40 * cmPerPx)}cm）`);
+  // 表示を動かしている途中で、ボタンが表示を変えたら、移動をやめる（次の動きで、変えた表示が、打ち消されない）
+  await showFigure(page);
+  p = await bgPoint(page);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.move(p.x - 20, p.y, { steps: 2 });
+  const pctA = await zoomPct(page);
+  await page.evaluate(() => document.querySelector('[aria-label="図を拡大"]').click());
+  const pctB = await until(() => zoomPct(page), (x) => x !== pctA);
+  ok(pctB !== pctA, `前提: ボタンで、倍率が変わった（${pctA} → ${pctB}）`);
+  await page.mouse.move(p.x - 40, p.y, { steps: 2 });
+  await sleep(150);
+  eq(await zoomPct(page), pctB, '表示の移動の途中で、ボタンで拡大したあとの倍率（次の動きで、元に戻らない）');
+  await page.mouse.up();
+  const held = await vbOf(page);
+  // 離した合図が届かなかったあと（押した合図だけが届いた状態）で、ボタンを押していないマウスを動かしても、表示もパーツも動かない
+  const press = (pt) => page.evaluate(({ x, y }) => {
+    document.elementFromPoint(x, y).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1, clientX: x, clientY: y }));
+  }, pt);
+  p = await bgPoint(page);
+  await press(p);
+  await page.mouse.move(p.x - 60, p.y - 30, { steps: 3 });
+  await sleep(150);
+  eq(await vbOf(page), held, 'ボタンを押していないマウスの動きでは、表示は動かない');
+  const part = await figurePoint(page, 'movable');
+  ok(part, '前提: 拡大した図の中に、パーツがある');
+  const rects = () => page.evaluate(() => [...document.querySelectorAll('svg.layout-svg > g > rect:first-child')].map((r) => ['x', 'y'].map((k) => r.getAttribute(k)).join(',')).join(' '));
+  const r0 = await rects();
+  await press(part);
+  await page.mouse.move(part.x + 50, part.y + 30, { steps: 3 });
+  await sleep(150);
+  eq(await rects(), r0, 'ボタンを押していないマウスの動きでは、パーツは動かない');
+  await page.locator('[data-testid="zoom-reset"]').click();
+  eq(await until(() => zoomPct(page), (x) => x === '100%'), '100%', '「全体」を押したあとの倍率');
+  ok(await undoDisabled(page), '押していないマウスの動きが、パーツの移動として確定している（「元に戻す」が押せる）');
+  // 全体表示では、何もない所を押した時点で、選択が外れる（これまでと同じ）
+  await showFigure(page);
+  // （パーツの文字は、押した合図を受け取らない。文字のある位置＝パーツの上を、マウスで押す）
+  const lb = await page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ }).boundingBox();
+  await page.mouse.click(lb.x + lb.width / 2, lb.y + lb.height / 2);
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  p = await bgPoint(page);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  eq(await until(() => selPanel(page).locator('[data-testid="nudge"]').count(), (n) => n === 0), 0, '何もない所を押した時点の選択（外れる）');
+  await page.mouse.up();
+});
+
+add('Z16', '2 本の指で拡大している途中で、3 本目の指を置いても・指を 1 本離しても、表示は飛ばない（初めの 2 本だけで、拡大・縮小する）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const box = await figure(page).boundingBox();
+  const c = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const t = await touches(page);
+  const A = (d) => ({ x: c.x - d, y: c.y, id: 0 }), B = (d) => ({ x: c.x + d, y: c.y, id: 1 });
+  await t.raw('touchStart', [A(30), B(30)]);
+  for (let i = 1; i <= 6; i++) { await t.raw('touchMove', [A(30 + 5 * i), B(30 + 5 * i)]); await sleep(16); }
+  const pct = (await until(() => zoomPct(page), (x) => x !== '100%'));
+  ok(near(Number(pct.replace('%', '')), 200, 15), `前提: 2 本の指で、約 200% に拡大（${pct}）`);
+  const v1 = await vbOf(page);
+  // 3 本目の指を置いて、動かす: 表示は変わらない
+  const C = (dy) => ({ x: c.x, y: c.y + 80 + dy, id: 2 });
+  await t.raw('touchStart', [A(60), B(60), C(0)]);
+  for (let i = 1; i <= 4; i++) { await t.raw('touchMove', [A(60), B(60), C(-10 * i)]); await sleep(16); }
+  await sleep(100);
+  eq(await vbOf(page), v1, '3 本目の指を動かしたあとの表示（変わらない）');
+  // 1 本目の指を離し、残った指を少し動かす: 表示は飛ばない（離すまで、何も動かさない）
+  // （1 本だけ離すときは、「離した」の合図に、その指だけを入れて送る。指を入れなければ、すべての指を離す）
+  await t.raw('touchEnd', [A(60)]);
+  await sleep(30);
+  await t.raw('touchMove', [B(64), C(-44)]);
+  await sleep(100);
+  eq(await vbOf(page), v1, '指を 1 本離して、残った指を動かしたあとの表示（変わらない）');
+  await t.raw('touchEnd', []);
+  await sleep(120);
+  eq(await vbOf(page), v1, 'すべての指を離したあとの表示');
+  ok(await undoDisabled(page), '指の操作で、パーツが動いた（「元に戻す」が押せる）');
+}, phone);
+
+add('Z17', '区画を、ボタンで少しずつ動かしていっても、通り道にあるパーツを巻き込まない（動かし始めたときに、中にあったものだけが、一緒に動く）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  // 商談席 1 を複製して、すぐ右隣に、もう 1 台置く
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  await tapOn(page, label);
+  const panel = selPanel(page);
+  await panel.locator('[data-testid="nudge"]').waitFor();
+  const p0 = await posOf(page);
+  const n0 = await countOf(page, 'pt-nego');
+  await tapOn(page, panel.locator('[data-testid="duplicate"]'));
+  const c0 = await until(() => posOf(page), (p) => p && (p[0] !== p0[0] || p[1] !== p0[1]));
+  ok(c0[0] > p0[0] + p0[2] && c0[1] === p0[1], `前提: 複製は、右隣にある（元 ${p0} ／ 複製 ${c0}）`);
+  // 区画: 商談席 1 を囲み、右の辺は、複製の中心の 15cm 手前（複製は、区画の外）
+  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await page.locator('[data-testid="add-zone"]').click();
+  const row = page.locator('.editor__envgrid tbody tr', { has: page.locator('.grid__ro', { hasText: '区画（コンテンツ）' }) });
+  const setCell = async (k, v) => { const el = row.locator(`[data-c="${k}"]`); await center(el); await el.fill(String(v)); await el.press('Enter'); };
+  const zx = p0[0] - 20, right = c0[0] + c0[2] / 2 - 15;
+  await setCell('x', zx);
+  await setCell('y', p0[1] - 20);
+  await setCell('w', right - zx);
+  await setCell('h', p0[3] + 40);
+  await center(row.locator('th').first());
+  await row.locator('th').first().click();
+  await panel.locator('[data-testid="zone-with-contents"]').waitFor();
+  const inside = async () => Number(/いま (\d+) 個/.exec(await panel.innerText())[1]);
+  const n1 = await inside();
+  ok(n1 >= 1, `前提: 区画の中に、商談席 1（と、そのまわりの椅子など）がある（${n1} 個）`);
+  // 右へ 6 回（30cm）: 区画の右の辺が、複製の中心を通り過ぎる
+  const size = async () => { const m = /位置 X (-?\d+) \/ Y (-?\d+)・([\d.]+)×([\d.]+)cm/.exec(await panel.locator('[data-testid="env-size"]').innerText()); return m.slice(1).map(Number); };
+  for (let i = 1; i <= 6; i++) {
+    await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
+    await until(size, (z) => z[0] === zx + 5 * i);
+  }
+  eq((await size())[0], zx + 30, '6 回押したあとの、区画の位置');
+  eq(await inside(), n1, '動かしている間の「一緒に動かすもの」の数（増えない）');
+  await page.getByRole('button', { name: 'パーツ配置' }).click();
+  await tapOn(page, page.locator('svg.layout-svg tspan', { hasText: new RegExp(`^商談席${n0 + 1}$`) }));
+  eq(await until(() => posOf(page), (p) => !!p), c0, '複製（区画の外にあった）の位置（動かない）');
+  await tapOn(page, label);
+  eq(await until(() => posOf(page), (p) => p && p[0] !== c0[0]), [p0[0] + 30, p0[1], p0[2], p0[3]], '商談席 1（区画の中にあった）の位置（区画と一緒に動く）');
+}, phone);
+
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
   if (process.env.BASE_URL) return { base: process.env.BASE_URL, stop: () => {} };
