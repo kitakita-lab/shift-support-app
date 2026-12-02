@@ -1541,6 +1541,64 @@ add('Z17', '区画を、ボタンで少しずつ動かしていっても、通�
   eq(await until(() => posOf(page), (p) => p && p[0] !== c0[0]), [p0[0] + 30, p0[1], p0[2], p0[3]], '商談席 1（区画の中にあった）の位置（区画と一緒に動く）');
 }, phone);
 
+add('Z18', '図の何もない所を指でなぞって、ページを送ったあと、指を離さずに戻すと、ページも、なぞり始めの位置に戻る（送った分が残って、図が指からずれない）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const t = await touches(page);
+  const vb0 = await vbOf(page);
+  const out = [];
+  /** p に指を置き、上へ up なぞってから、離さずに back の位置まで戻す。stepPx は、戻すときの、合図 1 回あたりの移動（0 なら、1 回で戻す） */
+  const upAndBack = async (name, p, up, back, stepPx, scrolledBy) => {
+    const y0 = await scrollYOf(page);
+    await t.raw('touchStart', [p]);
+    for (let i = 1; i <= 12; i++) { await t.raw('touchMove', [{ x: p.x, y: p.y - (up * i) / 12 }]); await sleep(16); }
+    const y1 = await until(() => scrollYOf(page), (y) => y > y0 + scrolledBy - 12);
+    const n = stepPx ? Math.round((up - back) / stepPx) : 1;
+    for (let i = 1; i <= n; i++) { await t.raw('touchMove', [{ x: p.x, y: p.y - up + ((up - back) * i) / n }]); await sleep(16); }
+    await sleep(250);
+    const y2 = await scrollYOf(page);
+    await t.raw('touchEnd', []);
+    await sleep(150);
+    out.push({ name, y0, y1, y2 });
+    ok(y1 > y0 + scrolledBy - 12, `${name}: 前提: 上へなぞると、ページが送られる（${y0} → ${y1}）`);
+  };
+  // 拡大していない: 上へ 100px（ページが、100px 送られる）→ なぞり始めの位置まで戻す
+  let p = await bgPoint(page);
+  ok(p, '前提: 図の中に、何も置かれていない所がある');
+  await upAndBack('拡大していない・細かく戻す', p, 100, 0, 8, 100);
+  eq(await vbOf(page), vb0, '拡大していないときは、表示の範囲は変わらない');
+  // 拡大中: 表示を、下の端の 40px ほど手前まで動かしておく（残りの 60px ほどが、ページのスクロールに回る）
+  await zoomTo225(page);
+  const bottom = vb0[1] + vb0[3];
+  const cmPerPx = async () => (await vbOf(page))[2] / (await figure(page).boundingBox()).width;
+  const roomPx = async () => { const v = await vbOf(page); return (bottom - (v[1] + v[3])) / (await cmPerPx()); };
+  const nearBottom = async () => {
+    for (let i = 0; i < 14; i++) {
+      const room = await roomPx();
+      if (room >= 30 && room <= 48) return room;
+      await showFigure(page);
+      const q = await bgPoint(page);
+      ok(q, '何も置かれていない所が見つからない');
+      await t.drag(q, 0, room < 30 ? 40 - room + 20 : -Math.min(120, room - 40));
+    }
+    return roomPx();
+  };
+  for (const [name, stepPx] of [['拡大中・細かく戻す', 8], ['拡大中・1 回の合図で戻す', 0]]) {
+    const room = await nearBottom();
+    ok(room >= 30 && room <= 48, `前提: 表示が、下の端の手前にある（あと ${Math.round(room)}px）`);
+    await showFigure(page);
+    p = await bgPoint(page);
+    ok(p, '前提: 拡大した図の中に、何も置かれていない所がある');
+    const v0 = await vbOf(page);
+    // 上へ 100px（表示が端まで動き、残りで、ページが送られる）→ 20px の位置まで戻す（表示だけで足りる位置）
+    await upAndBack(name, p, 100, 20, stepPx, 100 - room);
+    const v1 = await vbOf(page);
+    ok(near((v1[1] - v0[1]) / (await cmPerPx()), 20, 3), `${name}: 戻したあとの表示は、なぞり始めから 20px 分だけ動いている（${v0} → ${v1}）`);
+  }
+  for (const o of out) ok(Math.abs(o.y2 - o.y0) <= 1, `${o.name}: ページが、なぞり始めの位置に戻らない（始め ${o.y0} → 送られたあと ${o.y1} → 戻したあと ${o.y2}。残り ${o.y2 - o.y0}px）`);
+}, phone);
+
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
   if (process.env.BASE_URL) return { base: process.env.BASE_URL, stop: () => {} };

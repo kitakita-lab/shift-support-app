@@ -291,9 +291,9 @@ export default function LayoutEditor({
   const pinchRef = useRef<{ view: View | null; dist: number; mid: { x: number; y: number } } | null>(null);
   /**
    * 図の何もない所（動かせるもの以外）を押してからの、表示の移動。動かさずに離したとき（タップ）は、tap を選ぶ（null は、選択の解除）。
-   * coarse は、指・ペン（残りを、ページのスクロールに回す）。
+   * coarse は、指・ペン（残りを、ページのスクロールに回す）。scrolled は、このなぞりで、ページを送ったか。
    */
-  const panRef = useRef<{ id: number; cx: number; cy: number; view: View | null; scrollY: number; moved: boolean; coarse: boolean; tap: Sel } | null>(null);
+  const panRef = useRef<{ id: number; cx: number; cy: number; view: View | null; scrollY: number; moved: boolean; scrolled: boolean; coarse: boolean; tap: Sel } | null>(null);
   /** 画面上の点を、図の左上を (0, 0)・右下を (1, 1) とした割合にする */
   const fracOf = (clientX: number, clientY: number) => {
     const r = svgRef.current?.getBoundingClientRect();
@@ -348,7 +348,7 @@ export default function LayoutEditor({
     if (!primaryButton(ev) || pointers.current.size >= 2 || pinchRef.current) return;
     const coarse = ev.pointerType !== 'mouse';
     if (!coarse && !viewRef.current) { setSel(tap); return; }
-    panRef.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, view: viewRef.current, scrollY: window.scrollY, moved: false, coarse, tap };
+    panRef.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, view: viewRef.current, scrollY: window.scrollY, moved: false, scrolled: false, coarse, tap };
   };
   const onItemDown = (ev: PointerEvent, id: string) => {
     if (layer !== 'parts') return;
@@ -394,8 +394,12 @@ export default function LayoutEditor({
         applyView(next.view);
         rest = dyPx + next.moved.y / scale;
       }
-      // 指でなぞったときだけ、残りをページのスクロールに回す（図の上をなぞっても、ページを送れるように）。マウスでは、ページを動かさない
-      if (pan.coarse && Math.abs(rest) >= 1) window.scrollTo(window.scrollX, pan.scrollY - rest);
+      // 指でなぞったときだけ、残りをページのスクロールに回す（図の上をなぞっても、ページを送れるように）。マウスでは、ページを動かさない。
+      // いちどページを送ったあとは、残りが 0 に戻ったときも、なぞり始めの位置へ戻す（送った分が残ると、図が、指からずれる）
+      if (pan.coarse && (pan.scrolled || Math.abs(rest) >= 1)) {
+        pan.scrolled = true;
+        window.scrollTo(window.scrollX, pan.scrollY - rest);
+      }
       return;
     }
     const d = drag.current;
