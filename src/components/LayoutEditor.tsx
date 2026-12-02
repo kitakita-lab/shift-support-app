@@ -7,15 +7,17 @@
 //   図の上で起きた操作は、すべて図のもの（パーツの移動・表示の移動・拡大）として扱い、ページのスクロールとは取り合わない。
 //   指で、図の何もない所（動かせるもの以外の、図のどこでも）をなぞったときだけ、表示が端まで動いた残り（拡大していなければ全部）を、ページのスクロールに回す。
 //   指では、周辺環境は、選んであるものだけを動かす（通路・会場区画は、図のほとんどを覆う。なぞるたびに動くと、ページを送れず、雛形もずれる）
+// - 図のそばの「追加」の欄（Version 6.3・Issue #107）: 備品（パーツ）と、会場のもの・区画・動線を、層を切り替えずに、どちらからでも足せる。
+//   足したものは、選ばれた状態になる（層は、足したものに合わせて、自動で切り替わる）。選んだものの位置・大きさは、「選択中」の欄で、数値で決められる
 // - 版の表示と PDF 出力は、図の内容の指紋（domain/figure.ts）で決める。出力後に、エディタの外（案件名・会場名・会期・
 //   パーツマスタ）で図が変わった場合は、次の版（未出力）として表示し、次に出力した時点でその版として記録する（作業ログ D-21）
-import { ChangeEvent, KeyboardEvent, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, KeyboardEvent, MutableRefObject, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { countParts } from '../domain/calc';
 import { FigureContext, Fingerprint, SECTION_LABEL, figureModel, figureState, fingerprint, issue, pdfFileName, pngFileName } from '../domain/figure';
 import {
   DEFAULT_CAPTION, DIMENSION_LABEL, DIMENSION_STATUSES,
-  addComposite, addEnv, addPart, applyTemplate, bbox, bumpIfIssued, defaultFinish, dragSet, duplicateEnv, duplicateItems, emptyLayout, isEventEnv, itemSize,
-  moveEnv, moveItems, moveZoneWithContents, nextVersion, removeEnv, removeItems, removeLastPart, resizeEnv, rotateItem, rotateItems, undoTo, ungroup, updateEnv,
+  addComposite, addEnv, addPart, addedIn, applyTemplate, bbox, bumpIfIssued, defaultFinish, dragSet, duplicateEnv, duplicateItems, emptyLayout, isEventEnv, itemSize,
+  moveEnv, moveItems, moveZoneWithContents, nextVersion, removeEnv, removeItems, removeLastPart, resizeEnv, rotateItem, rotateItems, sizeEnv, undoTo, ungroup, updateEnv,
   updateItem, venueEnv, zoneContents,
 } from '../domain/layout';
 import type { ZoneContents } from '../domain/layout';
@@ -51,6 +53,8 @@ const EVENT_KINDS: { kind: EnvKind; label: string }[] = [
   { kind: 'flow', label: '動線' },
 ];
 const KIND_LABEL = Object.fromEntries([...VENUE_KINDS, { kind: 'zone', label: '区画（コンテンツ）' }, { kind: 'flow', label: '動線' }].map((k) => [k.kind, k.label]));
+/** 図のそばの「追加」の欄での名前（区画は、短く） */
+const QUICK_LABEL = Object.fromEntries([...VENUE_KINDS, ...EVENT_KINDS].map((k) => [k.kind, k.label])) as Record<EnvKind, string>;
 /** 読み込めるレイアウトファイルの大きさ（これより大きいものは、読む前に断る。ふつうのファイルは数十 KB） */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -77,6 +81,61 @@ const TOUCH_SLOP = 8;
 const MOUSE_SLOP = 4;
 /** マウスの左ボタン・指・ペン（右クリックなどでは、図の操作を始めない。離した合図が届かずに、操作が残るのを避ける） */
 const primaryButton = (ev: PointerEvent) => ev.pointerType !== 'mouse' || ev.button === 0;
+
+/**
+ * 図のそばの「追加」の欄に並べる、周辺環境の順（Version 6.3・Issue #107）。スマホでは、横に送って選ぶので、よく足すものを先に置く。
+ * 案件では、その案件のもの（区画・動線）を先頭に。会場のものは、いくつも足すもの（通路 → 壁・扉 → 柱 → 入口）を先に、会場に 1 つのもの（会場区画）・そのほかを後に
+ */
+const QUICK_VENUE: EnvKind[] = ['passage', 'wall', 'pillar', 'entrance', 'booth', 'shop', 'stairs', 'text', 'power', 'nogo'];
+const QUICK_EVENT: EnvKind[] = ['zone', 'flow'];
+
+/**
+ * 「選択中」の欄の数値の入力（位置・大きさ。Version 6.3・Issue #107）。
+ * Enter・欄を離れたときに、1 回だけ確定する（打っている途中の値では、図を動かさない。「元に戻す」も、1 回で戻る）。
+ * 打った値は、打ち始めたときに選んでいたものに確定する:
+ *   - 呼ぶ側で、選んでいるものごとに key を付けて、別の欄として作り直す（前のものへ打った値が、あとから選んだものに入らないように）
+ *   - iPhone の Safari は、ボタンを押しても、入力欄からフォーカスが外れない（欄を離れた合図が来ない）。欄の外を押したときに確定できるよう、
+ *     確定の関数を pending に預ける（エディタの flushTyped が呼ぶ。押したボタンの処理・図の操作は、確定のあとの図に対して行われる）
+ *   - 確定しないまま、欄が消えたとき（ほかの端末の変更で、選んでいたものが消えた、など）は、打ちかけの値を捨てる
+ *     （消えたあとで確定すると、消える前の画面が持っている関数で保存することになり、その間の変更を、古い内容で上書きしかねない）
+ */
+function SelNum({ label, name, value, onCommit, pending, testid, zeroBlank }: {
+  label: string;
+  /** 読み上げ用の名前（「位置 X（cm）」など） */
+  name: string;
+  value: number;
+  onCommit: (v: string) => void;
+  pending: MutableRefObject<(() => void) | null>;
+  testid: string;
+  /** 0 が入りうる欄（位置）。触れたときに、0 を空欄で見せる（指で触れると、全選択にならないので、打った数字の前後に 0 が残る。空欄のまま離れれば、何も変わらない） */
+  zeroBlank?: boolean;
+}) {
+  const draft = useRef<string | null>(null);
+  const latest = useRef(onCommit);
+  latest.current = onCommit;
+  const flush = useRef(() => {
+    const d = draft.current;
+    draft.current = null;
+    if (pending.current === flush.current) pending.current = null;
+    if (d !== null) latest.current(d);
+  });
+  useEffect(() => {
+    const f = flush.current;
+    return () => { draft.current = null; if (pending.current === f) pending.current = null; };
+  }, [pending]);
+  return (
+    <label className="numrow__cell">{label}
+      <NumInput
+        value={String(Math.round(value * 10) / 10)} aria-label={name} data-selnum="1" data-testid={testid} blankIsZero={zeroBlank}
+        onValue={(v) => { draft.current = v; pending.current = flush.current; }}
+        onBlur={() => flush.current()}
+        // Enter で決めたあと、フォーカスは、どこにも置かない（エディタに戻すと、続けて押した Backspace が、「選んでいるものを消す」になる。
+        // 数字を直そうとして押すことがあるので、消えないほうを取る。Ctrl+Z・矢印キーは、図か、エディタを押してから）
+        onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
+      />
+    </label>
+  );
+}
 
 interface Props {
   mode: 'project' | 'template';
@@ -232,6 +291,63 @@ export default function LayoutEditor({
     setSel(null);
   };
 
+  // ── 打ちかけの数値（「選択中」の欄の、位置・大きさ）の確定（Version 6.3・Issue #107） ──
+  /** 打ちかけの数値を、確定する関数（打っている欄があるときだけ。SelNum が預ける） */
+  const pendingNum = useRef<(() => void) | null>(null);
+  /**
+   * 打ちかけの数値があれば、確定して、その欄からフォーカスを外す（欄に、確定後の値が出る。iPhone では、キーボードが閉じる）。
+   * 呼ぶのは、欄の外を「押した」とき（下の、ページ全体のクリック）と、図の上で、ものを選ぶ・動かし始めるとき（startDrag・onUp）。
+   * なぞっただけ（ページのスクロール・図の何もない所からの、表示の移動・2 本の指での拡大）では、呼ばない
+   * （キーボードで図が隠れるので、打っている途中で、図を見るために、ページを送ることがある。そこで確定すると、「1200」の途中の「12」が、図に入ってしまう）。
+   * 動かせるもの（パーツ・選んである周辺環境）の上に指を置いたときは、置いた時点で確定する（そのまま動かし始めるかもしれない。動かす元の図は、
+   * 確定のあとの図でなければならない。最初に動いた時点で確定すると、動かした結果が、打った値を上書きする）。
+   */
+  const flushTyped = () => {
+    if (!pendingNum.current) return;
+    const a = document.activeElement;
+    if (a instanceof HTMLElement && a.dataset.selnum) a.blur();          // 欄を離れた合図で、確定する（SelNum の onBlur）
+    pendingNum.current?.();                                              // フォーカスが、もう欄に無かったとき
+  };
+  // ── 押した所を、指の下に保つ（Version 6.3・Issue #107） ──
+  // スマホの幅では、パーツの表・注記・下の表は、「選択中」の欄より下にある。そこのボタンを押して、上の欄の高さが変わると
+  // （表の「−」で、選んでいたパーツが消えて、「選択中」の欄が縮む、など）、押したボタンが、指の下から動く（続けて押すと、別の行のボタンに当たる）。
+  // 押した所の位置を覚えておき（クリックのとき）、描き直しのあとで、同じ位置に戻るよう、ページを送る（押してから 1 秒まで。次に、ほかの所に触れるまで）。
+  // ブラウザが、自分で合わせる欄（スクロール位置の基準＝overflow-anchor が効いている。PC の幅の Chrome など）では、何もしない（二重に送らない）
+  const tapAnchor = useRef<{ el: Element; box: Element; top: number; scrollY: number; at: number } | null>(null);
+  const noteTap = (t: Element | null) => {
+    const box = t?.closest('.editor__side > *, .editor__envgrid') ?? null;
+    const native: string | undefined = box ? getComputedStyle(box).overflowAnchor : undefined;
+    tapAnchor.current = t && box && (native === undefined || native === '' || native === 'none')
+      ? { el: t, box, top: t.getBoundingClientRect().top, scrollY: window.scrollY, at: performance.now() } : null;
+  };
+  useLayoutEffect(() => {
+    const a = tapAnchor.current;
+    if (!a) return;
+    // 押してから 1 秒まで・その間に、ページが送られていないときだけ（あとから届いた変更・利用者のスクロールとは、取り合わない）
+    if (!a.el.isConnected || performance.now() - a.at > 1000 || Math.abs(window.scrollY - a.scrollY) > 1) { tapAnchor.current = null; return; }
+    const d = a.el.getBoundingClientRect().top - a.top;
+    if (Math.abs(d) >= 1) { window.scrollBy(0, d); a.scrollY = window.scrollY; }
+  });
+  // ページのどこかを押した（クリック）: いちばん初めに受ける（押したボタンの処理は、このあとで、確定後の図に対して行われる）。
+  // エディタの外（下のシートタブ・上のタブ・会場の一覧）を押したときも、同じ。flushTyped・noteTap は、ref だけを見るので、初めの描画のものを使ってよい
+  useEffect(() => {
+    const onClick = (ev: MouseEvent) => {
+      const t = ev.target instanceof Element ? ev.target : null;
+      noteTap(t);
+      // 数値の欄そのもの・その見出しを押したときは、確定しない（ほかの数値の欄へ移ったときは、欄を離れた合図で確定する）
+      if (!t?.closest('.numrow')) flushTyped();
+    };
+    // 次に、ほかの所（図・「追加」の欄・ほかの欄）に触れたら、覚えた位置は捨てる。図の上で選ぶのは、押した・離した時点で、クリックより前。
+    // 表のボタンを押した直後に、図の上のパーツに触れると、「選択中」の欄が伸びた分だけ、ページを送ってしまい、図が、指の下から動く
+    const onDown = (ev: globalThis.PointerEvent) => {
+      const a = tapAnchor.current;
+      if (a && !(ev.target instanceof Node && a.box.contains(ev.target))) tapAnchor.current = null;
+    };
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('pointerdown', onDown, true);
+    return () => { document.removeEventListener('click', onClick, true); document.removeEventListener('pointerdown', onDown, true); };
+  }, []);
+
   // ── ほかの端末（ほかの画面）の変更で、この図が入れ替わった（共有データ） ──
   // 入れ替わる前の図をもとにした操作を、やめる。確定すると、届いた変更が消えるもの:
   //   - 「元に戻す」: 履歴にあるのは、変更の前の図の全体。届く前の図に戻すと、届いた変更も戻ってしまう → 履歴を捨てる（届いた変更より前には、戻せない）
@@ -333,6 +449,8 @@ export default function LayoutEditor({
     // 2 本目の指がパーツの上に乗っただけ（拡大・縮小の途中）・右クリックなどでは、始めない
     if (!primaryButton(ev) || pointers.current.size >= 2 || pinchRef.current) return;
     (ev.currentTarget as Element).setPointerCapture?.(ev.pointerId);
+    // 数値を打ちかけていたら、先に確定する（このあと、選択が変わる・動かし始める。打った値は、打ち始めたときに選んでいたものに入れる）
+    flushTyped();
     // ここでは押した位置だけを覚える。図面上の起点と、動かす元のレイアウトは、最初に動いた時点で決める（onMove）。
     // 押した瞬間に決めてしまうと、押したことで起きる変化を取りこぼす:
     //   - 狭い画面では、パーツを選ぶと図の上の「選択中のパーツ」欄が伸びて図が下へ押され、その分だけパーツが飛ぶ
@@ -347,7 +465,7 @@ export default function LayoutEditor({
   const startPan = (ev: PointerEvent, tap: Sel) => {
     if (!primaryButton(ev) || pointers.current.size >= 2 || pinchRef.current) return;
     const coarse = ev.pointerType !== 'mouse';
-    if (!coarse && !viewRef.current) { setSel(tap); return; }
+    if (!coarse && !viewRef.current) { flushTyped(); setSel(tap); return; }
     panRef.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, view: viewRef.current, scrollY: window.scrollY, moved: false, scrolled: false, coarse, tap };
   };
   const onItemDown = (ev: PointerEvent, id: string) => {
@@ -431,7 +549,7 @@ export default function LayoutEditor({
     if (pan) {
       panRef.current = null;
       // 動かさずに離した（タップ）: 選ぶ・選択を外す。途中で取り消された（pointercancel）ときは、何もしない
-      if (!pan.moved && ev.type !== 'pointercancel') setSel(pan.tap);
+      if (!pan.moved && ev.type !== 'pointercancel') { flushTyped(); setSel(pan.tap); }
       return;
     }
     if (drag.current?.moved && draft) commit(draft, undefined, layout, sel?.type === 'env');
@@ -621,6 +739,88 @@ export default function LayoutEditor({
     if (sel.type === 'item') commit(moveItems(layout, sel.ids, dx * step, dy * step, partTypes, 0));
     else commit(moveEnvSel(layout, sel.id, dx * step, dy * step, 0), undefined, layout, true);
   };
+  // ── 位置・大きさを、数値で決める（Version 6.3・Issue #107。「＋」を連打せずに済むように） ──
+  /** 打った文字を、数にする。空欄・数として読めないものは、null（何もしない） */
+  const typedNum = (v: string): number | null => {
+    if (v.trim() === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  /**
+   * 位置（左上。cm）を、数値で決める。相手は、打ち始めたときに選んでいたもの。確定は、いちばん新しい図（live）に対して行う
+   * （打っている間に、ほかの端末から届いた変更を、古い図で上書きしない。相手が消えていれば、何もしない）。
+   * パーツは、一緒に動くもの（グループ）ごと動かす。区画は、設定に応じて、中身ごと動かす（微調整のボタンと同じ決まり）。図面の外には出さない。
+   */
+  const typePos = (target: { type: 'item' | 'env'; id: string }, axis: 'x' | 'y', v: string) => {
+    const n = typedNum(v);
+    if (n === null) return;
+    const cur = live.current.layout;
+    if (target.type === 'item') {
+      const it = cur.items.find((i) => i.id === target.id);
+      if (!it) return;
+      const d = n - it[axis];
+      commit(moveItems(cur, dragSet(cur, it.id), axis === 'x' ? d : 0, axis === 'y' ? d : 0, live.current.partTypes, 0), undefined, cur);
+    } else {
+      const e = cur.env.find((x) => x.id === target.id);
+      if (!e) return;
+      const d = n - e[axis];
+      commit(moveEnvSel(cur, e.id, axis === 'x' ? d : 0, axis === 'y' ? d : 0, 0), undefined, cur, true);
+    }
+  };
+  /** 周辺環境の大きさ（幅・奥行。cm）を、数値で決める。左上は、動かさない。図面の端までに収める（domain/layout.ts の sizeEnv） */
+  const typeSize = (id: string, side: 'w' | 'h', v: string) => {
+    const n = typedNum(v);
+    if (n === null) return;
+    const cur = live.current.layout;
+    commit(sizeEnv(cur, id, side === 'w' ? { w: n } : { h: n }), undefined, cur);
+  };
+
+  // ── 図のそばの「追加」の欄（Version 6.3・Issue #107） ──
+  /**
+   * 足して、足したものを選ぶ。層は、足したものに合わせて切り替える（備品を足せば「パーツ配置」、会場のもの・区画・動線を足せば「周辺環境」）。
+   * 足した直後に、位置・大きさを決められるように（層を切り替える・図の上で選び直す、の手間を無くす）。
+   */
+  const addAndSelect = (next: Layout) => {
+    if (busy || next === layout) return;
+    const a = addedIn(layout, next);
+    if (a.itemIds.length > 0) { wantSel.current = { type: 'item', ids: a.itemIds, primary: a.itemIds[0] }; setLayer('parts'); }
+    else if (a.envId) { wantSel.current = { type: 'env', id: a.envId }; setLayer('env'); }
+    setSel(null);
+    commit(next);
+  };
+  /** 拡大の説明（PC では、拡大縮小の欄の中。スマホの幅では、図の下） */
+  const zoomHint = view ? '何もない所をなぞると、表示が動きます（2 本の指でも動かせます）' : '2 本の指でも拡大できます';
+  const quickKinds = mode === 'project' ? [...QUICK_EVENT, ...QUICK_VENUE] : QUICK_VENUE;
+  const quickAdd = (
+    <div className="quickadd" data-testid="quickadd">
+      {mode === 'project' && (
+        <div className="quickadd__row" role="group" aria-label="備品を追加">
+          <span className="quickadd__label">＋ 備品</span>
+          <div className="quickadd__chips" data-testid="quickadd-parts">
+            {partTypes.map((pt) => (
+              <button key={pt.id} onClick={() => addAndSelect(addPart(layout, pt, spawnAt))} aria-label={`${pt.name}を追加`} data-testid={`quick-part-${pt.id}`}>{pt.name}</button>
+            ))}
+            {composites.map((cp) => (
+              <button key={cp.id} onClick={() => addAndSelect(addComposite(layout, cp, partTypes, spawnAt))} aria-label={`${cp.name}（${cp.members.length}台）を追加`} data-testid={`quick-comp-${cp.id}`}>{cp.name}（{cp.members.length}台）</button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="quickadd__row" role="group" aria-label={mode === 'project' ? 'この案件の区画・動線と、会場のものを追加' : '会場のものを追加'}>
+        <span className="quickadd__label">{mode === 'project' ? '＋ 区画・会場' : '＋ 会場'}</span>
+        <div className="quickadd__chips" data-testid="quickadd-env">
+          {quickKinds.map((kind) => (
+            // この案件のもの（区画・動線）は、色を変えて、会場のものと見分ける。境目に、仕切りを入れる
+            <button
+              key={kind} onClick={() => addAndSelect(addEnv(layout, kind, spawnAt))} aria-label={`${QUICK_LABEL[kind]}を追加`} data-testid={`quick-env-${kind}`}
+              className={[isEventEnv(kind) ? 'quickadd__event' : '', mode === 'project' && kind === QUICK_VENUE[0] ? 'quickadd__sep' : ''].join(' ').trim() || undefined}
+            >{QUICK_LABEL[kind]}</button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+
   /** 選んだ区画の中にあるもの（パーツ・動線など）。「一緒に動かす」の欄に、数を出す。続けて動かしている間は、初めに中にあったもの */
   const inZone = selEnv?.kind === 'zone'
     ? (zoneKeep.current?.id === selEnv.id ? zoneKeep.current.contents : zoneContents(layout, selEnv.id, partTypes)) : null;
@@ -661,16 +861,22 @@ export default function LayoutEditor({
       {selItem && sel?.type === 'item' ? (
         <>
           <div className="panel__row">{partTypes.find((t) => t.id === selItem.partTypeId)?.name ?? '（削除済みの種別）'}
-            {selGroup && <span className="tag">グループ: {selGroup.name}</span>}</div>
+            {selGroup && <span className="tag">グループ: {selGroup.name}</span>}
+            <span className="panel__dim">
+              位置 X {Math.round(selItem.x)} / Y {Math.round(selItem.y)}・
+              {(() => { const s = itemSize(selItem, partTypes.find((t) => t.id === selItem.partTypeId)); return `${s.w}×${s.h}cm`; })()}
+            </span>
+          </div>
           <label className="panel__row">表示名
             <input
               value={(selItem.label ?? '').replace(/\n/g, '｜')} placeholder="空欄＝自動（番号）"
               onChange={(e) => commit(updateItem(layout, selItem.id, { label: e.target.value.replace(/｜/g, '\n') || undefined }))}
             />
           </label>
-          <div className="panel__row">
-            位置 X {Math.round(selItem.x)} / Y {Math.round(selItem.y)}・
-            {(() => { const s = itemSize(selItem, partTypes.find((t) => t.id === selItem.partTypeId)); return `${s.w}×${s.h}cm`; })()}
+          <div className="numrow" data-testid="sel-pos">
+            <span className="numrow__label">位置(cm)</span>
+            <SelNum key={`x:${selItem.id}`} label="X" name="位置 X（cm）" value={selItem.x} pending={pendingNum} testid="sel-x" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'x', v)} />
+            <SelNum key={`y:${selItem.id}`} label="Y" name="位置 Y（cm）" value={selItem.y} pending={pendingNum} testid="sel-y" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'y', v)} />
           </div>
           {nudgePad}
           <div className="panel__btns">
@@ -684,16 +890,49 @@ export default function LayoutEditor({
           </div>
           {selGroup && !canRotateGroup && <div className="panel__hint" data-testid="rotate-group-hint">グループを回した形が、図面に入らないため、回転できません。</div>}
           {selGroup && <div className="panel__hint">Delete キーは、選択枠のとおりグループごと削除します（Ctrl+Z で戻せます）。</div>}
+          <div className="panel__hint" data-testid="item-size-hint">位置（左上の角）は、「完了」（Enter）か、欄の外を押すと決まります。大きさは、パーツマスタの寸法です（1 台ごとには、変えられません）。</div>
         </>
       ) : selEnv ? (
         <>
-          <div className="panel__row">{KIND_LABEL[selEnv.kind]}</div>
+          <div className="panel__row">{KIND_LABEL[selEnv.kind]}
+            <span className="panel__dim" data-testid="env-size">位置 X {Math.round(selEnv.x)} / Y {Math.round(selEnv.y)}・{selEnv.w}×{selEnv.h}cm</span>
+          </div>
           <label className="panel__row">表示名
             <input
               value={selEnv.label.replace(/\n/g, '｜')} data-testid="env-label"
               onChange={(e) => commit(updateEnv(layout, selEnv.id, { label: e.target.value.replace(/｜/g, '\n') }))}
             />
           </label>
+          <div className="numrow" data-testid="sel-pos">
+            <span className="numrow__label">位置(cm)</span>
+            <SelNum key={`x:${selEnv.id}`} label="X" name="位置 X（cm）" value={selEnv.x} pending={pendingNum} testid="sel-x" zeroBlank onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'x', v)} />
+            <SelNum key={`y:${selEnv.id}`} label="Y" name="位置 Y（cm）" value={selEnv.y} pending={pendingNum} testid="sel-y" zeroBlank onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'y', v)} />
+          </div>
+          <div className="numrow" data-testid="sel-size">
+            <span className="numrow__label">大きさ(cm)</span>
+            <SelNum key={`w:${selEnv.id}`} label="幅" name="幅（cm）" value={selEnv.w} pending={pendingNum} testid="sel-w" onCommit={(v) => typeSize(selEnv.id, 'w', v)} />
+            <SelNum key={`h:${selEnv.id}`} label="奥行" name="奥行（cm）" value={selEnv.h} pending={pendingNum} testid="sel-h" onCommit={(v) => typeSize(selEnv.id, 'h', v)} />
+          </div>
+          <div className="panel__hint" data-testid="sel-num-hint">数値は、「完了」（Enter）か、欄の外を押すと決まります。位置は、左上の角です（図面 {layout.width}×{layout.height}cm の中に収めます）。</div>
+          {inZone && (
+            <label className="panel__row panel__row--check">
+              <input type="checkbox" checked={withContents} data-testid="zone-with-contents" onChange={(e) => { zoneKeep.current = null; setWithContents(e.target.checked); }} />
+              中のパーツ・動線も一緒に動かす（いま {inZone.itemIds.length + inZone.envIds.length} 個）
+            </label>
+          )}
+          {nudgePad}
+          <div className="nudge" data-testid="sizer">
+            <span className="nudge__label">大きさ（{step}cm ずつ）</span>
+            <button onClick={() => commit(resizeEnv(layout, selEnv.id, -step, 0))} aria-label="幅を狭くする">幅 −</button>
+            <button onClick={() => commit(resizeEnv(layout, selEnv.id, step, 0))} aria-label="幅を広くする">幅 ＋</button>
+            <button onClick={() => commit(resizeEnv(layout, selEnv.id, 0, -step))} aria-label="奥行を短くする">奥行 −</button>
+            <button onClick={() => commit(resizeEnv(layout, selEnv.id, 0, step))} aria-label="奥行を長くする">奥行 ＋</button>
+          </div>
+          <div className="panel__btns">
+            <button onClick={duplicate} data-testid="duplicate">複製</button>
+            <button onClick={() => commit(removeEnv(layout, selEnv.id))}>削除</button>
+            <button onClick={() => setSel(null)} data-testid="deselect">選択を外す</button>
+          </div>
           {HAS_SUB.has(selEnv.kind) && (
             <label className="panel__row">補足
               <input value={selEnv.sublabel ?? ''} data-testid="env-sublabel" onChange={(e) => commit(updateEnv(layout, selEnv.id, { sublabel: e.target.value }))} />
@@ -714,26 +953,13 @@ export default function LayoutEditor({
               </select>
             </label>
           )}
-          <div className="panel__row" data-testid="env-size">位置 X {Math.round(selEnv.x)} / Y {Math.round(selEnv.y)}・{selEnv.w}×{selEnv.h}cm</div>
-          {inZone && (
-            <label className="panel__row panel__row--check">
-              <input type="checkbox" checked={withContents} data-testid="zone-with-contents" onChange={(e) => { zoneKeep.current = null; setWithContents(e.target.checked); }} />
-              中のパーツ・動線も一緒に動かす（いま {inZone.itemIds.length + inZone.envIds.length} 個）
-            </label>
+          {mode === 'project' && (
+            <div className="panel__hint" data-testid="env-scope-hint">
+              {isEventEnv(selEnv.kind)
+                ? 'この案件だけのものです（会場雛形には保存されず、雛形を読み込み直しても残ります）。'
+                : '会場のものです。ここで変えても、変わるのは、この案件の図だけです（会場マスタは、「この周辺環境を会場雛形として保存」を押すまで変わりません。「会場雛形を読み込み直す」と、会場マスタの内容に戻ります）。'}
+            </div>
           )}
-          {nudgePad}
-          <div className="nudge" data-testid="sizer">
-            <span className="nudge__label">大きさ（{step}cm ずつ）</span>
-            <button onClick={() => commit(resizeEnv(layout, selEnv.id, -step, 0))} aria-label="幅を狭くする">幅 −</button>
-            <button onClick={() => commit(resizeEnv(layout, selEnv.id, step, 0))} aria-label="幅を広くする">幅 ＋</button>
-            <button onClick={() => commit(resizeEnv(layout, selEnv.id, 0, -step))} aria-label="奥行を短くする">奥行 −</button>
-            <button onClick={() => commit(resizeEnv(layout, selEnv.id, 0, step))} aria-label="奥行を長くする">奥行 ＋</button>
-          </div>
-          <div className="panel__btns">
-            <button onClick={duplicate} data-testid="duplicate">複製</button>
-            <button onClick={() => commit(removeEnv(layout, selEnv.id))}>削除</button>
-            <button onClick={() => setSel(null)} data-testid="deselect">選択を外す</button>
-          </div>
         </>
       ) : (
         <div className="panel__hint">
@@ -954,13 +1180,14 @@ export default function LayoutEditor({
           {layoutWarnings.length > 0 && (
             <ul className="warnlist">{layoutWarnings.map((w, i) => <li key={i} className={`warnlist__${w.severity}`}>⚠ {w.message}</li>)}</ul>
           )}
+          {quickAdd}
           <div className="zoombar" data-testid="zoombar">
             <button onClick={() => zoom(1 / ZOOM_STEP)} disabled={!view} aria-label="図を縮小">−</button>
             <span className="zoombar__pct" data-testid="zoom-pct">{zoomPercent(view)}%</span>
             <button onClick={() => zoom(ZOOM_STEP)} disabled={(view?.z ?? 1) >= MAX_ZOOM} aria-label="図を拡大">＋</button>
             <button onClick={() => changeView(null)} disabled={!view} data-testid="zoom-reset">全体</button>
             <button onClick={() => selBox && changeView(fitTo(full, selBox))} disabled={!selBox} data-testid="zoom-fit">選択を拡大</button>
-            <span className="zoombar__hint">{view ? '何もない所をなぞると、表示が動きます（2 本の指でも動かせます）' : '2 本の指でも拡大できます'}</span>
+            <span className="zoombar__hint">{zoomHint}</span>
           </div>
           <LayoutSvg
             ref={svgRef} model={model} version={state.version}
@@ -971,6 +1198,8 @@ export default function LayoutEditor({
             gridCm={grid >= 50 ? grid : 0}
             view={view ? vb : undefined}
           />
+          {/* スマホの幅では、拡大の説明を、図の下に出す（図の上の欄を 1 行にして、「追加」の欄・拡大縮小・図が、1 画面に収まるように。Issue #107） */}
+          <div className="zoomhint" data-testid="zoom-hint-below">{zoomHint}</div>
         </div>
       </div>
 

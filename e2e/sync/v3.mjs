@@ -291,9 +291,13 @@ add('C13', '古いアプリ（Version 2・旧シフトアプリ）のコード�
   ok(v2.status === 1, `Version 2 のコードに参照があります: ${v2.stdout || v2.stderr}`);
   const arch = spawnSync('grep', ['-rlE', pattern, 'archive'], { cwd: ROOT, encoding: 'utf8' });
   ok(arch.status === 1, `旧シフトアプリ（archive）のコードに参照があります: ${arch.stdout}`);
-  if (spawnSync('git', ['rev-parse', '--verify', '-q', 'origin/main'], { cwd: ROOT }).status === 0) {
-    const main = grep('origin/main', 'src');
-    ok(main.status === 1, `本番公開中の旧シフトアプリ（main）のコードに参照があります: ${main.stdout}`);
+  // 旧シフトアプリの、最後の版（本番移行＝PR #106 のマージの直前の `main`。Vercel の、前の本番のデプロイ＝戻し先）。
+  // 本番移行の前は、`origin/main` を見ていた。本番移行のあとの `main` は、このアプリなので、旧シフトアプリの最後の commit を、名指しで見る
+  // （履歴を持っていない環境＝浅い複製では、この確認を省く）
+  const OLD_APP = 'efffa80099230f3ab84c925b7149b0f5a96c4a2a';
+  if (spawnSync('git', ['cat-file', '-e', `${OLD_APP}^{commit}`], { cwd: ROOT }).status === 0) {
+    const old = grep(OLD_APP, 'src');
+    ok(old.status === 1, `旧シフトアプリの最後の版（本番移行の直前の main）のコードに参照があります: ${old.stdout || old.stderr}`);
   }
 }, V3);
 
@@ -1814,6 +1818,37 @@ add('F13', '同じ端末の 2 つの画面（タブ）でも、図を、確か�
   eq(figCounts(await firstProject()), [banner0 + 1, chair0 + 1], 'サーバーの図（両方の画面の変更が、順に入っている）');
   eq([...(await notices(a)), ...(await notices(a2))].filter((t) => t.includes('反映していません')), [], 'どちらの画面にも、「反映していません」の知らせは出ない');
   eq(A.errors, [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F14', '共有データでも、図のそばの「追加」の欄・数値での入力が使える。数値を打っている途中に、ほかの端末の図の変更が届いても、その変更は消えない（打った値は、届いたあとの図に入る）', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  const banner0 = countOf(p0, 'pt-banner'), env0 = p0.layout.env.length;
+  const passageOf = (p) => p.layout.env.filter((e) => e.kind === 'passage').slice(-1)[0];
+  // A: 「追加」の欄から、通路を足す（足した通路が、選ばれる）→ サーバーと、B に届く
+  await a.locator('[data-testid="quick-env-passage"]').click();
+  await selPanel(a).locator('[data-testid="sel-w"]').waitFor();
+  let p = await until(firstProject, (x) => x.layout.env.length === env0 + 1, 20000);
+  eq([p.layout.env.length, passageOf(p).w, passageOf(p).h], [env0 + 1, 600, 120], 'A が足した通路（サーバー）');
+  await saved(a);
+  // A: 幅を打ちかける（まだ決めない）
+  await selPanel(a).locator('[data-testid="sel-w"]').fill('900');
+  // B: その間に、バナーを足す → サーバーと、A の画面に届く（A は、打ちかけのまま）
+  await until(() => b.locator('svg.layout-svg text', { hasText: /^通路$/ }).count(), (n) => n > 0, 20000);
+  await addBanner(b);
+  p = await until(firstProject, (x) => countOf(x, 'pt-banner') === banner0 + 1, 20000);
+  eq([countOf(p, 'pt-banner'), passageOf(p).w], [banner0 + 1, 600], 'B がバナーを足したあと（サーバー。通路の幅は、まだ 600）');
+  await foreignNote(a).waitFor({ timeout: 20000 });         // A に、B の変更が届いた
+  eq(await selPanel(a).locator('[data-testid="sel-w"]').inputValue(), '900', 'A の欄には、打ちかけの値が残っている（届いた変更で、消えない）');
+  // A: Enter で決める → 打った幅は、届いたあとの図（B のバナーを含む）に入る
+  await selPanel(a).locator('[data-testid="sel-w"]').press('Enter');
+  p = await until(firstProject, (x) => passageOf(x)?.w === 900, 20000);
+  eq([passageOf(p).w, countOf(p, 'pt-banner'), p.layout.env.length], [900, banner0 + 1, env0 + 1], 'A が幅を決めたあと（サーバー: 通路の幅 900・B のバナーは残っている）');
+  await saved(a);
+  await sleep(1500);
+  p = await firstProject();
+  eq([passageOf(p).w, countOf(p, 'pt-banner')], [900, banner0 + 1], '落ち着いたあとのサーバーの図');
+  eq([...(await notices(a)), ...(await notices(b))].filter((t) => t.includes('反映していません')), [], 'どちらの端末にも、「反映していません」の知らせは出ない');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
 
 await runFile('Version 3 で追加した確認項目', stopLegacyApp);

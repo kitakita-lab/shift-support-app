@@ -162,13 +162,22 @@ h2 small, h3 small { font-weight: 400; color: var(--sub); margin-left: 10px; fon
   /* 縦並び。図は画面の幅いっぱいに広げる（align-items: flex-start のままだと図が 300px に縮む） */
   .editor__body { flex-direction: column; align-items: stretch; }
   .editor__side { width: 100%; }
-  /* 並び順: パーツの表 → 図 → 選択中のパーツ → 注記。
-     「選択中のパーツ」を図の下に置く（図の上にあると、パーツを選ぶ・選択を外すたびに欄の高さが変わって図が上下に動く。
-     図のすぐ下にあれば、選んだパーツの回転・削除も、図から離れずにできる） */
+  /* 並び順: 図（上に「追加」の欄）→ 選択中のパーツ → パーツの表・周辺環境の追加の欄 → 注記（Version 6.3・Issue #107）。
+     図を、いちばん上に置く（それまでは、パーツの表が先で、iPhone では、表だけで 1 画面を超え、足す・直すのたびに、図をまたいで行き来していた）。
+     足すのは、図のすぐ上の「追加」の欄から。「選択中のパーツ」は、図のすぐ下（図の上にあると、パーツを選ぶ・選択を外すたびに欄の高さが変わって
+     図が上下に動く。図のすぐ下にあれば、選んだパーツの数値・回転・削除も、図から離れずにできる）。
+     パーツの表（個数の一覧と「−」）・図面サイズ・雛形の読み込みは、その下 */
   .editor__side { display: contents; }
   .editor__canvas { order: 1; }
+  .editor__side > * { order: 3; }
+  /* 図の下の欄（「選択中」・追加の表・注記・下の表）は、スクロール位置の基準にしない。
+     ブラウザは、画面に見えている要素を基準にして、その上の高さが変わると、基準が動かないように、ページを送り直す（Chrome など）。
+     基準は、HTML の並び順で選ばれるので、図の下に並べ替えた「追加の表」が基準になると、その上の「選択中」の欄が伸びたとき（何かを選んだとき）に、
+     ページが送られて、図が画面の外へ出てしまう。エディタの中では、基準を、図の側（図・その上の欄）に限る。
+     図の下の欄のボタンを押したときに、押した所を指の下に保つのは、エディタが行う（LayoutEditor.tsx の tapAnchor。iPhone の Safari には、基準の仕組みが無い） */
+  .editor__side > *, .editor__envgrid { overflow-anchor: none; }
   .editor__side > .panel--sel { order: 2; min-height: 0; margin-top: 0; }
-  .editor__side > .panel--notes { order: 3; margin-top: 0; }
+  .editor__side > .panel--notes { order: 4; margin-top: 0; }
   /* 図の警告（重なりなど）も、図の下に出す（図の上に出すと、パーツを置いた瞬間に警告が出て、図が下へ動く） */
   .editor__canvas { display: flex; flex-direction: column; }
   .editor__canvas > .warnlist { order: 1; margin: 6px; }
@@ -495,4 +504,58 @@ ul.plain { margin: 4px 0; padding-left: 18px; }
   .zoombar__hint { flex: 1 0 100%; }
   /* 「選択中」の欄のボタン（回転・複製・削除など）も、指で押せる大きさにする */
   .panel--sel .panel__btns button { min-height: 44px; }
+}
+
+/* ── Version 6.3（Issue #107）: iPhone でのレイアウト編集の操作性 ── */
+/* ボタンの文字は、選択させない。iPhone では、続けて押す・長押しすると、ボタンの文字が選択され、メニューが出ていた（「元に戻す」など）。
+   続けて押しても、画面が拡大しないようにする（ダブルタップでの拡大を止める。2 本の指での拡大・スクロールは、そのまま） */
+button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+/* ボタンのまわり（個数の数字・欄の見出し）も、続けて押したときに、選択されないようにする */
+.toolbar, .seg, .stepper, .nudge, .zoombar, .undofab, .quickadd, .panel__btns { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+
+/* 図のそばの「追加」の欄: 備品と、会場のもの・区画・動線を、どちらの層からでも足せる。スマホでは、1 行ずつ、横に送って選ぶ（縦に場所を取らない） */
+.quickadd { padding: 5px 0 5px 8px; border-bottom: 1px solid var(--line); background: #fff; }
+.quickadd__row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.quickadd__row + .quickadd__row { margin-top: 4px; }
+.quickadd__label { flex: 0 0 auto; min-width: 82px; font-size: 12px; font-weight: 700; color: var(--sub); white-space: nowrap; }
+.quickadd__chips { display: flex; flex: 1 1 0; gap: 6px; min-width: 0; padding: 2px 8px 2px 0; flex-wrap: wrap; }
+.quickadd { --chip-h: 28px; }
+.quickadd__chips button { flex: 0 0 auto; height: var(--chip-h); padding: 0 10px; border-radius: calc(var(--chip-h) / 2); white-space: nowrap; }
+/* この案件のもの（区画・動線）は、色を変える。会場のものとの境目に、仕切りを入れる */
+.quickadd__chips button.quickadd__event { background: #f5f1fb; border-color: #cdbfe6; }
+.quickadd__chips button.quickadd__sep { margin-left: 11px; position: relative; }
+.quickadd__chips button.quickadd__sep::before { content: ''; position: absolute; left: -10px; top: 15%; bottom: 15%; width: 1px; background: #c6c9ce; }
+@media (min-width: 901px) {
+  /* PC: 折り返して、全部を見せる。パーツマスタの種別が多いときは、2 行までにして、欄の中で送る（図を、下へ押し下げすぎない） */
+  .quickadd__chips { max-height: calc(var(--chip-h) * 2 + 6px + 4px); overflow-y: auto; }
+}
+@media (max-width: 900px) {
+  /* スマホ: 1 行。横に送って選ぶ。右端をぼかして、続きがあることを示す（スクロールバーは出さない） */
+  .quickadd__chips {
+    flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; overscroll-behavior-x: contain; padding-right: 28px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+  .quickadd__chips::-webkit-scrollbar { display: none; }
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .quickadd__label { min-width: 0; }
+  .quickadd__chips { padding-top: 0; padding-bottom: 0; }
+  .quickadd { --chip-h: 40px; }
+  .quickadd__chips button { padding: 0 14px; font-size: 15px; }
+}
+/* 拡大の説明: スマホの幅では、図の下に出す（図の上は、「追加」2 行＋拡大縮小 1 行。iPhone の 1 画面に、図の全体と一緒に収める） */
+.zoomhint { display: none; padding: 4px 8px; color: #6b7280; font-size: 12px; border-top: 1px solid var(--line); background: #fff; }
+@media (max-width: 900px) {
+  .zoombar__hint { display: none; }
+  .zoomhint { display: block; }
+}
+
+/* 「選択中」の欄: 位置・大きさの数値の入力（1 行に 2 つ） */
+.panel__dim { color: var(--sub); font-size: 12px; }
+.numrow { display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.numrow__label { flex: 0 0 auto; min-width: 66px; font-size: 12px; color: var(--sub); }
+.numrow__cell { display: flex; align-items: center; gap: 4px; flex: 1 1 0; min-width: 0; white-space: nowrap; }
+.numrow__cell input { flex: 1 1 0; width: 100%; min-width: 0; height: 26px; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 6px; text-align: right; font-variant-numeric: tabular-nums; }
+@media (pointer: coarse), (max-width: 700px) {
+  .numrow__cell input { height: 42px; }
 }

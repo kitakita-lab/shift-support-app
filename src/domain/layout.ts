@@ -424,6 +424,40 @@ export function resizeEnv(layout: Layout, id: string, dw: number, dh: number): L
   return { ...layout, env: layout.env.map((x) => (x.id === id ? { ...x, w, h } : x)) };
 }
 
+/** 数値で決めるときの、いちばん小さい大きさ（cm）。打った値は、そのまま使う（壁の太さ 3cm など）。0 以下には、しない */
+export const MIN_TYPED_ENV_SIZE = 1;
+
+/**
+ * 周辺環境の要素の幅・奥行を、数値で決める（Version 6.3・Issue #107。「＋」を連打せずに、大きさを決めるため）。
+ * 左上の位置は変えない。図面の外には出さない（図面の端までに収める）。0.1cm 単位にそろえる。
+ * 指定しなかった辺・数として読めない値の辺は、そのまま。変わらないときは、同じレイアウトを返す（「元に戻す」の履歴と、版を、進めない）。
+ */
+export function sizeEnv(layout: Layout, id: string, size: { w?: number; h?: number }): Layout {
+  const e = layout.env.find((x) => x.id === id);
+  if (!e) return layout;
+  const fit = (cur: number, v: number | undefined, room: number) => {
+    if (v === undefined || !Number.isFinite(v)) return cur;
+    const want = Math.max(MIN_TYPED_ENV_SIZE, round1(v));
+    // 左上が、図面の端・外にあるもの（下の表で、位置を直に打ったもの）は、図面の端で切らない（切ると、打った値に関係なく、1cm になってしまう）
+    return room >= MIN_TYPED_ENV_SIZE ? Math.min(want, room) : want;
+  };
+  const w = fit(e.w, size.w, layout.width - e.x), h = fit(e.h, size.h, layout.height - e.y);
+  if (w === e.w && h === e.h) return layout;
+  return { ...layout, env: layout.env.map((x) => (x.id === id ? { ...x, w, h } : x)) };
+}
+
+/**
+ * 足したもの（before に無くて、after にあるもの）。足した直後に、それを選ぶために使う（Version 6.3）。
+ * パーツは、足した順（組み合わせ配置なら、その全部）。周辺環境は、1 つ。
+ */
+export function addedIn(before: Layout, after: Layout): { itemIds: string[]; envId: string | null } {
+  const items = new Set(before.items.map((i) => i.id)), env = new Set(before.env.map((e) => e.id));
+  return {
+    itemIds: after.items.filter((i) => !items.has(i.id)).map((i) => i.id),
+    envId: after.env.find((e) => !env.has(e.id))?.id ?? null,
+  };
+}
+
 export function updateEnv(layout: Layout, id: string, patch: Partial<EnvElement>): Layout {
   return { ...layout, env: layout.env.map((e) => (e.id === id ? { ...e, ...patch } : e)) };
 }
