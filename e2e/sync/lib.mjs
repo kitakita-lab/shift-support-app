@@ -189,9 +189,9 @@ let _legacyDocs;
 /**
  * 以前の形式（V1・V2）の共有データを用意する。
  * 初回は、実際の Version 2 のアプリを操作して作る（サンプル読込＋スタッフ 1 人＋案件 1 件）。2 回目以降は、その写しをそのまま置く。
- * rules: この確認項目で使うルール（初回は、V2 が書けるように現在のルールへ一時的に切り替える）
+ * rules: この確認項目で使うルール（省くと、その項目のルール。初回は、V2 が書けるように現在のルールへ一時的に切り替える）
  */
-export async function seedLegacy(mk, rules = 'firestore.rules') {
+export async function seedLegacy(mk, rules = _rules) {
   if (!_legacyDocs) {
     await admin.loadRules('firestore.rules');
     const app = await legacyApp();
@@ -260,6 +260,7 @@ export const syncLabel = (page) => page.locator('.sync').first().innerText();
 
 /** ログインして、共有データが使える状態になるまで待つ */
 export async function signIn(page, email, opts = {}) {
+  if (_autoRoster) await roster({ [email.toLowerCase()]: 'owner' });
   await page.evaluate(([e, o]) => window.__kkl.signInAs(e, o), [email, opts]);
   await page.waitForSelector('.auth-user');
   if ((await appFormat(page)) === 'v3') {
@@ -353,6 +354,15 @@ export async function setStaffRate(page, name, rate) {
 }
 export const notices = (page) => page.locator('[data-testid="notices"] li').allInnerTexts();
 
+// ── 本番と同じルールで流す（本番に出す前の確認） ─────────────────────
+// ふだん、現在のルール（firestore.rules＝ログインしていれば誰でも）で流している確認項目を、メンバー制のルールで流す:
+//   KKL_FORCE_RULES=firestore.v3.rules node e2e/sync/run.mjs sync
+// 効くのは、ルールを自分で指定していない確認項目だけ（ルールの違いそのものを確かめる項目は、そのまま）。
+// その項目でログインするアカウントは、ログインの直前に、名簿へ管理者として登録する（本番では、名簿にある人だけが使う。その状態にそろえる）。
+const FORCE_RULES = process.env.KKL_FORCE_RULES || '';
+let _rules = 'firestore.rules';   // いまの確認項目が使っているルール
+let _autoRoster = false;          // いまの確認項目で、ログインするアカウントを、名簿に足すか
+
 // ── 確認項目の登録と実行 ────────────────────────────────────
 const scenarios = [];
 export const add = (id, title, fn, opts = {}) => scenarios.push({ id, title, fn, opts });
@@ -367,7 +377,9 @@ export async function runAll(ctx) {
     let skipped = '';
     try {
       await admin.reset();
-      await admin.loadRules(s.opts.rules ?? 'firestore.rules');
+      _rules = s.opts.rules ?? (FORCE_RULES || 'firestore.rules');
+      _autoRoster = !!FORCE_RULES && !s.opts.rules;
+      await admin.loadRules(_rules);
       const need = s.opts.needs;
       if (need === 'v3' && ctx.format !== 'v3') skipped = 'この版には無い機能（Version 3 で追加）';
       else await s.fn({ ...ctx, device: mk });
@@ -393,7 +405,7 @@ export async function runFile(title, cleanup = () => {}) {
     const probe = await device(app.url, 'probe');
     const format = await appFormat(await probe.open());
     await probe.close();
-    console.log(`\n${title}\n対象: ${app.url}（共有データの形式: ${format === 'v3' ? 'Version 3' : 'V1・V2'}）\n`);
+    console.log(`\n${title}\n対象: ${app.url}（共有データの形式: ${format === 'v3' ? 'Version 3' : 'V1・V2'}）${FORCE_RULES ? `\nルール: ${FORCE_RULES} を、ルールを指定していない確認項目に適用（ログインするアカウントは、名簿に管理者として登録）` : ''}\n`);
     results = await runAll({ url: app.url, format });
   } finally {
     await closeBrowser();

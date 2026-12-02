@@ -14,6 +14,8 @@
 //   node e2e/sync/run.mjs before          … main.mjs を、Version 2 のコード（修正前）に対して実行する（前後比較用）
 //   RULES=firestore.rules node e2e/sync/run.mjs rules … 現在のルールに対して実行する（既定はルール案）
 //   ONLY=S2,M1 node e2e/sync/run.mjs sync … 記号が S2・M1 で始まる項目だけ
+//   KKL_FORCE_RULES=firestore.v3.rules node e2e/sync/run.mjs sync … ふだん現在のルールで流す確認項目を、メンバー制のルールで流す
+//     （本番と同じルールでの確認。ログインするアカウントは、名簿に管理者として登録する。lib.mjs）
 //
 // 必要なもの: Java（エミュレータ本体）、firebase-tools、playwright と Chromium。いずれもリポジトリの依存には入れていない。
 //   firebase-tools は、環境変数 FIREBASE_TOOLS_BIN に実行ファイルの場所を指定するか、無ければ npx で取得する。

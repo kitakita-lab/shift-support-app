@@ -8,6 +8,7 @@ JCOS 案件では、請求と実費を分けた粗利（日別・会期）を、
 - 設計書: [docs/02_新アプリ設計書.md](docs/02_新アプリ設計書.md)
 - 旧アプリ調査: [docs/01_旧アプリ調査.md](docs/01_旧アプリ調査.md)
 - Version 3 の計画と承認の記録: [docs/03_Version3実装計画.md](docs/03_Version3実装計画.md)
+- 本番移行の手順（ベータ版としての運用開始）: [docs/04_本番移行手順.md](docs/04_本番移行手順.md)
 - 判断の記録・作業ログ: [docs/作業ログ.md](docs/作業ログ.md)
 - 出力サンプル: [docs/sample/](docs/sample/)
 - 旧アプリ（シフト作成サポート）: [archive/shift-app-v1/](archive/shift-app-v1/)
@@ -23,6 +24,7 @@ node e2e/verify.mjs      # 実ブラウザ（Chromium）での動作確認。pla
 node e2e/v4.mjs          # 同（Version 4 で追加: スマホ幅の表示・数値入力・JCOS 案件の収支・元に戻す・保存）
 node e2e/guard.mjs       # 同（Version 5.2 で追加: 検証用のビルドが、本番のデータにつながらないこと。実際に vite build を走らせる）
 node e2e/sync/run.mjs    # 共有データの同期・移行・権限・日報の同期・日報からの案件作成の確認（Firebase エミュレータ上）。Java・firebase-tools・playwright が必要
+KKL_FORCE_RULES=firestore.v3.rules node e2e/sync/run.mjs sync   # 同（本番と同じ、メンバー制のルールで流す。本番移行の準備で追加）
 ```
 
 Firebase の設定（`.env`。`.env.example` 参照）が無い場合は、ブラウザ内（localStorage）だけで動く。
@@ -34,8 +36,9 @@ Firebase の設定（`.env`。`.env.example` 参照）が無い場合は、ブ�
 - **この端末だけのデータ**: ブラウザ内に保存。同期しない。サンプルの読み込み・バックアップからの復元は、必ずこちらに入る。
 - **共有データ**: ログイン中に使える（Firestore が正）。画面上部の帯で切り替える。置き場所をまたぐのは、案件一覧の「共有へコピー」「端末へコピー」だけ。
 
-共有データを誰が読み書きできるかは、Firestore のセキュリティルールで決まる。メンバー制のルール案は `firestore.v3.rules`（**未デプロイ**）。
-適用するまでは、ログインできる Google アカウントなら誰でも読み書きできる。適用の手順は設計書 2.6。
+共有データを誰が読み書きできるかは、Firestore のセキュリティルールで決まる。メンバー制のルールは `firestore.v3.rules`（名簿にある Google アカウントだけ）。
+本番への適用は、オーナーの操作（[docs/04_本番移行手順.md](docs/04_本番移行手順.md) の手順 4）。適用するまでは、ログインできる Google アカウントなら誰でも読み書きできるので、
+**適用するまで、共有データに、実データを入れない**。
 
 ## 提出用の配置図（Version 6）
 

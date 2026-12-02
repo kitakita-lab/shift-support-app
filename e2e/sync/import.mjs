@@ -4,8 +4,9 @@
 // 実際の Google（認証の画面・Sheets API・実際の日報）にはつながない。回答のデータは、実際の日報と同じ形に似せた、架空のもの。
 // ここで確かめられないもの: 実際の Google の確認画面・Sheets API の有効化・実際の日報の閲覧権限・iPhone の Safari そのものの動作
 //   （スマホの確認は、Chromium のスマホ表示。実機の Safari ではない）。
+import fs from 'node:fs';
 import { loadPlaywright } from '../playwright.mjs';
-import { TEAM, add, admin, browser, eq, notices, ok, openProject, projectRows, runFile, sheet, signIn, signOut, sleep, space, startApp, tab, until } from './lib.mjs';
+import { TEAM, add, admin, browser, eq, notices, ok, openProject, projectRows, roster, runFile, same, sheet, signIn, signOut, sleep, space, startApp, tab, until } from './lib.mjs';
 import { CONTENT, SHEET_ID, SHEET_URL, TAB, TOKEN, answer, fakeSheets, openPage } from './sheets.mjs';
 
 const T = `teams/${TEAM}`;
@@ -1080,5 +1081,116 @@ add('I34', '再同期（実機で確かめた開催と同じ形）: 一覧から
   const last = await projects();
   eq([full(west(last)), manual(west(last)), last.length, (await venues()).length], [FIXED_DAYS, MANUAL, 2, 2], '最後に取り直したあとの、実績・手で入れた内容・案件と会場の数');
 });
+
+// ── 検証用の URL で作ったデータを、本番へ移す（本番に出す前の確認。2026-12-02） ──────────
+// 検証用の URL（検証用のビルド）の「この端末だけのデータ」は、本番の URL とは、ブラウザの保存領域が別。移すのは、バックアップのファイルで行う。
+// 本番では、メンバー制のルール（firestore.v3.rules）を適用してから、共有データを使う。その状態で、
+//   バックアップから復元（この端末だけのデータ）→ 案件を「共有へコピー」→ 共有データで「日報から案件を作成・更新」
+// の順に進めたとき、同じ開催の案件・同じ会場が、重複して作られないこと、図（レイアウト）が、そのまま移ること、
+// 旧アプリ（シフト作成サポート）のデータが、変わらないことを確かめる。
+const OLD_APP_COLLS = ['appData', 'presence', 'editingStates', 'activityLogs'];
+const oldAppData = async () => JSON.stringify(await Promise.all(OLD_APP_COLLS.map((c) => admin.docs(`${T}/${c}`))));
+const localData = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('kkl_workshop_v1')));
+/** 置き場所をまたいでも変わらないはずの中身（案件は、更新の時刻を除く） */
+const carried = (d) => JSON.stringify({
+  projects: [...d.projects].sort((x, y) => x.id.localeCompare(y.id)).map(({ updatedAt, ...rest }) => rest),
+  venues: d.venues, contents: d.contents, staff: d.staff, partTypes: d.partTypes, composites: d.composites,
+});
+const zones = (project) => (project?.layout?.env ?? []).filter((e) => e.kind === 'zone').length;
+/** 案件一覧で、その案件の「共有へコピー」を押す（共有データを表示しているときは「端末へコピー」） */
+async function copyProject(page, name) {
+  await list(page);
+  await page.locator('.grid tbody tr', { has: page.locator('td', { hasText: new RegExp(`^${name}$`) }) }).first().locator('[data-testid="copy-project"]').click();
+}
+add('I35', '検証用の URL で作った案件・会場・図を、バックアップで本番へ移し、共有へコピーしてから、日報で更新する: 同じ開催・同じ会場が、重複して作られない。図は、そのまま移る。旧アプリのデータは、変わらない（メンバー制のルール）', async ({ device: mk, url }) => {
+  const WINTER = 'EVENT-冬を待つ花あそび', SUMMER = 'EVENT-夏の花あそび';
+  // 本番相当: 旧アプリ（シフト作成サポート）のデータ（中身は架空）と、名簿（管理者 1 人）
+  await admin.set(`${T}/appData/staff`, { items: [{ id: 's1', name: '架空のスタッフ' }], updatedAt: 1, updatedBy: 'old-app' });
+  await admin.set(`${T}/appData/workSites`, { items: [{ id: 'w1', siteName: '架空の現場', date: '2026-07-01' }], updatedAt: 1, updatedBy: 'old-app' });
+  await admin.set(`${T}/presence/u1`, { displayName: '架空の人', lastSeen: 1 });
+  await admin.set(`${T}/activityLogs/l1`, { action: 'test', at: 1 });
+  const oldBefore = await oldAppData();
+  await roster({ 'a@example.com': 'owner' });
+
+  // 1) 検証用の URL（検証用のビルド）: 日報から、案件 5 件と会場 4 件を「この端末だけのデータ」に作り、1 件の図に、区画を足す
+  let backup = '';
+  let verifyData;
+  const app = await startApp({ env: { VITE_TEAM_ID: OTHER } });
+  try {
+    const V = await mk('V', app.url);
+    await fakeSheets(V, { rows: baseRows() });
+    const v = await openPage(V);
+    eq(await v.locator('[data-testid="env-team"]').getAttribute('data-team'), OTHER, '検証用のビルドの表示');
+    await signIn(v, 'a@example.com', { expectPhase: 'unregistered' });
+    await v.getByRole('button', { name: '「この端末だけのデータ」を表示する' }).click();
+    await v.waitForSelector('[data-testid="space"][data-space="local"]');
+    await importNow(v, SHEET_URL);
+    await createAll(v);
+    eq((await projectRows(v)).length, 5, '検証用の URL の、この端末だけのデータに作られた案件');
+    await openProject(v, WINTER);
+    await sheet(v, 'レイアウト');
+    await v.getByRole('button', { name: '周辺環境（雛形）' }).click();
+    await v.locator('[data-testid="add-zone"]').click();
+    verifyData = await until(() => localData(v), (d) => zones(d.projects.find((x) => x.name === WINTER)) === 1, 8000);
+    eq(zones(verifyData.projects.find((x) => x.name === WINTER)), 1, '検証用の URL で、図に足した区画');
+    await tab(v, 'データ');
+    const [download] = await Promise.all([v.waitForEvent('download'), v.getByRole('button', { name: 'バックアップを保存（JSON）' }).click()]);
+    backup = fs.readFileSync(await download.path(), 'utf8');
+    verifyData = await localData(v);
+    eq(carried(JSON.parse(backup)), carried(verifyData), 'バックアップのファイルの中身（この端末だけのデータと同じ）');
+  } finally {
+    app.stop();
+  }
+
+  // 2) 本番の URL（通常のチーム。ブラウザの保存領域は、検証用の URL とは別）: バックアップから復元 → 同じ ID のまま「この端末だけのデータ」に入る
+  const P = await mk('P', url);
+  await fakeSheets(P, { rows: baseRows() });
+  const p = await openPage(P);
+  eq(await p.locator('[data-testid="env-team"]').count(), 0, '本番の URL には、検証用のビルドの表示が無い');
+  eq((await localData(p))?.projects?.length ?? 0, 0, '本番の URL の、この端末だけのデータは、空から始まる');
+  await tab(p, 'データ');
+  await p.locator('input[type="file"][accept="application/json"]').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(backup, 'utf8') });
+  const restored = await until(() => localData(p), (d) => (d?.projects?.length ?? 0) === 5, 8000);
+  eq(carried(restored), carried(verifyData), '復元した内容（案件・会場・図・パーツが、検証用の URL と同じ。ID も同じ）');
+  eq([(await projects()).length, (await venues()).length], [0, 0], '復元しただけでは、共有データには、何も書かれない');
+
+  // 3) 名簿の管理者でログイン（メンバー制のルール）→ 共有データを使い始める → 2 件を、共有へコピー
+  await signIn(p, 'a@example.com');
+  await space(p, 'local');
+  eq((await projectRows(p)).length, 5, 'ログインのあとも、この端末だけのデータは、そのまま');
+  await copyProject(p, WINTER);
+  await until(() => notices(p), (xs) => xs.some((t) => t.includes(WINTER) && t.includes('コピーしました')), 12000);
+  await copyProject(p, SUMMER);
+  await until(() => notices(p), (xs) => xs.some((t) => t.includes(SUMMER) && t.includes('コピーしました')), 12000);
+  const copied = await until(async () => [await projects(), await venues()], ([ps, vs]) => ps.length === 2 && vs.length === 2, 12000);
+  eq([copied[0].map((x) => x.name).sort(), copied[1].map((x) => x.name).sort()], [[WINTER, SUMMER].sort(), [CENTER, HIKARI].sort()], '共有へコピーした案件と、一緒に入った会場');
+  eq(zones(byName(copied[0], WINTER)), 1, 'コピーした案件の図（区画が、そのまま入っている）');
+  same(byName(copied[0], WINTER).layout, verifyData.projects.find((x) => x.name === WINTER).layout, 'コピーした案件の図は、検証用の URL で作った図と同じ');
+  eq(days(byName(copied[0], WINTER)), [['2026-11-13', 30], ['2026-11-14', 99]], 'コピーした案件の実績');
+
+  // 4) 共有データで「日報から案件を作成・更新」: コピーした 2 件の開催は、新しい候補に出ない（既存の案件として扱う）。残りの 3 件だけを作る
+  await space(p, 'shared');
+  await list(p);
+  eq(await p.locator('[data-testid="import-url"]').count(), 0, '共有データでは、日報の場所を、入れ直さなくてよい（コピーした案件に、記録されている）');
+  await importNow(p);
+  eq((await candidateNames(p)).sort(), ['EVENT-敬老の日', `${MINATO}（9/11〜9/12）`, `${EAST}（8/1〜8/3）`].sort(), '新しい候補（コピーした 2 件の開催は、もう一度は出ない）');
+  eq((await updateStates(p)).length, 2, '既存の案件として出る数（コピーした 2 件）');
+  await createAll(p);
+  const done = await until(async () => [await projects(), await venues()], ([ps]) => ps.length === 5, 12000);
+  eq(done[0].map((x) => x.name).sort(), [...NAMES].sort(), '共有の案件（同じ開催が、2 つ無い）');
+  eq(done[1].map((x) => x.name).sort(), [CENTER, EAST, HIKARI, MINATO].sort(), '共有の会場（同じ会場が、2 つ無い）');
+  eq(days(byName(done[0], WINTER)), [['2026-11-13', 30], ['2026-11-14', 99]], '実績が、二重になっていない');
+  eq(zones(byName(done[0], WINTER)), 1, '日報の取り込みのあとも、図は、そのまま');
+  await importNow(p);
+  eq(await candidates(p).count(), 0, 'もう一度取得しても、新しい候補は出ない');
+  await sleep(1500);
+  eq([(await projects()).length, (await venues()).length], [5, 4], '最後の、共有の案件と会場の数');
+
+  // 5) 旧アプリのデータ・検証用のチームの場所・この端末だけのデータは、変わっていない
+  eq(await oldAppData(), oldBefore, '旧アプリ（シフト作成サポート）のデータ（1 件も変わっていないこと）');
+  eq([(await admin.list(`teams/${OTHER}/wsProjects`)).length, (await admin.list(`teams/${OTHER}/wsVenues`)).length], [0, 0], '検証用のチームの下に書かれたドキュメント');
+  await space(p, 'local');
+  eq(carried(await localData(p)), carried(verifyData), 'この端末だけのデータ（コピー元）は、変わらない');
+}, { rules: 'firestore.v3.rules' });
 
 await runFile('「日報から案件を作成・更新」の確認（Firebase エミュレータ ＋ 差し替えの日報）');
