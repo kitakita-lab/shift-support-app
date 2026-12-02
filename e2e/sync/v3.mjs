@@ -17,6 +17,8 @@ import {
 const T = `teams/${TEAM}`;
 const V3 = { needs: 'v3' };
 const MEMBER_RULES = { needs: 'v3', rules: 'firestore.v3.rules' };
+// 現在のルール（メンバー制 未適用）での動きそのものを確かめる項目（KKL_FORCE_RULES を付けても、ルールを差し替えない）
+const CURRENT_RULES = { needs: 'v3', rules: 'firestore.rules' };
 const COLLS = JSON.parse(fs.readFileSync(path.join(ROOT, 'src/store/collections.json'), 'utf8'));
 
 const strip = ({ order, rev, updatedBy, ...x }) => x;     // 管理用の項目を除いた中身
@@ -215,7 +217,7 @@ add('M16', '以前の形式のデータがあるチーム: ログインしただ
   await sleep(2500);
   same(await rawAll([...LEGACY_COLLS, ...V3_COLLS]), before, '共有側のデータ（変わっていないこと）');
   eq((await admin.docs(`${T}/members`)).length, 0, '名簿にも何も書かれていないこと');
-}, V3);
+}, CURRENT_RULES);
 
 // ══ C. 古いアプリとの互換性（条件 C） ═══════════════════════════════════
 /**
@@ -268,7 +270,7 @@ add('C11', '移行後に古いアプリ（Version 2）を使っても、新し�
   same(await rawAll(V3_COLLS), v3Before, '新しい形式の共有データ（1 件も変わっていないこと）');
   eq((await projectRows(a)).sort(), rows, 'Version 3 の画面の案件一覧');
   ok((await staffNames(a)).includes('V3 のスタッフ') && !(await staffNames(a)).includes('V2 で追加したスタッフ'), 'Version 3 の画面のスタッフ');
-}, V3);
+}, CURRENT_RULES);
 
 add('C12', 'メンバー制のルールでは、古いアプリ（Version 2）からは、以前の形式の置き場所にも書けない（新しい形式も変わらない）', async ({ device: mk }) => {
   await roster({ 'owner@example.com': 'owner', 'old@example.com': 'member' });
@@ -467,7 +469,7 @@ add('A16', '現在のルール（メンバー制 未適用）では、その旨�
   const X = await mk('X');
   const x = await X.open();
   await signIn(x, 'stranger@example.com', { expectPhase: 'unregistered' });
-}, V3);
+}, CURRENT_RULES);
 
 // ══ D. 圏外・競合・書き込みが拒否されたときの表示（条件 D） ════════════════════
 add('D11', 'サーバーにつながらない状態で開き直しても、最後に受信した共有データが見え、未送信の変更は残って、つながると送られる', async ({ device: mk }) => {

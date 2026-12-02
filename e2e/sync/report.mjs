@@ -1320,7 +1320,7 @@ add('R24', '通常のチーム名のままのビルド（本番のビルド。Ve
   ok(seen.defaultTeam > 0, '通常のチーム名を含む通信が、出ている');
   eq(seen.writes, 0, 'ログインして見ただけなら、書き込みの通信は無い');
   eq(JSON.stringify(await teamDocs(TEAM)), JSON.stringify(production.docs), '本番相当のデータ（見ただけでは変わらない）');
-});
+}, { rules: 'firestore.rules' });   // 現在のルールでの動き・名簿に無いアカウントが前提（KKL_FORCE_RULES を付けても、ルールを差し替えない）
 
 add('R25', '検証用のビルドは、権限の境界ではない: 検証用のビルドにログインしたアカウントの認証を使い、アプリを通さずに直接たどると、現在のルールでは、通常のチーム（本番相当）のデータを読めて、書ける。メンバー制のルール案に切り替えると、同じ認証で、どちらも拒否される', async ({ device: mk }) => {
   await seedProduction(mk);
@@ -1353,6 +1353,6 @@ add('R25', '検証用のビルドは、権限の境界ではない: 検証用の
   } finally {
     app.stop();
   }
-});
+}, { rules: 'firestore.rules' });   // 現在のルールでの動き・名簿に無いアカウントが前提（KKL_FORCE_RULES を付けても、ルールを差し替えない）
 
 await runFile('日報の同期（Version 4）');
