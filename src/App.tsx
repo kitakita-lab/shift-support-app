@@ -1,429 +1,366 @@
-import { useState, useMemo } from 'react';
-import { Staff, WorkSite, ShiftAssignment, ImportLog } from './types';
-import { storage } from './utils/storage';
-import Dashboard from './components/Dashboard';
-import StaffManager from './components/StaffManager';
-import WorkSiteManager from './components/WorkSiteManager';
-import ShiftBuilder from './components/ShiftBuilder';
-import ExportPanel from './components/ExportPanel';
-import CsvImporter from './components/CsvImporter';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import AuthButton from './components/AuthButton';
+import Grid, { Col } from './components/Grid';
+import { ContentMaster, PartMaster, StaffMaster, VenueMaster } from './components/Masters';
+import ProjectView from './components/ProjectView';
+import ReportImport, { forgetReportImports } from './components/ReportImport';
+import { MembersPanel, NoticeList, ReportTable, SharedPhasePanel, SpaceBar } from './components/Shared';
+import { PHONE, useMediaQuery } from './components/useMedia';
 import { useAuth } from './contexts/AuthContext';
-import { logActivity } from './services/activityLogService';
-import { DocMeta } from './services/firestoreService';
-import { useFirestoreSync } from './hooks/useFirestoreSync';
-import { useCollaborativePresence } from './hooks/useCollaborativePresence';
-import { useCollaborativeFeatures } from './hooks/useCollaborativeFeatures';
-import { useUndo } from './hooks/useUndo';
-import './styles/App.css';
+import { estimate } from './domain/calc';
+import { projectMoney } from './domain/jcos';
+import { templateOf } from './domain/layout';
+import { shownStatus, venueKey, withVenueAlias } from './domain/report';
+import { matchVenue } from './domain/reportImport';
+import { duplicateProject, newProject, newVenue, sampleData } from './domain/seed';
+import { listDates, localDate, shortDate, yen } from './domain/util';
+import { projectWarnings } from './domain/warnings';
+import { isFirebaseConfigured } from './firebase';
+import { TEAM_GUARD } from './store/paths';
+import { isEmptyData } from './store/localData';
+import { MigrationReport } from './store/sharedLogic';
+import { downloadJson, hydrateData, useAppData } from './store/useAppData';
+import { Project, Venue } from './types';
+import './styles/app.css';
 
-type Tab = 'dashboard' | 'staff' | 'worksite' | 'shift' | 'export' | 'import';
-
+type Tab = 'projects' | 'staff' | 'venues' | 'contents' | 'parts' | 'data' | 'members';
 const TABS: { id: Tab; label: string }[] = [
-  { id: 'dashboard', label: 'ダッシュボード' },
-  { id: 'staff',     label: 'スタッフ管理' },
-  { id: 'worksite',  label: '現場管理' },
-  { id: 'shift',     label: 'シフト作成' },
-  { id: 'export',    label: '出力' },
-  { id: 'import',    label: 'インポート' },
+  { id: 'projects', label: '案件' },
+  { id: 'staff', label: 'スタッフ' },
+  { id: 'venues', label: '会場' },
+  { id: 'contents', label: 'コンテンツ' },
+  { id: 'parts', label: 'パーツ' },
+  { id: 'data', label: 'データ' },
 ];
 
-function toYearMonth(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-}
-
-function prevMonth(ym: string): string {
-  const [y, m] = ym.split('-').map(Number);
-  return toYearMonth(new Date(y, m - 2, 1));
-}
-
-function nextMonth(ym: string): string {
-  const [y, m] = ym.split('-').map(Number);
-  return toYearMonth(new Date(y, m, 1));
-}
-
-/** source が 'manual' でないデータをインポート由来として扱う */
-function isImportedSite(s: WorkSite): boolean {
-  return s.source === 'csv' || s.source === 'excel';
-}
-
-function formatLastActivity(meta: DocMeta): string {
-  const d = new Date(meta.updatedAt);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const date = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  const who  = meta.updatedBy?.displayName ?? '不明';
-  return `${date}  ${who}`;
-}
+/** JCOS 案件で、アルバイトを配置していないときの注意（一覧の「利益」のセル・カードに出す） */
+const NO_STAFF_NOTE = 'アルバイト代を 0 円で計算しています（配置した日・人数が、まだ入っていません）。確定した実績ではありません。';
 
 export default function App() {
-  const [activeTab,     setActiveTab]     = useState<Tab>('dashboard');
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => toYearMonth(new Date()));
+  const store = useAppData();
+  const { data, setMaster, space, shared, usable } = store;
+  const { user, signOut } = useAuth();
+  const [tab, setTab] = useState<Tab>('projects');
+  const [openId, setOpenId] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const open = data.projects.find((p) => p.id === openId);
+  const signedIn = store.canShare;
+  const onShared = space === 'shared';
+  // 名簿を扱えるのは、管理者と、メンバー制がまだ適用されていない間（準備のため）のログイン中の人
+  const canManageMembers = signedIn && !['off', 'checking', 'unregistered', 'error'].includes(shared.phase)
+    && (shared.role === 'owner' || shared.role === 'open' || (!shared.enforced && shared.role !== 'none'));
+  const tabs = canManageMembers ? [...TABS, { id: 'members' as Tab, label: 'メンバー' }] : TABS;
 
-  const firestore     = useFirestoreSync();
-  const presence      = useCollaborativePresence();
-  const collaboration = useCollaborativeFeatures();
+  // 置き場所を切り替えたら、開いている案件を閉じる（別の入れ物の案件なので）
+  const changeSpace = (s: typeof space) => { setOpenId(null); store.setSpace(s); };
+  // 開いていた案件が無くなった（ほかの端末で削除された）ときは、一覧に戻して知らせる
+  const lastOpen = useRef<{ id: string; name: string } | null>(null);
+  // 置き場所が変わった（ログイン・ログアウトによる自動の切り替えを含む）ら、開いていた案件を黙って閉じる
+  // （別の入れ物の案件なので。同じ ID の案件がもう一方にあっても、気付かないまま別の入れ物を編集しないようにする）
+  const shownSpace = useRef(space);
+  useEffect(() => {
+    if (shownSpace.current === space) return;
+    shownSpace.current = space;
+    lastOpen.current = null;
+    setOpenId(null);
+  }, [space]);
+  useEffect(() => {
+    if (open) { lastOpen.current = { id: open.id, name: open.name }; return; }
+    if (!openId) { lastOpen.current = null; return; }
+    if (!usable) return;                          // 共有データの確認中。戻ったときにまだあれば、そのまま開く
+    if (lastOpen.current?.id === openId && onShared) {
+      store.notify('info', `開いていた案件「${lastOpen.current.name || '名称未設定'}」は、共有データから無くなりました（ほかの端末で削除された可能性があります）。`);
+    }
+    lastOpen.current = null;
+    setOpenId(null);
+  }, [open, openId, usable, onShared, store]);
+  useEffect(() => { if (tab === 'members' && !canManageMembers) setTab('projects'); }, [tab, canManageMembers]);
+  // ログアウト・アカウントの切り替えのときに、「日報から案件を作成・更新」で読んだ日報を捨てる（前のアカウントの権限で読んだ内容を、残さない）。
+  // 案件一覧が画面に出ていないとき（ほかのタブ・案件の画面）のログアウトでも、捨てる
+  const uid = user?.uid ?? '';
+  useEffect(() => forgetReportImports, [uid]);
 
-  const { staff, setStaff, workSites, setWorkSites, assignments, setAssignments, importLogs, setImportLogs, syncState, lastActivity } = firestore;
-  const { onlineUsers } = presence;
-  const { activityLogs, editingStates } = collaboration;
-
-  const { snapshot, toast, saveSnapshot, applyUndo } = useUndo();
-
-  const { user } = useAuth();
-
-  // ── 計算値 ───────────────────────────────────────────────────
-
-  const monthlyWorkSites = useMemo(
-    () => workSites.filter((s) => !s.isPlaceholder && s.date.startsWith(selectedMonth)),
-    [workSites, selectedMonth]
+  // 一覧の金額: JCOS 案件は 請求・実費・粗利、それ以外は従来の 売上・費用・利益
+  const rows = useMemo(
+    () => data.projects.map((p) => {
+      const est = estimate(p, data);
+      return { p, est, money: projectMoney(p, data, est), warn: projectWarnings(p, data).filter((w) => w.severity === 'warn').length };
+    }),
+    [data],
   );
+  // スマホ幅では、表の代わりにカードで並べる（カード全体を押して開く。表は右端の「開く」まで横スクロールが要るため）
+  const phone = useMediaQuery(PHONE);
+  type Row = (typeof rows)[number];
+  const venueName = (id: string) => data.venues.find((v) => v.id === id)?.name ?? '';
+  // 今日の日付（端末の日付）。一覧の「状態」を、会期中は「開催中」と出すために使う
+  const today = localDate();
+  const period = (p: Project) => {
+    const d = listDates(p.startDate, p.endDate);
+    return d.length ? `${shortDate(d[0])}〜${shortDate(d[d.length - 1])}（${d.length}日）` : '';
+  };
+  const cols: Col<Row>[] = [
+    { key: 'name', title: '案件名', width: 200, get: (r) => r.p.name || '（名称未設定）', onOpen: (r) => setOpenId(r.p.id) },
+    { key: 'venue', title: '会場', width: 140, get: (r) => venueName(r.p.venueId) },
+    { key: 'period', title: '期間', width: 200, get: (r) => period(r.p) },
+    { key: 'contents', title: 'コンテンツ', width: 150, get: (r) => r.est.contentLines.map((l) => l.name).join('、') },
+    // 状態: 会期中は「開催中」と出す（保存してある状態は変えない。決め方は domain/report.ts の shownStatus）
+    { key: 'status', title: '状態', width: 70, get: (r) => shownStatus(r.p, today).label },
+    { key: 'rev', title: '売上', width: 100, align: 'right', get: (r) => yen(r.money.revenue) },
+    { key: 'cost', title: '費用', width: 100, align: 'right', get: (r) => yen(r.money.cost) },
+    {
+      key: 'profit', title: '利益', width: 110, align: 'right', get: (r) => `${yen(r.money.profit)}${r.money.jcos ? '（粗利）' : ''}`,
+      // JCOS 案件で、アルバイトを配置していない間は、粗利が確定した実績に見えないよう、印を付ける
+      warn: (r) => [r.money.profit < 0 ? '赤字の試算です' : '', r.money.noStaff ? NO_STAFF_NOTE : ''].filter(Boolean).join(' ／ ') || undefined,
+    },
+    { key: 'warn', title: '警告', width: 60, align: 'right', get: (r) => (r.warn ? `⚠ ${r.warn}` : '') },
+  ];
 
-  const monthlyAssignments = useMemo(() => {
-    const siteIds = new Set(monthlyWorkSites.map((s) => s.id));
-    return assignments.filter((a) => siteIds.has(a.siteId));
-  }, [monthlyWorkSites, assignments]);
-
-  const hasSites = useMemo(
-    () => workSites.some((s) => !s.isPlaceholder),
-    [workSites]
-  );
-
-  const actor = user
-    ? { uid: user.uid, name: user.displayName ?? user.email ?? '不明' }
-    : null;
-
-  // ── イベントハンドラ ─────────────────────────────────────────
-
-  function handleClearAll() {
-    storage.clearAll();
-    setStaff([]);
-    setWorkSites([]);
-    setAssignments([]);
-    setImportLogs([]);
-  }
-
-  function handleAddImportLog(log: ImportLog) {
-    setImportLogs((prev) => [...prev, log]);
-    if (actor) logActivity(actor, 'import', log.sourceFileName);
-  }
-
-  function handleStaffChange(newStaff: Staff[]) {
-    const prevIds = new Set(staff.map((s) => s.id));
-    const newIds  = new Set(newStaff.map((s) => s.id));
-    const deleted = staff.filter((s) => !newIds.has(s.id));
-
-    if (deleted.length > 0) {
-      saveSnapshot(`スタッフ削除（${deleted.map((s) => s.name).join('・')}）`, { staff, workSites, assignments, importLogs });
+  const create = () => {
+    const p = newProject(data.venues.length === 1 ? data.venues[0] : undefined);
+    store.addProject(p);
+    setOpenId(p.id);
+  };
+  /**
+   * 案件の画面から、会場を足す（会場タブへ行かずに、その場で登録する）。使う会場を返す（やめたら null）。
+   * 同じ会場名（全角/半角・空白・英字の大小だけの違いを含む）が登録済みなら、新しく作らずに、その会場を返す（重複して登録しない）。
+   * 記号・括弧だけが違う会場があるときは、同じ会場かどうかを確かめる。
+   */
+  const addVenueByName = (raw: string): Venue | null => {
+    const name = raw.trim();
+    if (!venueKey(name)) return null;
+    const m = matchVenue(venueKey(name), data.venues);
+    if (m.state === 'known') return m.venue;
+    if (m.state === 'similar') {
+      const same = m.candidates[0];
+      if (window.confirm(`会場マスタに、記号・空白だけが違う会場「${same.name || '（名称未設定）'}」があります。\n\n［OK］同じ会場なので、「${same.name || '（名称未設定）'}」を使う\n［キャンセル］別の会場として「${name}」を新しく登録する`)) return same;
     }
+    const v = { ...newVenue(), name };
+    setMaster('venues', [...data.venues, v]);
+    return v;
+  };
+  // 複製は新しい案件として V1 から始める。コンテンツ・費用・レイアウトを複製し、スタッフ配置は引き継がない（作業ログ D-19）
+  const duplicate = (p: Project) => {
+    store.addProject(duplicateProject(p));
+    if (p.assignments.length > 0) store.notify('info', `案件「${p.name || '名称未設定'}（コピー）」を作りました。コンテンツ・費用・レイアウトを複製しています（スタッフ配置 ${p.assignments.length} 件は引き継いでいません）。`);
+  };
+  const remove = (p: Project) => {
+    if (window.confirm(`案件「${p.name || '名称未設定'}」を削除します。元に戻せません。よろしいですか？`)) store.removeProject(p.id);
+  };
 
-    if (actor) {
-      newStaff.filter((s) => !prevIds.has(s.id)).forEach((s) =>
-        logActivity(actor, 'staff_add', s.name)
-      );
-      deleted.forEach((s) => logActivity(actor, 'staff_delete', s.name));
+  // 表示中の置き場所のデータを、そのままファイルに保存する
+  const exportJson = () => downloadJson(`workshop-planner-backup-${onShared ? '共有データ' : 'この端末'}-${localDate()}.json`, data);
+  // サンプルの読み込み・バックアップからの復元は、必ず「この端末だけのデータ」に入れる。共有データには触れない
+  // （共有データへ入れたいものは、案件一覧の「共有へコピー」で 1 件ずつ移す）
+  const intoLocal = (what: string) =>
+    isEmptyData(store.local)
+    || window.confirm(`「この端末だけのデータ」を、${what}ですべて置き換えます。${signedIn ? '\n共有データは変わりません。' : ''}\n\nよろしいですか？`);
+  const importJson = async (file: File) => {
+    try {
+      const d = hydrateData(JSON.parse(await file.text()));
+      if (intoLocal(`バックアップ（案件 ${d.projects.length} 件）`)) {
+        setOpenId(null);
+        store.replaceLocal(d);
+        setTab('projects');
+        if (signedIn) store.notify('info', 'バックアップは「この端末だけのデータ」として読み込みました。共有データは変わっていません。');
+      }
+    } catch {
+      alert('ファイルを読み込めませんでした（JSON 形式ではありません）。');
     }
-
-    setAssignments((prev) =>
-      prev.map((a) => {
-        const validStaff   = a.assignedStaffIds.filter((id) => newIds.has(id));
-        const removedCount = a.assignedStaffIds.length - validStaff.length;
-        return removedCount === 0
-          ? a
-          : { ...a, assignedStaffIds: validStaff, shortage: a.shortage + removedCount };
-      })
-    );
-    setStaff(newStaff.map((s) => ({
-      ...s,
-      ngPartnerIds: s.ngPartnerIds?.filter((id) => newIds.has(id)),
-    })));
-  }
-
-  function handleWorkSiteChange(newSites: WorkSite[]) {
-    const prevGroupIds = new Set(
-      workSites.filter((s) => !s.isPlaceholder).map((s) => s.groupId ?? s.id)
-    );
-    const newGroupIds  = new Set(
-      newSites.filter((s) => !s.isPlaceholder).map((s) => s.groupId ?? s.id)
-    );
-    const addedCount   = [...newGroupIds].filter((id) => !prevGroupIds.has(id)).length;
-    const deletedCount = [...prevGroupIds].filter((id) => !newGroupIds.has(id)).length;
-
-    if (deletedCount > 0) {
-      saveSnapshot(`現場削除（${deletedCount}件）`, { staff, workSites, assignments, importLogs });
+  };
+  const loadSample = () => {
+    if (!intoLocal('サンプルデータ')) return;
+    setOpenId(null);
+    store.replaceLocal(sampleData());
+    setTab('projects');
+    if (signedIn) store.notify('info', 'サンプルは「この端末だけのデータ」に読み込みました。共有データは変わっていません。共有で使う案件は、案件一覧の「共有へコピー」で移せます。');
+  };
+  const copyTo = (p: Project) => {
+    const to = onShared ? 'local' : 'shared';
+    const dest = to === 'shared' ? '共有データ' : 'この端末だけのデータ';
+    if (to === 'shared' && shared.phase !== 'ready') { alert('共有データを使える状態になっていません。画面上部の帯で「共有データ」を選び、状態を確認してください。'); return; }
+    // 共有側の最新の内容を受け取れていない間は、コピーしない（「共有側に無い」と判断したものを、上書きしてしまうため）
+    if (to === 'shared' && (!shared.online || shared.fromCache)) { alert('共有データの最新の内容を確認できていないため、いまはコピーできません。\n接続を確認して、少し待ってから、もう一度お試しください。'); return; }
+    if (!window.confirm(`案件「${p.name || '名称未設定'}」を、${dest}へコピーします。\n案件が使っている会場・コンテンツ・スタッフ・パーツのうち、コピー先に無いものも一緒に追加します（既にあるものは上書きしません）。\n\nよろしいですか？`)) return;
+    void store.copyProject(p.id, to);   // 結果は、画面上部のお知らせに出る
+  };
+  const logout = async () => {
+    const unsent = await store.beforeSignOut();
+    if (unsent > 0) {
+      if (!window.confirm(`まだ共有データに送れていない変更が ${unsent} 件あります。\nログアウトすると、この変更は破棄されます（接続できる状態で少し待つと送信されます）。\n\nログアウトしますか？`)) return;
+      store.discardUnsent();
     }
+    await signOut();
+  };
 
-    if (actor) {
-      if (addedCount   > 0) logActivity(actor, 'worksite_add',    `${addedCount}件`);
-      if (deletedCount > 0) logActivity(actor, 'worksite_delete', `${deletedCount}件`);
+  const sharedLabel = (): string => {
+    switch (shared.phase) {
+      case 'ready':
+        if (shared.unsent > 0) return !shared.online ? `オフライン（未送信 ${shared.unsent} 件）` : shared.stalled ? `送信待ち（未送信 ${shared.unsent} 件）` : '同期中…';
+        return !shared.online ? 'オフライン（最後に受信した内容を表示）' : shared.fromCache ? '同期中…' : '保存済み';
+      case 'checking': return '共有データを確認中…';
+      case 'migrating': return '移行中…';
+      case 'unregistered': return '未登録のアカウント';
+      case 'error': return '共有データを確認できません';
+      default: return '共有データは準備中';
     }
-
-    const newIds = new Set(newSites.map((s) => s.id));
-    setAssignments((prev) => prev.filter((a) => newIds.has(a.siteId)));
-    setWorkSites(newSites);
-  }
-
-  function handleGenerateShifts(newMonthlyAssignments: ShiftAssignment[]) {
-    if (actor) logActivity(actor, 'shift_generate', `${selectedMonth} ${newMonthlyAssignments.length}件`);
-    const monthSiteIds = new Set(monthlyWorkSites.map((s) => s.id));
-    setAssignments((prev) => [
-      ...prev.filter((a) => !monthSiteIds.has(a.siteId)),
-      ...newMonthlyAssignments,
-    ]);
-  }
-
-  function handleUpdateAssignment(siteId: string, staffIds: string[]) {
-    const target = workSites.find((w) => w.id === siteId);
-    const label = target ? `${target.date} ${target.siteName}` : siteId;
-    saveSnapshot(`シフト調整（${label}）`, { staff, workSites, assignments, importLogs });
-    if (actor) logActivity(actor, 'shift_adjust', label);
-    const required = target?.requiredPeople ?? 0;
-    setAssignments((prev) =>
-      prev.map((a) =>
-        a.siteId === siteId
-          ? { ...a, assignedStaffIds: staffIds, shortage: Math.max(0, required - staffIds.length) }
-          : a
-      )
-    );
-  }
-
-  function handleClearMonthlyShifts() {
-    saveSnapshot(`シフトクリア（${selectedMonth}）`, { staff, workSites, assignments, importLogs });
-    if (actor) logActivity(actor, 'shift_clear', selectedMonth);
-    const monthSiteIds = new Set(monthlyWorkSites.map((s) => s.id));
-    setAssignments((prev) => prev.filter((a) => !monthSiteIds.has(a.siteId)));
-  }
-
-  function handleDeleteImportBatch(importBatchId: string) {
-    saveSnapshot('インポートバッチ削除', { staff, workSites, assignments, importLogs });
-    const batchIds = new Set(
-      workSites
-        .filter((s) => s.importBatchId === importBatchId && s.source !== 'manual' && !s.isManuallyEdited)
-        .map((s) => s.id)
-    );
-    if (batchIds.size > 0) {
-      setAssignments((prev) => prev.filter((a) => !batchIds.has(a.siteId)));
-    }
-    setWorkSites((prev) =>
-      prev.filter((s) => !(s.importBatchId === importBatchId && s.source !== 'manual' && !s.isManuallyEdited))
-    );
-    setImportLogs((prev) => prev.filter((l) => l.importBatchId !== importBatchId));
-  }
-
-  function handleReimportBatch(oldBatchId: string, newSites: WorkSite[], newLog: ImportLog) {
-    saveSnapshot('再インポート', { staff, workSites, assignments, importLogs });
-    const oldBatchSiteIds = new Set(
-      workSites
-        .filter((s) => s.importBatchId === oldBatchId && s.source !== 'manual' && !s.isManuallyEdited)
-        .map((s) => s.id)
-    );
-    setAssignments((prev) => prev.filter((a) => !oldBatchSiteIds.has(a.siteId)));
-    setWorkSites((prev) => {
-      const remaining = prev.filter(
-        (s) => !(s.importBatchId === oldBatchId && s.source !== 'manual' && !s.isManuallyEdited)
-      );
-      return [...remaining, ...newSites];
-    });
-    setImportLogs((prev) => [...prev.filter((l) => l.importBatchId !== oldBatchId), newLog]);
-    if (actor) logActivity(actor, 'import', newLog.sourceFileName ? `再インポート: ${newLog.sourceFileName}` : '再インポート');
-  }
-
-  function handleUndo() {
-    const restored = applyUndo();
-    if (!restored) return;
-    setStaff(restored.staff);
-    setWorkSites(restored.workSites);
-    setAssignments(restored.assignments);
-    setImportLogs(restored.importLogs);
-  }
-
-  // ── ヘッダー UI ───────────────────────────────────────────────
-
-  const syncLabel =
-    syncState === 'saving' ? '同期中…' :
-    syncState === 'saved'  ? '保存済み' :
-    syncState === 'error'  ? '同期失敗' : null;
+  };
+  const syncLabel = !isFirebaseConfigured
+    ? TEAM_GUARD.ok ? 'この端末に保存（Firebase 未設定）' : 'この端末に保存（共有データは停止中）'
+    : !user ? 'この端末に保存（未ログイン）'
+    : onShared ? sharedLabel()
+    : `この端末に保存${shared.unsent > 0 ? `／共有: 未送信 ${shared.unsent} 件` : ''}`;
+  const syncTone = onShared && (shared.phase === 'error' || shared.phase === 'unregistered') ? 'error' : onShared ? 'shared' : 'local';
+  const metaReport = (shared.report ?? (shared.meta?.report as MigrationReport | undefined)) || null;
 
   return (
     <div className="app">
-      <header className="app-header">
-        <div className="app-header__left">
-          <h1>シフト作成サポート</h1>
-          <span className="app-header__badge">MVP</span>
-        </div>
-
-        {user && (
-          <div className="app-header__meta">
-            {lastActivity && (
-              <span className="header-last-activity" title={formatLastActivity(lastActivity)}>
-                最終更新: {formatLastActivity(lastActivity)}
-              </span>
-            )}
-            {syncLabel && (
-              <span className={`header-sync-badge header-sync-badge--${syncState}`}>
-                {syncLabel}
-              </span>
-            )}
-            {onlineUsers.length > 0 && (
-              <div className="header-presence">
-                {onlineUsers.slice(0, 5).map((u) => (
-                  u.photoURL ? (
-                    <img
-                      key={u.uid}
-                      src={u.photoURL}
-                      alt={u.displayName}
-                      title={u.displayName}
-                      className="presence-avatar"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    <span key={u.uid} className="presence-initial" title={u.displayName}>
-                      {u.displayName.slice(0, 1)}
-                    </span>
-                  )
-                ))}
-                <span className="presence-count">{onlineUsers.length}人オンライン</span>
-              </div>
-            )}
-            {snapshot && (
-              <button className="header-undo-btn" onClick={handleUndo} title={snapshot.label}>
-                ↩ Undo
-              </button>
-            )}
-          </div>
-        )}
-
-        <AuthButton />
+      <header className="app__head">
+        <h1>KitaKita Lab ワークショップ運営プランナー</h1>
+        <span className={`sync sync--${syncTone}`}>{syncLabel}</span>
+        <AuthButton onSignOut={logout} />
       </header>
-
-      <nav className="tab-nav">
-        {TABS.map((tab) => (
-          <button
-            key={tab.id}
-            className={`tab-nav__item${activeTab === tab.id ? ' tab-nav__item--active' : ''}`}
-            onClick={() => setActiveTab(tab.id)}
-          >
-            {tab.label}
-          </button>
+      <SpaceBar store={{ ...store, setSpace: changeSpace }} signedIn={signedIn} configured={isFirebaseConfigured} />
+      <nav className="app__tabs">
+        {tabs.map((t) => (
+          <button key={t.id} className={tab === t.id ? 'is-on' : ''} onClick={() => { setTab(t.id); setOpenId(null); }}>{t.label}</button>
         ))}
       </nav>
 
-      <div className="month-bar">
-        <span className="month-bar__label">対象月</span>
-        <button className="month-bar__btn" onClick={() => setSelectedMonth(prevMonth(selectedMonth))}>◀</button>
-        <input
-          className="month-bar__input"
-          type="month"
-          value={selectedMonth}
-          onChange={(e) => { if (e.target.value) setSelectedMonth(e.target.value); }}
-        />
-        <button className="month-bar__btn" onClick={() => setSelectedMonth(nextMonth(selectedMonth))}>▶</button>
-        {selectedMonth !== toYearMonth(new Date()) && (
-          <button className="month-bar__today" onClick={() => setSelectedMonth(toYearMonth(new Date()))}>
-            今月
-          </button>
+      <main className="app__main">
+        <NoticeList notices={store.notices} onDismiss={store.dismissNotice} />
+        {tab === 'members' && canManageMembers && <MembersPanel shared={shared} session={store.session} />}
+        {tab !== 'members' && tab !== 'data' && !usable && (
+          <SharedPhasePanel shared={shared} session={store.session} onUseLocal={() => changeSpace('local')} />
         )}
-      </div>
-
-      {toast && <div className="undo-toast">{toast}</div>}
-
-      <main className="main-content">
-        {activeTab === 'dashboard' && (
-          <Dashboard
-            staff={staff}
-            workSites={monthlyWorkSites}
-            assignments={monthlyAssignments}
-            selectedMonth={selectedMonth}
-            onNavigate={(tab) => setActiveTab(tab as Tab)}
-            hasSites={hasSites}
-            activityLogs={activityLogs}
-          />
-        )}
-        {activeTab === 'staff' && (
-          <StaffManager
-            staff={staff}
-            workSites={workSites}
-            onChange={handleStaffChange}
-            selectedMonth={selectedMonth}
-            editingStates={editingStates}
-            currentUserId={user?.uid}
-            staffServerUpdatedAt={firestore.serverUpdatedAt.staff}
-          />
-        )}
-        {activeTab === 'worksite' && (
-          <WorkSiteManager
-            workSites={workSites}
-            onChange={handleWorkSiteChange}
-            onAddImportLog={handleAddImportLog}
-            selectedMonth={selectedMonth}
-            editingStates={editingStates}
-            currentUserId={user?.uid}
-            workSitesServerUpdatedAt={firestore.serverUpdatedAt.workSites}
-          />
-        )}
-        {activeTab === 'shift' && (
-          <ShiftBuilder
-            staff={staff}
-            workSites={monthlyWorkSites}
-            assignments={monthlyAssignments}
-            selectedMonth={selectedMonth}
-            onGenerate={handleGenerateShifts}
-            onClear={handleClearMonthlyShifts}
-            onUpdateAssignment={handleUpdateAssignment}
-            assignmentsServerUpdatedAt={firestore.serverUpdatedAt.assignments}
-          />
-        )}
-        {activeTab === 'export' && (
-          <ExportPanel
-            staff={staff}
-            workSites={monthlyWorkSites}
-            assignments={monthlyAssignments}
-            onClearAll={handleClearAll}
-            selectedMonth={selectedMonth}
-          />
-        )}
-        {activeTab === 'import' && (
-          <CsvImporter
-            staff={staff}
-            workSites={workSites}
-            importLogs={importLogs}
-            currentSiteCount={workSites.filter((s) => !s.isPlaceholder).length}
-            csvSiteCount={workSites.filter((s) => isImportedSite(s)).length}
-            onImportStaff={(imported) => setStaff((prev) => [...prev, ...imported])}
-            onImportSites={(imported, overwrite) => {
-              saveSnapshot('CSVインポート', { staff, workSites, assignments, importLogs });
-              if (overwrite) {
-                const overwriteIds = new Set(
-                  workSites.filter((s) => isImportedSite(s)).map((s) => s.id)
-                );
-                setAssignments((prev) => prev.filter((a) => !overwriteIds.has(a.siteId)));
-              }
-              setWorkSites((prev) => {
-                const base = overwrite ? prev.filter((s) => !isImportedSite(s)) : prev;
-                return [...base, ...imported];
-              });
+        {usable && <>
+        {tab === 'projects' && open && (
+          <ProjectView
+            project={open} data={data} onBack={() => setOpenId(null)}
+            space={space} current={() => store.getProject(open.id)}
+            onChange={(fn) => store.updateProject(open.id, fn)}
+            layoutForeign={space === 'shared' ? shared.foreign[`projects/${open.id}`] ?? 0 : 0}
+            // 会場のもの（区画・動線を除く周辺環境）だけを、雛形に写す（domain/layout.ts の templateOf）
+            onSaveVenueTemplate={(venueId, p) => setMaster('venues', data.venues.map((v) => (v.id === venueId
+              ? { ...v, template: templateOf(p.layout, v.template) }
+              : v)))}
+            // レイアウトのファイルを読み込んだときに、パーツマスタに無いパーツを足す（単価 0 円・保有数 0。domain/layoutFile.ts）
+            onAddPartTypes={(parts) => setMaster('partTypes', [...data.partTypes, ...parts])}
+            onAddVenueAlias={(venueId, name) => {
+              // 書き込む直前にも確かめる（domain/report.ts の checkAlias。ほかの会場として登録済みの名前・根拠の無い名前は、別名に足さない）
+              const r = withVenueAlias(data.venues, venueId, name);
+              if (r.ok) { setMaster('venues', r.venues); return; }
+              if (r.check.reason === 'other-venue') store.notify('warn', `「${name.trim()}」は、別の会場「${r.check.other?.name ?? ''}」として登録されているため、別名には登録していません。`);
+              else if (r.check.reason !== 'already') store.notify('warn', `「${name.trim()}」は、この会場の別の書き方だと確かめられないため、別名には登録していません（登録するときは、「会場」タブで入力してください）。`);
             }}
-            onAddImportLog={handleAddImportLog}
-            onApplyDaysOff={(updates) =>
-              setStaff((prev) =>
-                prev.map((s) => {
-                  const upd = updates.find((u) => u.id === s.id);
-                  return upd ? { ...s, requestedDaysOff: upd.requestedDaysOff } : s;
-                })
-              )
-            }
-            onDeleteCsvSites={() => {
-              const importedIds = new Set(
-                workSites.filter((s) => isImportedSite(s)).map((s) => s.id)
-              );
-              if (importedIds.size > 0) {
-                setAssignments((prev) => prev.filter((a) => !importedIds.has(a.siteId)));
-              }
-              setWorkSites((prev) => prev.filter((s) => !isImportedSite(s)));
-            }}
-            onDeleteImportBatch={handleDeleteImportBatch}
-            onReimportBatch={handleReimportBatch}
-            selectedMonth={selectedMonth}
+            onAddVenue={addVenueByName}
           />
+        )}
+        {tab === 'projects' && !open && (
+          <section>
+            <h2>案件一覧<small>開催済みの案件は「日報から案件を作成・更新」、開催予定の案件は「＋ 新しい案件」で作ります</small></h2>
+            <ReportImport
+              data={data} scope={space} live={space !== 'shared' || (shared.online && !shared.fromCache)}
+              getProject={store.getProject} updateProject={store.updateProject} addProject={store.addProject}
+              setVenues={(venues) => setMaster('venues', venues)} notify={store.notify} onOpen={setOpenId}
+            />
+            {phone ? (
+              <div className="plist" data-testid="project-cards">
+                {rows.length === 0 && <p className="hint">案件がありません。開催済みの案件は上の「日報から案件を作成・更新」、開催予定の案件は「＋ 新しい案件」で作れます（データタブの「サンプルデータを読み込む」からも始められます）</p>}
+                {rows.map((r) => (
+                  <div key={r.p.id} className="pcard" data-testid="project-card">
+                    {/* カード全体が「開く」ボタン。複製・コピー・削除は、下の小さいボタン（押し間違えにくいように分ける） */}
+                    <button className="pcard__open" onClick={() => setOpenId(r.p.id)} aria-label={`案件「${r.p.name || '名称未設定'}」を開く`}>
+                      {/* 並びは内側の要素で組む（ボタンそのものを格子の入れ物にすると、効かないブラウザがある） */}
+                      <span className="pcard__body">
+                        <span className="pcard__name">{r.p.name || '（名称未設定）'}<span className="pcard__status" data-testid="pcard-status">{shownStatus(r.p, today).label}</span>{r.warn > 0 && <span className="pcard__warn">⚠ {r.warn}</span>}</span>
+                        <span className="pcard__sub">{venueName(r.p.venueId) || '会場未選択'}{period(r.p) ? `・${period(r.p)}` : ''}</span>
+                        <span className="pcard__money">
+                          <span>{r.money.jcos ? '請求' : '売上'} {yen(r.money.revenue)}</span>
+                          <span>{r.money.jcos ? '実費' : '費用'} {yen(r.money.cost)}</span>
+                          <b className={r.money.profit < 0 ? 'neg' : ''}>{r.money.jcos ? '粗利' : '利益'} {yen(r.money.profit)}</b>
+                          {r.money.noStaff && <span className="pcard__note" data-testid="pcard-nostaff">⚠ アルバイト代 0 円で計算</span>}
+                        </span>
+                        <span className="pcard__go" aria-hidden="true">›</span>
+                      </span>
+                    </button>
+                    <div className="pcard__actions">
+                      <button onClick={() => duplicate(r.p)}>複製</button>
+                      {signedIn && <button data-testid="copy-project" onClick={() => copyTo(r.p)}>{onShared ? '端末へコピー' : '共有へコピー'}</button>}
+                      <button onClick={() => remove(r.p)} aria-label={`案件「${r.p.name || '名称未設定'}」を削除`}>削除</button>
+                    </div>
+                  </div>
+                ))}
+                <button className="grid__add" onClick={create}>＋ 新しい案件</button>
+              </div>
+            ) : (
+            <Grid
+              rows={rows} cols={cols} rowKey={(r) => r.p.id} onAdd={create} addLabel="＋ 新しい案件"
+              rowActions={(r) => (
+                <>
+                  <button className="cellbtn cellbtn--wide primary" onClick={() => setOpenId(r.p.id)}>開く</button>
+                  <button className="cellbtn cellbtn--wide" title="コンテンツ・費用・レイアウトを複製します（スタッフ配置は引き継ぎません）" onClick={() => duplicate(r.p)}>複製</button>
+                  {signedIn && (
+                    <button className="cellbtn cellbtn--wide" data-testid="copy-project" title={onShared ? 'この案件の写しを「この端末だけのデータ」に作ります' : 'この案件の写しを共有データに作ります'} onClick={() => copyTo(r.p)}>
+                      {onShared ? '端末へコピー' : '共有へコピー'}
+                    </button>
+                  )}
+                  <button className="cellbtn" title="削除" onClick={() => remove(r.p)}>×</button>
+                </>
+              )}
+              emptyText="案件がありません。開催済みの案件は上の「日報から案件を作成・更新」、開催予定の案件は「＋ 新しい案件」で作れます（データタブの「サンプルデータを読み込む」からも始められます）"
+            />
+            )}
+          </section>
+        )}
+        {tab === 'staff' && <StaffMaster data={data} setMaster={setMaster} />}
+        {tab === 'venues' && <VenueMaster data={data} setMaster={setMaster} foreign={space === 'shared' ? shared.foreign : undefined} />}
+        {tab === 'contents' && <ContentMaster data={data} setMaster={setMaster} />}
+        {tab === 'parts' && <PartMaster data={data} setMaster={setMaster} />}
+        </>}
+        {tab === 'data' && (
+          <section>
+            <h2>データ</h2>
+            <div className="panel panel--wide">
+              <div className="panel__title">サンプルデータ</div>
+              <p className="hint">
+                参考の配置図（ラソラ札幌）をなぞった会場雛形・レイアウト・試算のサンプルです。案件は 2 件入ります：
+                デモ（12/5〜6）と、ラソラ札幌 11/13〜17・フラワーボトルの土台。<b>金額・個数・人員・時間・寸法はすべて仮置きの値</b>で、人名は架空です。
+              </p>
+              <p className="hint">
+                サンプルは、必ず<b>「この端末だけのデータ」</b>に読み込みます{signedIn ? '（ログイン中でも、共有データは変わりません）' : ''}。
+                共有データで使いたい案件は、案件一覧の「共有へコピー」で 1 件ずつ移せます。
+              </p>
+              <div className="panel__btns"><button onClick={loadSample}>サンプルデータを読み込む</button></div>
+            </div>
+            <div className="panel panel--wide">
+              <div className="panel__title">バックアップ</div>
+              <p className="hint">
+                保存：いま表示しているデータ（<b>{onShared ? '共有データ' : 'この端末だけのデータ'}</b>）を JSON ファイルにします。
+                復元：ファイルの内容を「この端末だけのデータ」として読み込みます（共有データを丸ごと置き換える操作はありません）。
+              </p>
+              <div className="panel__btns">
+                <button onClick={exportJson} disabled={!usable}>バックアップを保存（JSON）</button>
+                <button onClick={() => fileRef.current?.click()}>バックアップから復元…</button>
+                <input ref={fileRef} type="file" accept="application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f) importJson(f); e.target.value = ''; }} />
+              </div>
+            </div>
+            {signedIn && (
+              <div className="panel panel--wide" data-testid="shared-info">
+                <div className="panel__title">共有データの状態</div>
+                <p className="hint">
+                  アカウント：{shared.email || '—'}（{{ owner: '管理者', member: 'メンバー', open: '名簿に未登録（メンバー制が未適用のため利用可）', none: '未登録' }[shared.role]}）
+                  ／メンバー制：{shared.enforced ? '適用中' : '未適用'}
+                  {shared.meta?.source ? `／データの始まり：${shared.meta.source === 'legacy' ? '以前の版から移行' : '新規'}` : ''}
+                </p>
+                {metaReport && Array.isArray(metaReport.rows) && (
+                  <>
+                    <p className="hint">以前の版の形式からの移行の記録（以前の形式のデータと移行前バックアップは、共有側に残してあります）：</p>
+                    <ReportTable report={{ ok: !!metaReport.ok, rows: metaReport.rows, notes: metaReport.notes ?? [], mismatches: metaReport.mismatches ?? [] }} />
+                  </>
+                )}
+              </div>
+            )}
+          </section>
         )}
       </main>
     </div>

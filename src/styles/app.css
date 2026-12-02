@@ -1,0 +1,498 @@
+/* 表計算（スプレッドシート）に近い見た目を基本にする */
+*, *::before, *::after { box-sizing: border-box; }
+:root {
+  --line: #e1e3e6; --head: #f8f9fa; --ink: #202124; --sub: #5f6368;
+  --accent: #1a73e8; --brand: #22403a; --warn-bg: #fff4c2; --warn-line: #e0b400;
+  /* 画面下のシートタブの高さ（タッチ端末では押しやすいように高くする） */
+  --tabs-h: 38px;
+}
+html, body { margin: 0; }
+/* スマホを横向きにしたときなどに、ブラウザが文字の大きさを勝手に変えないようにする */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', 'Meiryo', sans-serif;
+  font-size: 13px; color: var(--ink); background: #fff; line-height: 1.5;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+/* 数値欄のスピンボタン（▲▼）は出さない。数字を選ぼうとして押すと値が ±1 されるため
+   （数値欄は type="text" にしたので、いまは該当する欄は無い。type="number" を使う欄が増えたときの備え） */
+input[type='number'] { -moz-appearance: textfield; appearance: textfield; }
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+button {
+  border: 1px solid #dadce0; background: #fff; border-radius: 4px; padding: 4px 10px; cursor: pointer; white-space: nowrap;
+  /* ［＋］などを続けてタップしたときに、スマホ・タブレットで画面が拡大（ダブルタップズーム）されないようにする */
+  touch-action: manipulation;
+}
+button:hover:not(:disabled) { background: #f1f3f4; }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary:hover:not(:disabled) { background: #1765cc; }
+h2 { font-size: 16px; margin: 0 0 8px; }
+h3 { font-size: 13px; margin: 20px 0 6px; }
+h2 small, h3 small { font-weight: 400; color: var(--sub); margin-left: 10px; font-size: 12px; }
+.hint { color: var(--sub); margin: 4px 0 8px; }
+.neg { color: #c5221f; }
+
+/* ── 全体レイアウト ── */
+.app { min-height: 100vh; display: flex; flex-direction: column; }
+.app__head {
+  display: flex; align-items: center; gap: 12px; padding: 0 14px; height: 44px;
+  background: var(--brand); color: #fff; position: sticky; top: 0; z-index: 20;
+}
+.app__head h1 { font-size: 15px; margin: 0; font-weight: 700; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sync { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: rgba(255,255,255,.18); white-space: nowrap; }
+.sync--error { background: #c5221f; }
+.app__tabs { display: flex; gap: 2px; padding: 6px 10px 0; background: var(--head); border-bottom: 1px solid var(--line); overflow-x: auto; }
+.app__tabs button { border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0; background: transparent; padding: 6px 14px; }
+.app__tabs button.is-on { background: #fff; border-color: var(--line); font-weight: 700; color: var(--brand); margin-bottom: -1px; }
+/* 下は、画面下に固定したシートタブと、端末のホームバー（セーフエリア）のぶんを空ける */
+.app__main { flex: 1; padding: 12px 14px calc(var(--tabs-h) + 22px + env(safe-area-inset-bottom, 0px)); min-width: 0; }
+
+/* 認証ボタン（旧アプリから引き継ぎ） */
+.auth-signin-btn, .auth-signout-btn { font-size: 12px; background: rgba(255,255,255,.15); border-color: rgba(255,255,255,.6); color: #fff; }
+.auth-signin-btn:hover, .auth-signout-btn:hover { background: rgba(255,255,255,.28) !important; }
+.auth-user, .auth-signin-wrap { display: flex; align-items: center; gap: 6px; }
+.auth-user__avatar { width: 24px; height: 24px; border-radius: 50%; }
+.auth-user__name { font-size: 12px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.auth-error { font-size: 11px; color: #ffd7d5; }
+.auth-loading { opacity: .7; }
+
+/* ── グリッド ── */
+.grid-wrap { overflow-x: auto; max-width: 100%; }
+.grid { border-collapse: collapse; background: #fff; table-layout: fixed; }
+.grid th, .grid td { border: 1px solid var(--line); padding: 0; height: 26px; position: relative; }
+.grid thead th { background: var(--head); font-weight: 600; color: var(--sub); padding: 3px 8px; text-align: center; font-size: 12px; white-space: nowrap; }
+.grid__corner, .grid__rownum { width: 34px; min-width: 34px; background: var(--head) !important; color: var(--sub); font-weight: 400; font-size: 11px; text-align: center; }
+.grid td input, .grid td select {
+  width: 100%; height: 25px; border: none; background: transparent; padding: 2px 7px; outline: none; border-radius: 0; display: block;
+}
+.grid td select { padding-left: 4px; }
+.grid td input:focus, .grid td select:focus { box-shadow: inset 0 0 0 2px var(--accent); background: #fff; }
+.grid td input::placeholder { color: #a6abb3; }
+.grid__ro { padding: 3px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid td.is-ro { background: #fcfcfd; }
+.grid td.is-warn { background: var(--warn-bg); box-shadow: inset 0 0 0 1px var(--warn-line); }
+.grid td.is-warn input, .grid td.is-warn select { padding-right: 20px; }
+.grid__warnmark { position: absolute; right: 3px; top: 3px; font-size: 11px; color: #a06a00; pointer-events: none; }
+.grid tr.is-selected > td { background-color: #e8f0fe; }
+.grid tr.is-selected > th { background: #d3e3fd !important; }
+.grid tfoot td { background: var(--head); font-weight: 700; padding: 3px 8px; white-space: nowrap; }
+.grid__tail { border: none !important; background: transparent !important; white-space: nowrap; padding-left: 4px !important; width: 1%; }
+.grid__empty { color: var(--sub); padding: 6px 10px !important; }
+.grid__add { margin-top: 6px; border-style: dashed; color: var(--accent); }
+.cellbtn { padding: 1px 7px; margin-right: 3px; font-size: 12px; height: 22px; }
+.cellbtn--wide { padding: 1px 10px; }
+.kv .kv__label { background: var(--head); font-weight: 400; color: var(--sub); text-align: left; padding: 3px 10px; width: 230px; white-space: nowrap; }
+.kv td { width: 280px; }
+
+/* ── 案件詳細 ── */
+.pv__head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.pv__head h2 { margin: 0; flex: 1; min-width: 200px; }
+.pv__profit { color: var(--sub); }
+.pv__profit b { font-size: 15px; color: var(--ink); }
+.pv__profit b.neg { color: #c5221f; }
+.warnbtn--on { background: var(--warn-bg); border-color: var(--warn-line); }
+.warnlist { list-style: none; margin: 0 0 10px; padding: 6px 10px; border: 1px solid var(--warn-line); background: #fffbe6; border-radius: 4px; }
+.warnlist li { padding: 1px 0; }
+.warnlist__info { color: var(--sub); }
+.sheettabs {
+  position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 2px; z-index: 15;
+  /* 端末のホームバー・画面の角（セーフエリア）を避ける */
+  padding: 0 max(12px, env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+  background: var(--head); border-top: 1px solid var(--line);
+}
+.sheettabs button { border-top: none; border-radius: 0 0 6px 6px; background: transparent; border-color: transparent; padding: 6px 16px; min-height: calc(var(--tabs-h) - 6px); }
+.sheettabs button.is-on { background: #fff; border-color: var(--line); color: #188038; font-weight: 700; box-shadow: inset 0 -2px 0 #188038; }
+
+.matrix th, .matrix td { text-align: center; }
+.matrix__cell { min-width: 108px; }
+.matrix__cell button { width: 100%; height: 25px; border: none; border-radius: 0; background: transparent; font-size: 12px; padding: 0 4px; }
+.matrix__cell.is-on button { background: #d7f0df; color: #0b5c2e; font-weight: 600; }
+.matrix__cell.is-warn button { background: var(--warn-bg); }
+.matrix th.is-info { background: #fff4c2; }
+
+/* まとめの表は、画面の幅に収める（計算式の列は折り返す）。以前は計算式を 1 行で出していて、表が 1,200px 幅になり、ページごと横にはみ出していた */
+.est__summary { width: 100%; max-width: 1100px; }
+.est__summary thead th:nth-child(2) { width: 300px; }
+.est__summary td { min-width: 0; }
+.est__summary .est__fcol .grid__ro { white-space: normal; overflow: visible; }
+.est__sum td.is-ro { background: var(--head); font-weight: 700; }
+.est__total td.is-ro { background: #e6f4ea; font-weight: 700; font-size: 14px; }
+.num { text-align: right; }
+.formula { color: var(--sub); font-size: 12px; }
+
+/* ── レイアウトエディタ ── */
+.editor { outline: none; }
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; background: var(--head); border: 1px solid var(--line); border-radius: 4px; margin-bottom: 8px; }
+.toolbar__spacer { flex: 1; }
+.toolbar__item { display: flex; align-items: center; gap: 4px; color: var(--sub); }
+.toolbar__ver { color: var(--sub); font-size: 12px; }
+.toolbar__ver b { color: var(--ink); font-size: 14px; }
+.toolbar select { height: 26px; border: 1px solid #dadce0; border-radius: 4px; background: #fff; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; margin-left: -1px; }
+.seg button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
+.seg button:last-child { border-radius: 0 4px 4px 0; }
+.seg button.is-on { background: #e8f0fe; border-color: var(--accent); color: var(--accent); font-weight: 700; position: relative; z-index: 1; }
+.editor__body { display: flex; gap: 12px; align-items: flex-start; }
+.editor__side { width: 330px; flex-shrink: 0; }
+.editor__side .grid { width: 100%; }
+.editor__canvas { flex: 1; min-width: 0; border: 1px solid var(--line); background: #faf9f6; }
+.editor__envgrid { margin-top: 12px; }
+.layout-svg { display: block; width: 100%; height: auto; }
+.stepper { display: flex; align-items: center; justify-content: space-between; height: 25px; }
+.stepper button { border: none; border-radius: 0; width: 30px; height: 25px; padding: 0; font-size: 15px; background: #f1f3f4; }
+.stepper button:hover:not(:disabled) { background: #dfe3e8; }
+.stepper span { flex: 1; text-align: center; font-weight: 700; }
+.panel { border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; margin-top: 10px; background: #fff; }
+.panel--wide { max-width: 640px; }
+.panel__title { font-weight: 700; font-size: 12px; color: var(--sub); margin-bottom: 4px; }
+.panel__row { display: flex; align-items: center; gap: 8px; margin: 4px 0; flex-wrap: wrap; }
+.panel__row input { flex: 1; min-width: 80px; height: 26px; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 6px; }
+.panel__btns { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 2px; }
+.panel__hint { color: var(--sub); font-size: 12px; margin-top: 4px; }
+.panel .full { width: 100%; border: 1px solid #dadce0; border-radius: 4px; padding: 4px 6px; }
+.tag { background: #e8f0fe; color: var(--accent); border-radius: 10px; padding: 0 8px; font-size: 11px; }
+
+/* パーツを選んだ瞬間に欄の高さが変わると、狭い画面ではその下にある図が上下に動く。選択時の高さをあらかじめ確保しておく */
+.panel--sel { min-height: 152px; }
+
+@media (max-width: 900px) {
+  /* 縦並び。図は画面の幅いっぱいに広げる（align-items: flex-start のままだと図が 300px に縮む） */
+  .editor__body { flex-direction: column; align-items: stretch; }
+  .editor__side { width: 100%; }
+  /* 並び順: パーツの表 → 図 → 選択中のパーツ → 注記。
+     「選択中のパーツ」を図の下に置く（図の上にあると、パーツを選ぶ・選択を外すたびに欄の高さが変わって図が上下に動く。
+     図のすぐ下にあれば、選んだパーツの回転・削除も、図から離れずにできる） */
+  .editor__side { display: contents; }
+  .editor__canvas { order: 1; }
+  .editor__side > .panel--sel { order: 2; min-height: 0; margin-top: 0; }
+  .editor__side > .panel--notes { order: 3; margin-top: 0; }
+  /* 図の警告（重なりなど）も、図の下に出す（図の上に出すと、パーツを置いた瞬間に警告が出て、図が下へ動く） */
+  .editor__canvas { display: flex; flex-direction: column; }
+  .editor__canvas > .warnlist { order: 1; margin: 6px; }
+}
+
+/* ── 置き場所の帯（共有データ／この端末だけのデータ）・お知らせ・共有データの案内 ── */
+.sync--shared { background: rgba(255,255,255,.18); }
+.spacebar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 5px 14px; font-size: 12px;
+  position: sticky; top: 44px; z-index: 19; border-bottom: 2px solid;
+}
+.spacebar--shared { background: #e8f0fe; border-color: var(--accent); }
+.spacebar--local { background: #fff4c2; border-color: var(--warn-line); }
+.spacebar__label { color: var(--sub); }
+.spacebar__note { color: var(--sub); flex: 1; min-width: 200px; }
+.spacebar__warn { background: #fde2e1; color: #a50e0e; border-radius: 10px; padding: 0 8px; font-weight: 700; white-space: nowrap; }
+/* 検証用のビルドの目印（通常のビルドには出ない） */
+.spacebar__env { background: #fff; color: #a50e0e; border: 1px solid #a50e0e; border-radius: 10px; padding: 0 8px; font-weight: 700; }
+/* 安全のために、ログインと共有データを止めているとき（検証用のチーム名が無い・使えない形のビルド） */
+.spacebar__env--blocked { background: #a50e0e; color: #fff; flex-basis: 100%; padding: 4px 10px; }
+.spacebar .seg button { padding: 2px 12px; }
+.spacebar--local .seg button.is-on { background: #fff; border-color: var(--warn-line); color: #7a5200; }
+.notices { list-style: none; margin: 0 0 10px; padding: 0; }
+.notices__item {
+  display: flex; align-items: flex-start; gap: 10px; padding: 6px 10px; margin-bottom: 4px;
+  border: 1px solid var(--line); border-radius: 4px; background: #f1f6ff;
+}
+.notices__item span { flex: 1; }
+.notices__item--warn { background: #fffbe6; border-color: var(--warn-line); }
+.sharedphase p { margin: 6px 0; }
+.sharedphase ul { margin: 6px 0; padding-left: 18px; }
+.report { margin: 6px 0; }
+.report td, .report th { min-width: 110px; }
+.members td select { width: 100%; }
+@media (max-width: 900px) {
+  /* 狭い画面では、帯を 1 行に収める（説明は省く。どちらを見ているかは、色と選択中のボタンで分かる） */
+  .spacebar__note, .spacebar__label { display: none; }
+}
+
+/* ============================================================
+   Version 4: JCOS 案件の収支・日報の同期・スマホ（iPhone Safari）向けの表示
+   ============================================================ */
+
+/* 見出しは、画面の角・切り欠き（セーフエリア）を避ける */
+.app__head { padding-left: max(14px, env(safe-area-inset-left, 0px)); padding-right: max(14px, env(safe-area-inset-right, 0px)); }
+
+/* 一覧の案件名（押すと開く） */
+.grid__link {
+  display: block; width: 100%; min-height: 25px; border: none; border-radius: 0; background: transparent; padding: 3px 8px;
+  color: var(--accent); font-weight: 600; overflow: hidden; text-overflow: ellipsis;
+}
+.grid__link:hover:not(:disabled) { background: #e8f0fe; text-decoration: underline; }
+.grid td input[type='checkbox'] { display: inline-block; width: 18px; height: 18px; padding: 0; margin: 0; accent-color: var(--accent); }
+ul.plain { margin: 4px 0; padding-left: 18px; }
+.seg--fill { display: flex; width: 100%; }
+.seg--fill button { flex: 1; min-height: 25px; padding: 0 10px; border-radius: 0 !important; border-top: none; border-bottom: none; }
+
+/* ── 案件一覧（スマホ幅ではカード。カード全体を押して開く） ── */
+.plist { display: flex; flex-direction: column; gap: 8px; }
+.pcard { border: 1px solid var(--line); border-radius: 8px; background: #fff; overflow: hidden; }
+.pcard__open {
+  display: block; width: 100%; min-height: 72px;
+  border: none; border-radius: 0; padding: 10px 8px 10px 12px; text-align: left; white-space: normal;
+}
+.pcard__body { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: start; }
+.pcard__name { grid-column: 1; font-size: 15px; font-weight: 700; overflow-wrap: anywhere; }
+.pcard__status { margin-left: 8px; padding: 0 8px; border-radius: 10px; background: #e8f0fe; color: var(--accent); font-size: 11px; font-weight: 400; white-space: nowrap; }
+.pcard__warn { margin-left: 6px; padding: 0 8px; border-radius: 10px; background: var(--warn-bg); color: #7a5200; font-size: 11px; font-weight: 400; white-space: nowrap; }
+.pcard__sub { grid-column: 1; color: var(--sub); font-size: 12px; overflow-wrap: anywhere; }
+.pcard__money { grid-column: 1; display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; color: var(--sub); font-size: 12px; }
+.pcard__money b { color: var(--ink); font-size: 14px; }
+.pcard__money b.neg { color: #c5221f; }
+/* 別名として登録する前の確認（日報の同期の詳細の中） */
+.reportbar__confirm { margin: 6px 0; padding: 8px 10px; border: 1px solid #f1d58a; border-radius: 4px; background: #fff8e1; }
+.reportbar__confirm p { margin: 0 0 4px; }
+.reportbar__confirm ul { margin: 0 0 8px; }
+
+/* JCOS 案件で、アルバイト代を 0 円で計算しているときの注意（粗利を、確定した実績と取り違えないように） */
+.pcard__note { color: #8a5a00; font-size: 11px; white-space: nowrap; }
+.pv__note { margin-left: 6px; color: #8a5a00; font-size: 11px; font-weight: 400; white-space: nowrap; }
+.jcos__caution { color: #8a5a00; background: #fff8e1; border: 1px solid #f1d58a; border-radius: 4px; padding: 6px 10px; }
+.pcard__go { grid-column: 2; grid-row: 1 / span 3; align-self: center; color: var(--sub); font-size: 24px; padding: 0 4px; }
+.pcard__actions { display: flex; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--line); background: var(--head); }
+.pcard__actions button { font-size: 12px; }
+
+/* ── JCOS 案件の収支 ── */
+.cards { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; max-width: 900px; }
+.card { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: #fff; }
+.card--main { background: #e6f4ea; border-color: #b7dfc3; }
+.card--neg { background: #fde8e7; border-color: #f2b8b5; }
+.card__label { color: var(--sub); font-size: 12px; }
+.card__value { font-size: 22px; font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.card--main .card__value { font-size: 26px; }
+.card--neg .card__value { color: #c5221f; }
+.card__note { color: var(--sub); font-size: 11px; }
+.matbox__row { display: flex; flex-wrap: wrap; gap: 4px 18px; align-items: baseline; }
+.matbox--over { border-color: #f2b8b5; background: #fff8f7; }
+/* 材料原価の内訳（内容ごとの個数・原価）。原価は、内容ごとに入力できる */
+.matgrid { margin-top: 8px; }
+.matgrid th:nth-child(2) { width: 170px; }
+.matgrid th:nth-child(3) { width: 140px; }
+.matgrid th:nth-child(4) { width: 120px; }
+.matgrid .grid__ro { overflow: visible; white-space: normal; }
+.tag--on { background: #d7f0df; color: #0b5c2e; }
+
+.daygrid th:nth-child(1) { width: 96px; }
+/* 日付の下に出す「開催なし」の印（日付の欄は狭いので、印は折り返さずに、次の行に出す） */
+.daygrid__date .tag { display: inline-block; white-space: nowrap; margin-left: 4px; font-weight: 400; }
+.daygrid th:nth-child(2) { width: 130px; }
+.daygrid th:nth-child(3) { width: 200px; }
+.daygrid th:nth-child(4) { width: 84px; }
+.daygrid th:nth-child(5) { width: 130px; }
+.daygrid th:nth-child(6) { width: 150px; }
+.daygrid th:nth-child(7) { width: 150px; }
+.daygrid .check { display: flex; align-items: center; gap: 6px; min-height: 25px; padding: 0 8px; white-space: nowrap; cursor: pointer; }
+.daygrid .grid__ro { overflow: visible; white-space: normal; }
+.daygrid__note { display: block; font-size: 11px; font-weight: 400; }
+.stepper--inline { justify-content: flex-start; gap: 2px; padding-right: 6px; height: auto; min-height: 25px; }
+.stepper--inline span { flex: none; min-width: 40px; }
+.stepper--inline small { margin-left: 6px; color: var(--sub); white-space: nowrap; }
+
+/* ── 日報の同期（案件の見出しの下の帯） ── */
+/* ── 日報から案件を作成・更新（案件一覧の上に出す） ── */
+.rimport { margin-bottom: 12px; border: 1px solid #c6dafc; border-radius: 6px; background: #f1f6ff; padding: 8px 10px; }
+.rimport--warn { background: #fffbe6; border-color: var(--warn-line); }
+.rimport--error { background: #fde8e7; border-color: #f2b8b5; }
+.rimport__main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rimport__status { flex: 1; min-width: 200px; color: var(--sub); font-size: 12px; }
+.rimport__more { font-size: 12px; }
+.rimport__hint { margin: 4px 0; color: var(--sub); font-size: 12px; }
+.rimport__detail { margin-top: 8px; border-top: 1px dashed #c6c9ce; padding-top: 6px; font-size: 13px; }
+.rimport__block { margin: 8px 0 12px; }
+.rimport__head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.rimport__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.rimport__list > li { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+.rimport__pick { display: flex; align-items: center; gap: 8px; }
+.rimport__pick input { width: 18px; height: 18px; flex: none; }
+.rimport__name { font-weight: 700; overflow-wrap: anywhere; }
+.rimport__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
+.rimport__open { border: 0; background: none; padding: 0; color: var(--accent); font-weight: 700; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.rimport__open:hover { text-decoration: underline; }
+.rimport__quiet > summary { cursor: pointer; color: var(--sub); font-size: 12px; padding: 4px 0; }
+.rimport__quiet[open] > summary { margin-bottom: 4px; }
+.rimport__list + .rimport__quiet { margin-top: 6px; }
+.rimport__sub { margin: 2px 0; color: var(--sub); font-size: 12px; overflow-wrap: anywhere; }
+.rimport__sub .tag { margin-left: 6px; white-space: nowrap; }
+.rimport__btns { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+/* 長いボタン（会場名が入る）は、折り返す（スマホで、横にはみ出さない） */
+.rimport__detail button, .reportbar__detail button { max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+/* 折り返すボタンは、高さを固定しない（2 行になった文字が、ボタンからはみ出さない） */
+.rimport__detail .cellbtn, .reportbar__detail .cellbtn { height: auto; min-height: 22px; }
+.rimport ul.plain { font-size: 12px; }
+
+.reportbar { margin-bottom: 10px; border: 1px solid #c6dafc; border-radius: 6px; background: #f1f6ff; padding: 6px 10px; }
+.reportbar--warn { background: #fffbe6; border-color: var(--warn-line); }
+.reportbar--error { background: #fde8e7; border-color: #f2b8b5; }
+.reportbar__main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.reportbar__status { flex: 1; min-width: 180px; color: var(--sub); font-size: 12px; }
+.reportbar__more { font-size: 12px; }
+.reportbar__hint { margin: 4px 0; color: var(--sub); font-size: 12px; }
+.reportbar__source label { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; color: var(--sub); font-size: 12px; }
+.reportbar__source input { width: 100%; max-width: 560px; height: 32px; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 8px; background: #fff; color: var(--ink); }
+.reportbar__detail { margin-top: 6px; border-top: 1px dashed #c6c9ce; padding-top: 6px; font-size: 12px; }
+.reportbar__detail p { margin: 4px 0; }
+.reportbar__item { margin: 6px 0; }
+.reportbar__item li { margin: 2px 0; }
+
+/* ── 図の近くの「元に戻す」（上部のツールバーが見えていないときだけ出る） ── */
+.undofab {
+  position: fixed; z-index: 16;
+  right: max(12px, env(safe-area-inset-right, 0px));
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+/* 案件の画面では、下に固定したシートタブの上に置く */
+.pv .undofab { bottom: calc(var(--tabs-h) + 12px + env(safe-area-inset-bottom, 0px)); }
+.undofab button {
+  min-height: 44px; border-radius: 22px; padding: 8px 18px; background: #fff; border-color: #c6c9ce; font-weight: 700;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .28);
+}
+.undofab button:disabled { opacity: .6; box-shadow: 0 1px 3px rgba(0, 0, 0, .15); }
+
+/* ── レイアウト: ほかの端末の変更が届いたことの知らせ ──
+   画面の下に固定して出す（図の上や下に差し込むと、図が動いて、押す場所がずれる）。固定の「元に戻す」（右下）の上に置く */
+.foreignnote {
+  position: fixed; z-index: 17; left: 12px; right: 12px; max-width: 560px; margin: 0 auto;
+  bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; font-size: 13px; line-height: 1.5;
+  border: 1px solid var(--warn-line); border-radius: 8px; background: #fffbe6; box-shadow: 0 2px 10px rgba(0, 0, 0, .25);
+}
+.pv .foreignnote { bottom: calc(var(--tabs-h) + 68px + env(safe-area-inset-bottom, 0px)); }
+.foreignnote span { flex: 1; }
+.foreignnote button { flex: 0 0 auto; min-height: 36px; }
+
+/* ── タッチ端末（スマホ・タブレット）・狭い画面 ──
+   入力欄の文字を 16px にする。iPhone の Safari は、16px 未満の入力欄にフォーカスすると画面を自動で拡大し、
+   そのまま戻らないことがある（拡大されたままだと、画面下に固定したタブが見える範囲の外に出る）。 */
+@media (pointer: coarse), (max-width: 700px) {
+  :root { --tabs-h: 50px; }
+  input, select, textarea { font-size: 16px; }
+  .grid th, .grid td { height: 40px; }
+  .grid td input, .grid td select { height: 39px; }
+  .grid__link { min-height: 39px; }
+  .grid td input[type='checkbox'] { width: 22px; height: 22px; }
+  .matrix__cell button { height: 39px; }
+  .stepper { height: 39px; }
+  .stepper button { width: 44px; height: 39px; font-size: 18px; }
+  .stepper--inline { height: auto; }
+  .cellbtn { height: 32px; padding: 2px 10px; }
+  .toolbar select { height: 36px; }
+  .toolbar button, .panel__btns button, .grid__add, .reportbar button, .rimport button, .pv__head button { min-height: 36px; }
+  .rimport__pick input { width: 22px; height: 22px; }
+  .rimport__pick { min-height: 36px; }
+  .rimport__quiet > summary { padding: 8px 0; }
+  .rimport__detail .cellbtn, .reportbar__detail .cellbtn { min-height: 32px; }
+  .panel__row input { height: 38px; }
+  .panel .full { padding: 6px 8px; }
+  .seg--fill button { min-height: 39px; }
+  .reportbar__source input { height: 40px; }
+  .daygrid .check { min-height: 39px; }
+}
+
+@media (max-width: 700px) {
+  .app__head { gap: 8px; }
+  .app__head h1 { font-size: 13px; }
+  /* 上のタブは、横スクロールではなく折り返す（右端のタブが隠れて見つけられなかった） */
+  .app__tabs { flex-wrap: wrap; overflow-x: visible; padding: 4px 6px 0; }
+  .app__tabs button { flex: 1 1 auto; padding: 8px 6px; }
+  .app__main { padding-left: 10px; padding-right: 10px; }
+  h2 small, h3 small { display: block; margin: 2px 0 0; }
+
+  /* 基本情報: 項目名の下に入力欄を置く（横に並べると、画面からはみ出す） */
+  .kv, .kv tbody, .kv tr, .kv th, .kv td { display: block; width: 100%; }
+  .kv tr { margin-bottom: 6px; }
+  .kv .kv__label { width: 100%; height: auto; padding: 4px 8px; border-bottom: none; font-size: 12px; white-space: normal; }
+  .kv td { width: 100%; }
+
+  /* 試算のまとめ: 項目と金額の 2 列。計算式は、項目名の下に小さく出す */
+  .est__summary .grid__corner, .est__summary .grid__rownum, .est__summary .est__fcol, .est__summary thead th:last-child { display: none; }
+  .est__summary thead th:nth-child(2) { width: auto; }
+  .est__summary thead th:nth-child(3) { width: 124px !important; }
+  .est__summary td { height: auto; }
+  .est__summary .grid__ro { white-space: normal; overflow: visible; }
+  .est__summary .est__label::after { content: attr(data-formula); display: block; color: var(--sub); font-size: 11px; font-weight: 400; }
+
+  .cards { grid-template-columns: 1fr 1fr; }
+  .card--main { grid-column: 1 / -1; }
+  .card__value { font-size: 18px; }
+
+  /* 日別の表は、1 日＝1 枚のカードにする（横スクロールなしで、請求・アルバイト・個数・粗利が見える） */
+  .daygrid, .daygrid tbody, .daygrid tfoot { display: block; width: 100%; }
+  .daygrid thead { display: none; }
+  .daygrid tr { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; overflow: hidden; }
+  .daygrid td {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; height: auto; min-height: 42px;
+    border: none; border-top: 1px solid var(--line); padding: 2px 8px; background: #fff !important; box-shadow: none !important;
+  }
+  .daygrid td::before { content: attr(data-label); flex: none; color: var(--sub); font-size: 11px; white-space: nowrap; }
+  .daygrid td .grid__ro { padding: 0; text-align: right; }
+  .daygrid td.daygrid__date { order: 1; border-top: none; background: var(--head) !important; font-weight: 700; }
+  .daygrid td.daygrid__date::before { content: none; }
+  .daygrid td[data-label='粗利'] { order: 2; border-top: none; background: var(--head) !important; }
+  .daygrid td[data-label='請求'] { order: 3; }
+  .daygrid td[data-label='予定個数'] { order: 4; }
+  .daygrid td[data-label='アルバイト'] { order: 5; grid-column: 1 / -1; }
+  .daygrid td[data-label='実績個数'] { order: 6; }
+  .daygrid td[data-label='材料原価'] { order: 7; }
+  .daygrid td[data-label='実績個数'] input { width: 96px; border: 1px solid #dadce0; border-radius: 4px; background: #fff; }
+  .daygrid .check { padding: 0; }
+  .daygrid tfoot tr { background: var(--head); }
+  .daygrid tfoot td { background: var(--head) !important; font-weight: 700; }
+  .daygrid tfoot td:first-child { order: 1; grid-column: 1 / -1; border-top: none; }
+  .daygrid tfoot td[data-label='粗利'] { order: 7; }
+  .daygrid tfoot td[data-label='材料原価'] { order: 6; }
+
+  /* 材料原価の内訳も、内容 1 つ＝1 枚のカードにする（内容の名前を上に、個数・原価・計を下に並べる） */
+  .matgrid, .matgrid tbody { display: block; width: 100%; }
+  .matgrid thead { display: none; }
+  .matgrid tr { display: grid; grid-template-columns: 1fr; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; overflow: hidden; }
+  .matgrid td {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; height: auto; min-height: 42px;
+    border: none; border-top: 1px solid var(--line); padding: 2px 8px; background: #fff !important; box-shadow: none !important;
+  }
+  .matgrid td::before { content: attr(data-label); flex: none; color: var(--sub); font-size: 11px; white-space: nowrap; }
+  .matgrid td .grid__ro { padding: 0; text-align: right; }
+  .matgrid td[data-label='内容'] { border-top: none; background: var(--head) !important; font-weight: 700; }
+  .matgrid td[data-label='内容']::before { content: none; }
+  .matgrid td input { width: 120px; min-width: 0; text-align: right; border: 1px solid #dadce0; border-radius: 4px; background: #fff; }
+  .daygrid tfoot td[data-label='アルバイト'] { order: 3; grid-column: 1 / -1; }
+  .daygrid tfoot td[data-label='請求'] { order: 2; grid-column: 1 / -1; }
+
+  /* 下のシートタブは、4 つを等幅で並べる */
+  .sheettabs { gap: 0; padding-left: max(4px, env(safe-area-inset-left, 0px)); padding-right: max(4px, env(safe-area-inset-right, 0px)); }
+  .sheettabs button { flex: 1; padding: 6px 2px; }
+  .pv__head { gap: 8px; }
+  .pv__head h2 { flex-basis: 100%; }
+  .pv__head h2 small { margin-left: 0; }
+}
+
+/* ── レイアウト: 出力したファイルの案内・体裁の設定（Version 6） ── */
+.exported { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: #f3f8f3; font-size: 13px; }
+.exported span { overflow-wrap: anywhere; }
+/* レイアウトの画面（.editor）の中だけに効かせる（.panel__row は、ほかの画面でも使っている） */
+.editor .panel__row--check { display: flex; gap: 6px; align-items: center; }
+.editor .panel__row--check input { flex: 0 0 auto; width: 20px; min-width: 0; height: 20px; padding: 0; }
+.editor .panel__row select { flex: 1; min-width: 120px; height: 28px; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 6px; background: #fff; }
+@media (pointer: coarse), (max-width: 700px) {
+  .editor .panel__row select { height: 38px; font-size: 16px; }
+  .editor .panel__row--check input { width: 24px; height: 24px; }
+  .exported button { min-height: 38px; }
+}
+
+/* ── レイアウト: 図の拡大表示と、選択中のものへの操作（Version 6.1） ── */
+/* 図の上では、文字の選択・長押しのメニューを出さない（ドラッグ・2 本指の操作のじゃまになる。iPhone の Safari は -webkit- の指定が要る） */
+.layout-svg { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.zoombar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--line); background: #fff; font-size: 13px; }
+.zoombar button { min-width: 36px; height: 30px; }
+.zoombar__pct { min-width: 46px; text-align: center; font-variant-numeric: tabular-nums; }
+.zoombar__hint { color: #6b7280; font-size: 12px; }
+.nudge { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.nudge__label { flex: 1 0 100%; font-size: 12px; color: #6b7280; }
+.nudge button { min-width: 44px; height: 32px; }
+@media (pointer: coarse), (max-width: 700px) {
+  .zoombar button, .nudge button { min-width: 48px; height: 44px; font-size: 16px; }
+  .zoombar__hint { flex: 1 0 100%; }
+  /* 「選択中」の欄のボタン（回転・複製・削除など）も、指で押せる大きさにする */
+  .panel--sel .panel__btns button { min-height: 44px; }
+}

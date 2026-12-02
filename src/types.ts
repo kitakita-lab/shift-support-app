@@ -1,135 +1,494 @@
+// ============================================================
+// KitaKita Lab ワークショップ運営プランナー データモデル
+// 設計の根拠は docs/02_新アプリ設計書.md を参照。
+// 金額は「円」、長さは「cm」、時刻は "HH:MM"、日付は "YYYY-MM-DD"。
+// ============================================================
+
+// ── マスタ ──────────────────────────────────────────────────
+
 export interface Staff {
   id: string;
-  staffNo: string;
   name: string;
-  availableWeekdays: string[];
-  requestedDaysOff: string[];
-  maxWorkDays: number;
-  maxConsecutiveDays?: number;
+  /** 時給（円） */
+  hourlyRate: number;
+  /** 1勤務日あたりの交通費（円） */
+  transportPerDay: number;
   memo: string;
-  preferredWorkSites: string[];
-  ngPartnerIds?: string[];
 }
 
-export interface WorkSite {
+/** コンテンツ1個（参加者1人分）を作るのに必要な材料 */
+export interface Material {
   id: string;
+  name: string;
+  /** 材料1単位の原価（円） */
+  unitCost: number;
+  /** コンテンツ1個あたりの使用数 */
+  qtyPerUnit: number;
+}
+
+/** 実施コンテンツ（フラワーボトル等） */
+export interface Content {
+  id: string;
+  name: string;
+  /** 参加費（1個あたり・円）。無料イベントは 0 */
+  price: number;
+  materials: Material[];
+  memo: string;
+}
+
+export type PartCategory = 'table' | 'chair' | 'banner' | 'pop' | 'display' | 'partition' | 'other';
+export type CostUnit = 'event' | 'day';
+
+/** レイアウトに置ける定型パーツ（サイズ固定） */
+export interface PartType {
+  id: string;
+  name: string;
+  /** 図面上の短い表示名（番号の前に付く）。空なら name */
+  shortName: string;
+  category: PartCategory;
+  widthCm: number;
+  depthCm: number;
+  /** true なら図面上で番号を自動採番する（テーブル等） */
+  numbered: boolean;
+  /** 1個あたりの費用（円）。自前備品は 0 */
+  unitCost: number;
+  /** 費用の単位。event=1案件あたり / day=1日あたり */
+  costUnit: CostUnit;
+  /** 保有数。0 は「管理しない」。超過すると警告のみ（禁止しない） */
+  stockQty: number;
+  /**
+   * 椅子の役割（区分が「椅子」のときだけ意味がある）。work＝制作席（参加者が座って作る席）／other＝それ以外（商談席・待合など）。
+   * 未設定は work として読む（この項目が無かった頃のデータの席数が、黙って変わらないようにするため）。
+   */
+  seatRole?: SeatRole;
+}
+export type SeatRole = 'work' | 'other';
+
+/** 複数パーツの組み合わせ（L字など）。置くと1グループとして扱う */
+export interface CompositeMember {
+  partTypeId: string;
+  dx: number;
+  dy: number;
+  rot: Rot;
+}
+export interface Composite {
+  id: string;
+  name: string;
+  members: CompositeMember[];
+}
+
+// ── レイアウト ──────────────────────────────────────────────
+
+export type Rot = 0 | 90;
+
+/** 周辺環境（雛形）の要素種別 */
+export type EnvKind =
+  | 'booth'     // 会場（ブース）区画
+  | 'passage'   // 通路
+  | 'shop'      // 周辺店舗・施設
+  | 'wall'      // 壁
+  | 'entrance'  // 入口（帯＋矢印＋ラベル）
+  | 'stairs'    // 階段
+  | 'text'      // 注記テキスト
+  // ── ここから下は Version 6 で追加 ──
+  | 'zone'      // コンテンツの区画（案件ごと。会場の雛形には保存しない）
+  | 'flow'      // 参加者の動線（矢印。案件ごと。会場の雛形には保存しない）
+  | 'pillar'    // 柱（会場のもの）
+  | 'power'     // 電源（会場のもの）
+  | 'nogo';     // 設置不可範囲（会場のもの）
+
+export type Tone = 'gray' | 'purple' | 'green' | 'orange' | 'blue' | 'pink' | 'yellow';
+export type Dir = 'up' | 'down' | 'left' | 'right';
+
+export interface EnvElement {
+  id: string;
+  kind: EnvKind;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  label: string;
+  sublabel?: string;
+  tone?: Tone;
+  /** entrance の矢印の向き（人が入ってくる方向）。flow では、動線の進む向き */
+  dir?: Dir;
+}
+
+export interface PlacedItem {
+  id: string;
+  partTypeId: string;
+  /** 左上座標（cm） */
+  x: number;
+  y: number;
+  rot: Rot;
+  /** 組み合わせ配置のグループ。同じ groupId は一緒に動く */
   groupId?: string;
-  groupLabel?: string;
-  sessionId?: string;
-  date: string;
-  /**
-   * クライアント（発注元）名。
-   * 取得優先順位: (1) ファイルの clientName 列 → (2) ウィザード Step2 のデフォルト値 →
-   * (3) siteName 括弧から自動抽出（applySiteNormalize 内）。
-   * 内部キー生成に使うため、表記ゆれを吸収したい場合は SITE_NAME_ALIAS_DICT で対応する。
-   */
-  clientName?: string;
-  /**
-   * 親会場名。cleanSiteName() 適用後の値のみを格納する。
-   * subSiteName を混ぜない。displaySiteName でもない。
-   * 例: "Bivi新札幌"（"Bivi新札幌（2階ドラッグ側）" は不可）
-   */
-  siteName: string;
-  /**
-   * 取り込み元ファイルの原文。復元・監査用。
-   * applySiteNormalize 後も絶対に上書きしない。候補検索・キー生成には使わない。
-   */
-  rawSiteName?: string;
-  /**
-   * 物理的な区画・売場名。例: 2階ドラッグ側、センターコート。
-   * siteName に混ぜない。独立フィールドとして管理する。空欄可。
-   */
-  subSiteName?: string;
-  /**
-   * UI表示・Excel表示専用。buildDisplaySiteName() で生成。
-   * 例: "Bivi新札幌（2階ドラッグ側）"
-   * 内部グルーピングキー・重複判定・候補検索には絶対に使わない。
-   */
-  displaySiteName?: string;
-  /**
-   * 表記ゆれ吸収・類似候補検索用の内部キー。buildNormalizedSiteKey() で生成。
-   * キー構造: normalize(clientName) + "\0" + normalize(siteName) + "\0" + normalize(subSiteName)
-   * displaySiteName / rawSiteName は使わない。
-   * SITE_NAME_ALIAS_DICT を追加・変更した場合は既存データのキーを再生成すること。
-   */
-  normalizedSiteKey?: string;
-  /**
-   * 会場同一性判定の安定キー。buildSiteIdentityKey() で生成。
-   * importDiff / 再インポート判定 / 重複除外の唯一の基準として使う。
-   * normalizedSiteKey と同じアルゴリズムだが用途を概念的に分離している。
-   * displaySiteName / rawSiteName は絶対に使わない。
-   * SITE_NAME_ALIAS_DICT を変更した場合は既存データとの不整合が生じるため注意。
-   */
-  siteIdentityKey?: string;
-  startTime: string;
-  endTime: string;
-  requiredPeople: number;
-  memo: string;
-  isPlaceholder?: boolean;
-  source?: 'manual' | 'csv' | 'excel';
-  /** ユーザーが現場管理タブで手動編集した場合 true。再インポート・バッチ削除から保護する。 */
-  isManuallyEdited?: boolean;
-  /** 手動編集日時（ISO8601）。isManuallyEdited: true と同時に付与する。 */
-  manualEditedAt?: string;
-  /** 取り込み元ファイル名（例: '会期リスト2026-05.xlsx'）。Supabase移行後も保持する。 */
-  sourceFileName?: string;
-  /** 取り込み日時（ISO8601）。バッチ一覧表示・差分管理に使用。 */
-  importedAt?: string;
-  /** 同一インポート操作のバッチID。バッチ単位での削除・管理に使用。 */
-  importBatchId?: string;
-  /**
-   * 会期（sessionId）単位の優先度。同一現場でも会期ごとに異なる優先度を設定できる。
-   * sessionId が同じ全 WorkSite レコードで同一値を保持する運用とする。
-   * 未設定は「通常」扱い。generateShifts が S → A → 通常 の順に処理し、
-   * 優先度の高い会期が人員枠（月間上限・連勤）を先に確保する。
-   */
-  sessionPriority?: 'S' | 'A' | 'normal';
+  /** 手入力ラベル。空なら自動採番ラベル */
+  label?: string;
 }
 
-export interface ShiftAssignment {
-  siteId: string;
-  assignedStaffIds: string[];
-  shortage: number;
-}
-
-/**
- * シフト情報の共通正規化形式。
- * CSV取込・貼り付け取込・Excel出力・将来の再取込/上書き判定の共通言語として使う。
- * 内部IDを持たず、人間が読める文字列フィールドのみで構成する。
- */
-export interface NormalizedShiftRow {
-  date: string;
-  siteName: string;
-  clientName?: string;
-  startTime: string;
-  endTime: string;
-  requiredPeople: number;
-  assignedStaffNames: string[];
-  memo?: string;
-  /** 取込元の生テキスト。normalize後は書き換えない */
-  rawSiteName?: string;
-  /** 表記ゆれ吸収済みの同一性判定キー。normalizeSiteIdentity() で生成 */
-  normalizedSiteKey?: string;
-}
-
-/**
- * インポート操作1回分のログ。localStorage に永続化する。
- * 初回インポート・再インポートの両方で生成する。
- */
-export interface ImportLog {
+export interface LayoutGroup {
   id: string;
-  importBatchId: string;
-  source: 'csv' | 'excel';
-  sourceFileName?: string;
-  importedAt: string;
-  /** パース後の有効行数 */
-  rowCount: number;
-  /** 実際にストアに追加したWorkSite数（日単位） */
-  importedSiteCount: number;
-  skippedCount?: number;
-  addedCount?: number;
-  changedCount?: number;
-  deletedCount?: number;
-  /** source==='manual' または isManuallyEdited===true により保護された件数 */
-  protectedCount?: number;
+  /** 表示名（例: L字）。図面では「L字①」のように番号が付く */
+  name: string;
+}
+
+/** 版の発行記録（PDF出力時に追加） */
+export interface IssuedVersion {
+  version: number;
+  issuedAt: string;
+  /**
+   * 出力したときの「図に描かれる内容」の指紋（区分ごと。domain/figure.ts）。
+   * いまの図の指紋と比べて、出力後に図が変わったかどうか・何が変わったかを判定する。
+   * この項目が無い記録は、指紋を記録する前の版（Version 2 まで）で出力したもの。
+   */
+  fp?: Record<string, string>;
+}
+
+export interface Layout {
+  /** 図面全体のサイズ（cm） */
+  width: number;
+  height: number;
+  env: EnvElement[];
+  items: PlacedItem[];
+  groups: LayoutGroup[];
+  /** 現在の作業版。PDF出力済みの版を編集すると自動で +1 される */
+  version: number;
+  issued: IssuedVersion[];
+  /** タイトル直下の一行注記（例: 配置確認用・縮尺なし） */
+  caption: string;
+  /** 未確認事項（1行1項目） */
+  notes: string;
+  /**
+   * 提出用の体裁（凡例・制作表記・寸法の確認状況）。Version 6 で追加。
+   * この項目が無いレイアウト（それまでに作った案件）は、従来の図のまま描く＝既存の図と版を変えない。
+   */
+  finish?: Finish;
+}
+
+/** 寸法の確認状況。unconfirmed＝未確認（配置イメージ）／partial＝一部だけ確認／confirmed＝確認済み */
+export type DimensionStatus = 'unconfirmed' | 'partial' | 'confirmed';
+
+/** 提出用の体裁（図に出る。内部情報は入れない） */
+export interface Finish {
+  /** 凡例を入れる */
+  legend: boolean;
+  /** 制作表記（空なら出さない） */
+  credit: string;
+  /** 寸法の確認状況。確認済みのときだけ、縮尺（スケールバー）を出す */
+  dimension: DimensionStatus;
+  /** 確認の根拠（例: 2026-12-02 区画図で確認）。一部確認・確認済みのときに、図に出す */
+  dimensionNote: string;
+}
+
+/** 会場情報の根拠。official＝公式情報／photo＝自社で撮った写真／measured＝実測／estimated＝推定／unconfirmed＝未確認 */
+export type FactBasis = 'official' | 'photo' | 'measured' | 'estimated' | 'unconfirmed';
+
+/** 会場情報の 1 行（内部の記録。図には出ない） */
+export interface VenueFact {
+  id: string;
+  /** 項目（例: 面積、電源、柱の位置） */
+  label: string;
+  /** 内容 */
+  value: string;
+  basis: FactBasis;
+  /** 出典・メモ（例: 公式サイトのスペース案内、現地で撮影） */
+  source: string;
+  /** 確認した日（YYYY-MM-DD。空でもよい） */
+  checkedAt: string;
+}
+
+export interface Venue {
+  id: string;
+  name: string;
+  /** 会場費の既定値（案件作成時にコピー） */
+  feeFixed: number;
+  feePerDay: number;
+  feeRatePct: number;
+  memo: string;
+  /** 会場レイアウトの雛形（周辺環境のみ。items は空） */
+  template: Layout;
+  /**
+   * 日報での会場名（別名）。日報の同期で、会場名の表記が違う回答をこの会場のものとして扱うための、明示的な対応づけ。
+   * 未設定なら、会場名（name）と一致する回答だけを対象にする。
+   */
+  reportNames?: string[];
+  /** 会場情報（内容と根拠の記録。図には出ない）。Version 6 で追加 */
+  facts?: VenueFact[];
+}
+
+// ── 案件 ────────────────────────────────────────────────────
+
+export type ProjectStatus = '計画中' | '確定' | '実施済' | '中止';
+
+export interface ProjectContent {
+  id: string;
+  contentId: string;
+  /** 期間合計の予定個数（=予定参加人数） */
+  plannedCount: number;
+  /** 参加費の案件別上書き。null ならコンテンツマスタの値 */
+  priceOverride: number | null;
+  /** 材料の予備率（%）。材料費 = 個数 × (1+予備率) × 1個原価 */
+  sparePct: number;
+  /**
+   * 上限回転数（制作席 1 席が 1 日に受けられる回数）。任意。空欄（null・未設定・0 以下）なら、席数の過不足を警告しない。
+   */
+  maxTurns?: number | null;
+}
+
+export interface Assignment {
+  id: string;
+  staffId: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  breakMinutes: number;
+  /** null ならスタッフマスタの時給 */
+  rateOverride: number | null;
+  /** null ならスタッフマスタの交通費 */
+  transportOverride: number | null;
+  memo: string;
+}
+
+export interface OtherCost {
+  id: string;
+  name: string;
+  amount: number;
+}
+
+// ── JCOS 案件の収支（請求と実費を分けて持つ）・日報の同期 ─────────────────
+// 計算は domain/jcos.ts、日報の照合と集計は domain/report.ts。設計は docs/02_新アプリ設計書.md「6. Version 4」。
+
+/** JCOS 案件の、日ごとの設定。無い日は「請求する・アルバイト 0 人（未配置）」 */
+export interface JcosDay {
+  /** false なら、その日は JCOS への請求の対象にしない */
+  billed?: boolean;
+  /**
+   * その日に配置した（稼働した）アルバイトの人数。未設定は 0 人＝未配置（アルバイト代を計上しない）。
+   * Version 5.1 より前は、未設定を 1 人として計算していた（オーナーの判断 2026-11-15: 配置した日・人数だけ計上する）。
+   */
+  partTimers?: number;
+  /**
+   * 開催していない日（Version 5）。日報に合わせて会期を広げた・離れた開催を 1 つの案件にまとめたときに、回答の無かった日に付く。
+   * 請求しない・アルバイト 0 人・予定個数を割り振らない。あとから、その日の回答が日報に入ったら、同期のときに外す。
+   * 利用者が、その日の請求・アルバイトの人数を変えたときも、外す（開催した日として扱う）。
+   */
+  notHeld?: boolean;
+}
+
+/**
+ * JCOS 案件の収支の条件。金額はすべて「編集できる初期値」で、案件ごとに変えられる。
+ * enabled が true の案件だけ、JCOS の収支計算（請求 − 実費 ＝ 粗利）を使う。false・未設定なら従来の汎用の試算。
+ */
+export interface JcosTerms {
+  enabled: boolean;
+  /** JCOS への請求（売上）: 人件費 1 日あたり（円） */
+  billLaborPerDay: number;
+  /** JCOS への請求（売上）: 材料費 1 日あたり（円） */
+  billMaterialPerDay: number;
+  /** 追加の請求（予備費など。案件によって付く） */
+  extraBillings: OtherCost[];
+  /** こちらの支払い: アルバイト代 1 人・1 稼働日あたり（円） */
+  partTimerPerDay: number;
+  /**
+   * こちらの支払い: 材料原価 制作物 1 個あたり（円）。この案件の標準（初期値 220 円＝フラワーボトルの初期値）。
+   * 内容ごとの原価（unitCosts）を決めていない内容と、内容の分からない個数（手入力の実績など）に使う。
+   */
+  unitCost: number;
+  /**
+   * 内容（日報の「イベント内容」・実施コンテンツの名前）ごとの材料原価（円／個。Version 5.1）。キーは、表記をそろえた名前（report.ts の contentKey）。
+   * 指定の無い内容は、unitCost（案件の標準）を使う。案件ごとに持つ（あとで原価が変わっても、過去の案件の粗利は変わらない）。
+   */
+  unitCosts?: Record<string, number>;
+  /** 日ごとの例外（日付 "YYYY-MM-DD" → 設定） */
+  days: Record<string, JcosDay>;
+}
+
+/** 日報（Google フォームの回答が入るスプレッドシート）の場所 */
+export interface ReportSource {
+  spreadsheetId: string;
+  /** タブの ID（URL の gid）。分かっていれば、タブ名より優先して使う */
+  gid?: number | null;
+}
+
+/** 日報から取り込んだ 1 日分の実績 */
+export interface ReportDay {
+  date: string;
+  /** キットの使用数の合計（＝制作物の実績個数） */
+  count: number;
+  /** 合計のもとになった回答の数 */
+  rows: number;
+  /**
+   * 合計のもとになった回答の会場名（照合用にそろえた形）。同期のあとで、同じ会場名・重なる会期の案件が増えた・
+   * 「この案件の実績にする」の決定が変わった、という場合に、この実績をいまも使ってよいかを確かめ直すために持つ。
+   * この項目が無い実績（以前の版で同期したもの）は、案件の会場名すべてを使って確かめる。
+   */
+  keys?: string[];
+  // ── 以下は Version 5 で追加（すべて任意。以前の版で同期した結果には無い） ──
+  /** 参加組数の合計（入力のあった回答だけを足したもの）。どの回答も未入力なら、この項目は無い（0 組とはみなさない） */
+  groups?: number;
+  /** 参加組数が未入力（空欄）だった回答の数（無ければ 0 件） */
+  groupsBlank?: number;
+  /** 参加人数の合計（入力のあった回答だけ）。どの回答も未入力なら、この項目は無い */
+  people?: number;
+  /** 参加人数が未入力（空欄）だった回答の数 */
+  peopleBlank?: number;
+  // ── 以下は Version 5.1 で追加（任意） ──
+  /**
+   * 「イベント内容」ごとの個数（内容の記載があった回答だけ。内容の名前の順）。内容ごとの材料原価の計算に使う。
+   * 記載の無い回答の個数は、ここに入らない（count との差が、内容の分からない個数）。どの回答にも記載が無い日・以前の版で同期した日には、この項目は無い。
+   */
+  contents?: ReportDayContent[];
+}
+
+/** 1 日分の、「イベント内容」1 種類の個数 */
+export interface ReportDayContent {
+  /** 日報に書かれていた内容（前後の空白を除いたもの。同じ内容の、最初に出てきた書き方） */
+  label: string;
+  count: number;
+}
+
+/** 取り込んだ回答の「イベント内容」ごとの件数と個数（会期の合計。表示用。内容ごとの原価の計算には、日別の ReportDay.contents を使う） */
+export interface ReportContentLine {
+  /** 日報に書かれていた内容（前後の空白を除いたもの） */
+  label: string;
+  rows: number;
+  count: number;
+}
+
+/** 会期のすぐ外にある、この会場の回答（取り込んでいない。会期を広げれば取り込める） */
+export interface ReportOutside {
+  date: string;
+  rows: number;
+  /** キットの使用数の合計（読み取れた回答だけ） */
+  count: number;
+}
+
+/**
+ * 取り込まなかった回答の理由。
+ * いまの同期が記録するのは 'other-project' だけ。読み取れない回答（開催日・キットの使用数・会場名）があるときは、
+ * 一部だけを取り込まずに同期の全体を止めるので、同期の結果には残らない（report.ts の planReportSync）。
+ * 'bad-date'・'bad-count'・'no-venue' は、止める方式にする前の版が保存した結果を読むために残している。
+ */
+export type ReportSkipReason =
+  | 'bad-date'        // （以前の版）会場は一致するが、開催日を読み取れない
+  | 'bad-count'       // （以前の版）会場と開催日は一致するが、キットの使用数を読み取れない（空欄を含む）
+  | 'no-venue'        // （以前の版）開催日は会期内だが、会場名が空欄
+  | 'other-project';  // 会場と開催日は一致するが、会期が重なる別の案件の実績として割り当て済み
+
+export interface ReportSkip {
+  reason: ReportSkipReason;
+  rows: number;
+  /** 対象の開催日（読み取れたものだけ。重複なし・日付順） */
+  dates: string[];
+}
+
+/** 会期が重なる別の案件があり、どちらの実績か決められないため、取り込みを保留した日 */
+export interface ReportHeld {
+  date: string;
+  count: number;
+  rows: number;
+  /** 重なっている案件の名前 */
+  others: string[];
+}
+
+/** 開催日は会期内だが、会場名が一致しなかった回答（別名を登録する候補） */
+export interface ReportUnmatched {
+  /** 日報に書かれていた会場名（前後の空白を除いたもの） */
+  venue: string;
+  rows: number;
+  count: number;
+  dates: string[];
+}
+
+/**
+ * 最後に成功した同期の結果。同期のたびに丸ごと置き換える（足し込まない）ので、何度同期しても二重計上にならず、
+ * 日報の修正・削除もそのまま反映される。失敗した同期では書き換えない。
+ */
+export interface ReportSync {
+  /** 同期した日時（ISO 8601） */
+  at: string;
+  /** 同期したときの会場と会期（あとで会場・会期を変えた場合に、古い実績を使わないための控え） */
+  venueId: string;
+  startDate: string;
+  endDate: string;
+  days: ReportDay[];
+  /** 日報から読んだ回答の数（見出しを除く） */
+  rowsRead: number;
+  /** この案件の実績として取り込んだ回答の数 */
+  rowsUsed: number;
+  /** テスト回答として除いた数 */
+  tests: number;
+  skipped: ReportSkip[];
+  held: ReportHeld[];
+  unmatched: ReportUnmatched[];
+  // ── 以下は Version 5 で追加（すべて任意） ──
+  /** 取り込んだ回答の「イベント内容」ごとの件数と個数 */
+  contents?: ReportContentLine[];
+  /** 会期のすぐ外にある、この会場の回答（取り込んでいない） */
+  outside?: ReportOutside[];
+}
+
+export interface Project {
+  id: string;
+  /** タイトル先頭に入る名称（例: ikyu） */
+  name: string;
+  venueId: string;
+  startDate: string;
+  endDate: string;
+  /** スタッフ配置の既定時間 */
+  openTime: string;
+  closeTime: string;
+  status: ProjectStatus;
+  memo: string;
+  contents: ProjectContent[];
+  assignments: Assignment[];
+  /** 固定の売上（受託料・出店料収入など） */
+  fixedRevenue: number;
+  venueFeeFixed: number;
+  venueFeePerDay: number;
+  /** 売上歩合（%）。対象は参加費売上 */
+  venueFeeRatePct: number;
+  otherCosts: OtherCost[];
+  layout: Layout;
+  updatedAt: number;
+  // ── 以下は Version 4 で追加（すべて任意。無ければ従来どおりの汎用の試算） ──
+  /** JCOS 案件の収支の条件 */
+  jcos?: JcosTerms;
+  /** 手入力の実績個数（日付 → 個数）。同じ日に日報の実績があれば、日報を優先する */
+  actualsManual?: Record<string, number>;
+  /** 日報の場所。同期に成功したときに、使った場所を記録する */
+  reportSource?: ReportSource;
+  /** 最後に成功した日報の同期の結果 */
+  reportSync?: ReportSync;
+  /** 会期が重なる別の案件があるときに、「この案件の実績として取り込む」と利用者が決めた日付 */
+  reportClaims?: string[];
+  // ── 以下は Version 5 で追加（任意） ──
+  /**
+   * 日報から自動で決めた会期の控え（日報から作った案件・日報に合わせて会期を広げた案件）。
+   * いまの会期がこれと同じ間は、日報に連続する日が増えたら、同期のときに会期を自動で伸ばす。
+   * 利用者が会期を手で変えると、これと違う値になるので、自動では変えなくなる。
+   */
+  reportPeriod?: { startDate: string; endDate: string };
+}
+
+// ── アプリ全体 ──────────────────────────────────────────────
+
+export interface AppData {
+  staff: Staff[];
+  venues: Venue[];
+  contents: Content[];
+  partTypes: PartType[];
+  composites: Composite[];
+  projects: Project[];
+}
+
+export type Severity = 'warn' | 'info';
+
+/** 入力チェック結果。入力は禁止せず、警告として表示する */
+export interface Warning {
+  severity: Severity;
+  /** 対象の場所（例: 'assign:<id>:endTime', 'project:endDate', 'part:<partTypeId>'） */
+  target: string;
+  message: string;
 }
