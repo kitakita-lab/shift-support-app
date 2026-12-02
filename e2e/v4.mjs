@@ -5,6 +5,8 @@
 //   J … JCOS 案件の収支（請求と実費の分離・日別・予定と実績・レイアウトとの分離・汎用との行き来）
 //   U … 図の近くの「元に戻す」
 //   F … PDF・JSON の保存（保存用の URL が、すぐに破棄されない）
+//   Z … 図の拡大表示と、選んだものへの操作（Version 6.1）
+//   Q … 図のそばの「追加」の欄・数値での入力・スマホでの並び順・ボタンの文字の選択（Version 6.3・Issue #107）
 //
 // 使い方:
 //   node e2e/v4.mjs                                   … 開発サーバーを自分で起動して確認
@@ -1597,6 +1599,503 @@ add('Z18', '図の何もない所を指でなぞって、ページを送った�
     ok(near((v1[1] - v0[1]) / (await cmPerPx()), 20, 3), `${name}: 戻したあとの表示は、なぞり始めから 20px 分だけ動いている（${v0} → ${v1}）`);
   }
   for (const o of out) ok(Math.abs(o.y2 - o.y0) <= 1, `${o.name}: ページが、なぞり始めの位置に戻らない（始め ${o.y0} → 送られたあと ${o.y1} → 戻したあと ${o.y2}。残り ${o.y2 - o.y0}px）`);
+}, phone);
+
+// Q. 図のそばの「追加」の欄・数値での入力・スマホでの並び順・ボタンの文字の選択（Version 6.3・Issue #107。iPhone 相当の幅・タッチ）
+//    本番での利用で見つかった課題: 「＋」の連打／周辺環境の層では備品を足せない／図と編集の欄を行き来する縦スクロール／「元に戻す」で文字が選択される
+/** 保存してあるデータ（この端末だけのデータ） */
+const appData = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('kkl_workshop_v1')));
+/** 開いている案件（サンプルの「ikyu」）の図 */
+const openLayout = async (page) => (await appData(page)).projects.find((x) => x.name === 'ikyu').layout;
+const layerOn = (page) => page.locator('.toolbar .seg button.is-on').innerText();
+/** 「選択中」の欄の、周辺環境の [X, Y, 幅, 奥行] */
+const envBox = async (page) => { const m = /位置 X (-?\d+) \/ Y (-?\d+)・([\d.]+)×([\d.]+)cm/.exec(await selPanel(page).locator('[data-testid="env-size"]').innerText()); return m.slice(1).map(Number); };
+const selNum = (page, id) => selPanel(page).locator(`[data-testid="sel-${id}"]`);
+/** 数値の欄に打って、Enter（iPhone では「完了」）で決める */
+async function typeNum(page, id, text) {
+  await selNum(page, id).fill(text);
+  await selNum(page, id).press('Enter');
+}
+/** 図面上の点（cm）の、画面上の位置 */
+const screenOf = (page, x, y) => page.evaluate(([cx, cy]) => {
+  const svg = document.querySelector('svg.layout-svg');
+  const q = new DOMPoint(cx, cy).matrixTransform(svg.getScreenCTM());
+  return { x: q.x, y: q.y };
+}, [x, y]);
+/**
+ * iPhone の Safari の動き（ボタン・図を押しても、入力欄からフォーカスが外れない＝欄を離れた合図が来ない）を模す:
+ * 押したときに、ブラウザがフォーカスを移すのを、止める（押した合図・クリックは、ふだんどおり、本物の入力として届く）。入力欄を押したときは、止めない。
+ * （合図をスクリプトから直接送る方法は、使わない。本物の入力と違って、合図を受ける処理の間に、画面の描き直しが入らない）
+ */
+const noFocusMove = (page) => page.evaluate(() => {
+  if (window.__noFocusMove) return;
+  window.__noFocusMove = (e) => { if (!(e.target instanceof Element && e.target.closest('input, textarea, select'))) e.preventDefault(); };
+  document.addEventListener('mousedown', window.__noFocusMove, true);
+});
+const focusedTestId = (page) => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? '');
+
+add('Q1', '図のそばの「追加」の欄から、層を切り替えずに、会場のもの（通路）も、備品（テーブル・L 字）も足せる。足したものは、選ばれた状態になる（層は、自動で切り替わる）。「元に戻す」で、1 つずつ戻る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  eq(await layerOn(page), 'パーツ配置', '前提: 初めは、パーツ配置の層');
+  const l0 = await openLayout(page);
+  // 「追加」の欄は、図のすぐ上。指で押せる大きさ。ページは、横にはみ出さない
+  const strip = await page.locator('[data-testid="quickadd"]').boundingBox(), fig = await figure(page).boundingBox();
+  ok(strip.y + strip.height <= fig.y + 1, '「追加」の欄は、図の上に置くはずです');
+  for (const id of ['quick-part-pt-table', 'quick-env-passage', 'quick-env-zone']) {
+    const b = await page.locator(`[data-testid="${id}"]`).boundingBox();
+    ok(b.height >= 40, `「追加」の欄のボタンが、指で押すには小さすぎます（${id}: 高さ ${Math.round(b.height)}）`);
+  }
+  eq(await overflowX(page), 0, '「追加」の欄を足しても、ページは横にはみ出さない');
+  // パーツ配置の層のまま、通路（会場のもの）を足す → 通路が選ばれ、周辺環境の層になる
+  await tapOn(page, page.locator('[data-testid="quick-env-passage"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  ok((await selPanel(page).innerText()).includes('通路'), '足した通路が、選ばれていない');
+  eq((await envBox(page)).slice(2), [600, 120], '足した通路の大きさ（初期値）');
+  eq(await layerOn(page), '周辺環境（雛形）', '通路を足したあとの層');
+  eq((await openLayout(page)).env.length, l0.env.length + 1, '周辺環境の数');
+  // 周辺環境の層のまま、テーブル（備品）を足す → テーブルが選ばれ、パーツ配置の層になる
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-table"]'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  await until(() => layerOn(page), (x) => x === 'パーツ配置');
+  eq(await layerOn(page), 'パーツ配置', 'テーブルを足したあとの層');
+  ok((await selPanel(page).innerText()).includes('テーブル 150×60'), '足したテーブルが、選ばれていない');
+  eq((await posOf(page)).slice(2), [150, 60], '足したテーブルの大きさ');
+  eq(await countOf(page, 'pt-table'), l0.items.filter((i) => i.partTypeId === 'pt-table').length + 1, 'テーブルの数');
+  // 足したものは、そのまま動かせる（選び直さなくてよい）
+  const p0 = await posOf(page);
+  await tapOn(page, selPanel(page).getByRole('button', { name: '右へ動かす' }));
+  eq((await until(() => posOf(page), (q) => q && q[0] === p0[0] + 5))[0], p0[0] + 5, '足した直後のテーブルを、微調整で動かせる');
+  // 組み合わせ（L 字）も足せる。グループごと選ばれる
+  await tapOn(page, page.locator('[data-testid="quick-comp-cp-l-a"]'));
+  await until(() => selPanel(page).innerText(), (t) => t.includes('グループ: L字'));
+  ok((await selPanel(page).innerText()).includes('グループ: L字'), '足した L 字が、グループごと選ばれていない');
+  eq((await openLayout(page)).items.length, l0.items.length + 1 + 3, 'L 字（3 台）を足したあとの、パーツの数');
+  // 「元に戻す」で、1 つずつ戻る（L 字 → 微調整 → テーブル → 通路）
+  for (let i = 0; i < 4; i++) await undoTap(page);
+  const l1 = await until(() => openLayout(page), (l) => l.items.length === l0.items.length && l.env.length === l0.env.length);
+  eq([l1.items.length, l1.env.length], [l0.items.length, l0.env.length], 'すべて戻したあとの、パーツと周辺環境の数');
+}, phone);
+
+add('Q2', '選んだ周辺環境の幅・奥行・位置を、数値で決められる（「＋」を連打しなくてよい）。1 回の入力は、「元に戻す」1 回で戻る。図面の外に出る値は、端までに収まる。空欄は、何もしない', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await tapOn(page, page.locator('[data-testid="quick-env-passage"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  const W = (await openLayout(page)).width, H = (await openLayout(page)).height;
+  // 入力欄は、指で押せる大きさ・文字は 16px 以上（iPhone が、入力時に画面を拡大しない）
+  for (const id of ['x', 'y', 'w', 'h']) {
+    const b = await selNum(page, id).boundingBox();
+    ok(b.height >= 40 && b.width >= 60, `数値の欄（${id}）が、小さすぎます（${Math.round(b.width)}×${Math.round(b.height)}）`);
+    ok(parseFloat(await selNum(page, id).evaluate((el) => getComputedStyle(el).fontSize)) >= 16, `数値の欄（${id}）の文字が、16px 未満です`);
+    eq(await selNum(page, id).getAttribute('inputmode'), 'decimal', `数値の欄（${id}）は、数字のキーボードを開く`);
+  }
+  const s0 = await envBox(page);
+  eq([await selNum(page, 'w').inputValue(), await selNum(page, 'h').inputValue()], ['600', '120'], '数値の欄の、初めの値');
+  // 幅 600 → 1000（5cm ずつなら 80 回）。奥行 120 → 200。位置は、変わらない
+  await typeNum(page, 'w', '1000');
+  eq(await until(() => envBox(page), (s) => s[2] === 1000), [s0[0], s0[1], 1000, 120], '幅を 1000 と打ったあと');
+  await typeNum(page, 'h', '200');
+  eq(await until(() => envBox(page), (s) => s[3] === 200), [s0[0], s0[1], 1000, 200], '奥行を 200 と打ったあと');
+  // 位置
+  await typeNum(page, 'x', '0');
+  await typeNum(page, 'y', '300');
+  eq(await until(() => envBox(page), (s) => s[0] === 0 && s[1] === 300), [0, 300, 1000, 200], '位置を X 0・Y 300 と打ったあと');
+  // 図面より大きい値: 左上はそのままで、図面の端まで。欄には、収めた値が出る
+  await typeNum(page, 'w', '99999');
+  eq(await until(() => envBox(page), (s) => s[2] === W), [0, 300, W, 200], '図面より大きい幅を打ったあと（図面の幅まで）');
+  eq(await until(() => selNum(page, 'w').inputValue(), (v) => v === String(W)), String(W), '欄に出る値（収めた値）');
+  await typeNum(page, 'y', '99999');
+  eq(await until(() => envBox(page), (s) => s[1] === H - 200), [0, H - 200, W, 200], '図面より下の位置を打ったあと（図面の中まで）');
+  // 空欄・同じ値では、何も変わらない（「元に戻す」の履歴も、進まない＝下で確かめる）。空欄で決めたあとは、欄に、元の値が戻る
+  await typeNum(page, 'w', '');
+  await typeNum(page, 'h', '200');
+  await sleep(150);
+  eq(await envBox(page), [0, H - 200, W, 200], '空欄・同じ値を打ったあと');
+  eq(await selNum(page, 'w').inputValue(), String(W), '空欄で決めたあとは、元の値に戻る');
+  // 全角の数字・小数も受け取る
+  await typeNum(page, 'h', '１５０.５');
+  eq((await until(() => envBox(page), (s) => s[3] === 150.5))[3], 150.5, '全角で打った奥行（150.5）');
+  // これまでの「−／＋」も、そのまま使える。数値の欄も、変わる
+  await tapOn(page, selPanel(page).getByRole('button', { name: '幅を狭くする' }));
+  eq((await until(() => envBox(page), (s) => s[2] === W - 5))[2], W - 5, '「幅 −」を押したあと');
+  eq(await until(() => selNum(page, 'w').inputValue(), (v) => v === String(W - 5)), String(W - 5), '「幅 −」のあと、数値の欄も変わる');
+  // 「元に戻す」は、1 回の入力ごとに、1 回（戻すと、選択は外れるので、保存してある図で確かめる）
+  const passage = async () => { const e = (await openLayout(page)).env.filter((x) => x.kind === 'passage').slice(-1)[0]; return [e.x, e.y, e.w, e.h]; };
+  eq(await passage(), [0, H - 200, W - 5, 150.5], '前提: 保存してある図の、足した通路');
+  const steps = [
+    [[0, H - 200, W, 150.5], '「幅 −」'], [[0, H - 200, W, 200], '奥行（全角）'], [[0, 300, W, 200], '位置 Y（図面の中まで）'], [[0, 300, 1000, 200], '幅（図面の幅まで）'],
+    [[0, s0[1], 1000, 200], '位置 Y'], [[s0[0], s0[1], 1000, 200], '位置 X'], [[s0[0], s0[1], 1000, 120], '奥行'], [[s0[0], s0[1], 600, 120], '幅'],
+  ];
+  for (const [want, name] of steps) {
+    await undoTap(page);
+    eq(await until(passage, (x) => same(x, want)), want, `「元に戻す」: ${name} を戻したあと（空欄・同じ値は、履歴に残っていない）`);
+  }
+}, phone);
+
+add('Q3', 'パーツも、位置を数値で決められる（グループは、まとめて動く）。大きさは、パーツマスタの寸法（1 台ごとには、変えられない）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-table"]'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  eq(await selNum(page, 'w').count(), 0, 'パーツには、大きさの欄は出さない');
+  ok((await selPanel(page).locator('[data-testid="item-size-hint"]').innerText()).includes('パーツマスタの寸法'), '大きさを変えられない理由の案内');
+  await typeNum(page, 'x', '700');
+  await typeNum(page, 'y', '40');
+  eq(await until(() => posOf(page), (q) => q && q[0] === 700 && q[1] === 40), [700, 40, 150, 60], 'テーブルの位置を、数値で決めたあと');
+  // 図面の外: 中まで
+  await typeNum(page, 'x', '-50');
+  eq((await until(() => posOf(page), (q) => q && q[0] === 0))[0], 0, 'マイナスの位置を打ったあと（図面の左端まで）');
+  // 指で、0 の入っている欄に触れると、空欄になる（触れただけでは、全選択にならないので、0 が残ると、「25」と打ったつもりが「025」「250」になる）
+  await tapEnd(page, selNum(page, 'x'));
+  eq(await until(() => selNum(page, 'x').inputValue(), (v) => v === ''), '', '0 の欄に触れたときの表示（空欄）');
+  await type(page, '25');
+  await selNum(page, 'x').press('Enter');
+  eq((await until(() => posOf(page), (q) => q && q[0] === 25))[0], 25, '指で触れて、25 と打ったあとの位置 X');
+  // 触れただけで、何も打たずに離れても、変わらない
+  await tapEnd(page, selNum(page, 'y'));
+  await selNum(page, 'y').press('Enter');
+  await sleep(120);
+  eq((await posOf(page)).slice(0, 2), [25, 40], '触れただけで離れたあとの位置');
+  // グループ（L 字）: 選んでいる 1 台の位置を打つと、まとめて、同じだけ動く
+  await tapOn(page, page.locator('[data-testid="quick-comp-cp-l-a"]'));
+  await until(() => selPanel(page).innerText(), (t) => t.includes('グループ: L字'));
+  const group = async () => { const l = await openLayout(page); const g = l.items[l.items.length - 1].groupId; return l.items.filter((i) => i.groupId === g).map((i) => [i.x, i.y]); };
+  const g0 = await group(), q0 = await posOf(page);
+  await typeNum(page, 'x', String(q0[0] + 200));
+  const g1 = await until(group, (g) => g[0][0] !== g0[0][0]);
+  eq(g1, g0.map(([x, y]) => [x + 200, y]), 'L 字の 3 台が、まとめて 200cm 動く');
+  await undoTap(page);
+  eq(await until(group, (g) => g[0][0] === g0[0][0]), g0, '「元に戻す」1 回で、3 台とも戻る');
+}, phone);
+
+add('Q4', '数値を打ったあと、「完了」を押さずに、図の上のもの・ほかのボタン・下のタブを押しても、打った値は、打ち始めたときに選んでいたものに決まる（iPhone では、ボタンを押しても、欄を離れた合図が来ない）。ほかのものには、入らない。決まったあとは、欄に、決まった値が出る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const envs = async () => (await openLayout(page)).env;
+  const n0 = (await envs()).length;
+  // 柱を 2 本足して、離して置く（柱は、ほかのものより上に描かれるので、図の上で、確実に押せる）
+  await tapOn(page, page.locator('[data-testid="quick-env-pillar"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  await typeNum(page, 'x', '300');
+  await typeNum(page, 'y', '300');
+  await tapOn(page, page.locator('[data-testid="quick-env-pillar"]'));
+  await until(() => envs(), (e) => e.length === n0 + 2);
+  await until(() => envBox(page), (s) => s[0] !== 300);
+  await typeNum(page, 'x', '600');
+  await typeNum(page, 'y', '300');
+  eq(await until(() => envBox(page), (s) => s[0] === 600 && s[1] === 300), [600, 300, 60, 60], '前提: 2 本目の柱を選んでいる');
+  const pillars = async () => (await envs()).filter((e) => e.kind === 'pillar').slice(-2).map((e) => [e.x, e.y, e.w, e.h]);
+  eq(await pillars(), [[300, 300, 60, 60], [600, 300, 60, 60]], '前提: 柱 2 本の位置と大きさ');
+  await noFocusMove(page);                                  // ここから先は、iPhone と同じく、ボタン・図を押しても、フォーカスが動かない
+  // (1) 幅を打って、「完了」を押さずに、図の上で、1 本目の柱を押す → 打った値は、2 本目に入る。1 本目は、変わらず、選ばれる
+  await selNum(page, 'w').fill('90');
+  await showFigure(page);
+  eq(await focusedTestId(page), 'sel-w', '前提: フォーカスは、幅の欄にある');
+  const at = await screenOf(page, 330, 330);
+  await page.touchscreen.tap(at.x, at.y);
+  eq(await until(pillars, (x) => x[1][2] === 90), [[300, 300, 60, 60], [600, 300, 90, 60]], '図の上で、ほかの柱を押したあと（打った幅は、打ち始めたときの柱に入る）');
+  eq(await until(() => envBox(page), (s) => s[0] === 300), [300, 300, 60, 60], '押した柱（1 本目）が選ばれる');
+  eq(await selNum(page, 'w').inputValue(), '60', '新しく選んだ柱の欄には、その柱の値が出る（前の柱へ打った値は、残らない）');
+  // (2) 奥行を打って、フォーカスを欄に残したまま、「複製」を押す → 先に、打った値が決まり、複製にも、その値が入る
+  await selNum(page, 'h').fill('75');
+  eq(await focusedTestId(page), 'sel-h', '前提: フォーカスは、奥行の欄にある');
+  await tapOn(page, selPanel(page).locator('[data-testid="duplicate"]'));
+  const e2 = await until(() => envs(), (e) => e.length === n0 + 3);
+  eq(e2.length, n0 + 3, '複製したあとの、周辺環境の数');
+  const ps = e2.filter((e) => e.kind === 'pillar').slice(-3).map((e) => [e.w, e.h]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  eq(ps, [[60, 75], [60, 75], [90, 60]], '打った奥行（75）は、元の柱と、その複製に入る。もう 1 本は、変わらない');
+  // (3) 図面より大きい幅を打って、フォーカスを欄に残したまま、「幅 −」を押す → 打った値が決まり（図面の端まで）、そこから 5cm 狭くなる。
+  //     欄には、打った文字ではなく、決まったあとの値が出る（フォーカスは、欄から外れる）
+  await until(() => envBox(page), (s) => s[3] === 75);
+  const b3 = await envBox(page), W = (await openLayout(page)).width;
+  await selNum(page, 'w').fill('99999');
+  await tapOn(page, selPanel(page).getByRole('button', { name: '幅を狭くする' }));
+  eq((await until(() => envBox(page), (s) => s[2] === W - b3[0] - 5))[2], W - b3[0] - 5, '図面より大きい幅を打って、「幅 −」を押したあと（図面の端まで − 5cm）');
+  eq(await until(() => selNum(page, 'w').inputValue(), (v) => v === String(W - b3[0] - 5)), String(W - b3[0] - 5), '欄には、決まったあとの値が出る（打った「99999」が、残らない）');
+  ok((await focusedTestId(page)) !== 'sel-w', '決まったあとは、フォーカスが、欄から外れる（iPhone では、キーボードが閉じる）');
+  // (4) 位置を打って、フォーカスを欄に残したまま、下のタブ（エディタの外）を押して、ほかのシートへ移る（欄ごと消える）→ 打った値は、移る前に決まる
+  const before = await envBox(page);
+  await selNum(page, 'y').fill('500');
+  eq(await focusedTestId(page), 'sel-y', '前提: フォーカスは、位置 Y の欄にある');
+  await tapOn(page, page.locator('.sheettabs button', { hasText: '基本情報' }));
+  await page.waitForSelector('.sheettabs button.is-on:has-text("基本情報")');
+  const e3 = await until(() => envs(), (e) => e.some((x) => x.kind === 'pillar' && x.y === 500));
+  eq(e3.filter((x) => x.kind === 'pillar' && x.y === 500).map((x) => [x.x, x.y, x.w, x.h]), [[before[0], 500, before[2], before[3]]], 'ほかのシートへ移ったあと（打った位置 Y は、選んでいた柱に入る）');
+  eq(e3.length, n0 + 3, 'ほかのものは、増えも減りもしない');
+}, phone);
+
+add('Q5', 'スマホの幅では、図が、追加の表より上にある。「選択中」の欄は、図のすぐ下。何かを選んでも・足しても、図は、画面の中で動かない（ページが、勝手に送られない）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const top = (sel) => page.locator(sel).first().boundingBox().then((b) => b.y);
+  const order = async () => {
+    const c = await page.locator('.editor__canvas').boundingBox(), sp = await selPanel(page).boundingBox();
+    return { canvasTop: c.y, canvasBottom: c.y + c.height, sel: sp.y, selBottom: sp.y + sp.height, table: await top('.editor__side table.grid'), notes: await top('.panel--notes') };
+  };
+  const o = await order();
+  ok(o.canvasTop < o.table, `図が、パーツの表より下にあります（図 ${Math.round(o.canvasTop)} ／ 表 ${Math.round(o.table)}）`);
+  ok(o.sel >= o.canvasBottom - 1 && o.sel < o.table, '「選択中」の欄は、図のすぐ下（パーツの表より上）のはずです');
+  ok(o.table < o.notes, '注記の欄は、パーツの表の下のはずです');
+  // 図を画面に出して、パーツを選ぶ: 図の位置も、ページの位置も、変わらない（「選択中」の欄が伸びるだけ）
+  await showFigure(page);
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  const y0 = await scrollYOf(page), f0 = (await figure(page).boundingBox()).y, h0 = (await selPanel(page).boundingBox()).height;
+  const b = await label.boundingBox();
+  await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  await sleep(250);
+  ok((await selPanel(page).boundingBox()).height > h0 + 100, '前提: 選ぶと、「選択中」の欄が伸びる');
+  ok(near(await scrollYOf(page), y0, 1), `パーツを選んだら、ページが送られた（${y0} → ${await scrollYOf(page)}）`);
+  ok(near((await figure(page).boundingBox()).y, f0, 1), 'パーツを選んだら、図が、画面の中で動いた');
+  // 周辺環境の層でも、同じ並び（図 → 選択中 → 追加の欄）。「追加」の欄から足しても、図は動かない
+  // 図の欄（「追加」・拡大縮小・図）の上端を、画面上部の固定の見出しのすぐ下に合わせると、図の全体まで、1 画面に収まる（下のタブに隠れない）
+  await page.locator('.editor__canvas').evaluate((el) => {
+    const head = Math.max(...[...document.querySelectorAll('.app__head, .spacebar')].map((x) => x.getBoundingClientRect().bottom));
+    window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - head - 2);
+  });
+  await sleep(250);
+  const headBottom = await page.evaluate(() => Math.max(...[...document.querySelectorAll('.app__head, .spacebar')].map((x) => x.getBoundingClientRect().bottom)));
+  const tabsTop = (await page.locator('.sheettabs').boundingBox()).y;
+  const chip = await page.locator('[data-testid="quick-env-zone"]').boundingBox(), zoom = await page.locator('[data-testid="zoombar"]').boundingBox(), figNow = await figure(page).boundingBox();
+  ok(chip.y >= headBottom - 0.5, `「追加」の欄が、固定の見出しに隠れています（${Math.round(chip.y)} ／ 見出しの下端 ${Math.round(headBottom)}）`);
+  ok(zoom.y >= chip.y + chip.height - 0.5 && figNow.y >= zoom.y + zoom.height - 0.5, '並びは、「追加」→ 拡大縮小 → 図 のはずです');
+  ok(figNow.y + figNow.height <= tabsTop + 0.5, `「追加」の欄・拡大縮小・図の全体が、1 画面に収まりません（図の下端 ${Math.round(figNow.y + figNow.height)} ／ 下のタブの上端 ${Math.round(tabsTop)}）`);
+  const y1b = await scrollYOf(page), f1b = figNow.y;
+  await page.touchscreen.tap(chip.x + chip.width / 2, chip.y + chip.height / 2);
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  await sleep(250);
+  ok(near(await scrollYOf(page), y1b, 1), `区画を足したら、ページが送られた（${y1b} → ${await scrollYOf(page)}）`);
+  ok(near((await figure(page).boundingBox()).y, f1b, 1), '区画を足したら、図が、画面の中で動いた');
+  const c2 = await page.locator('.editor__canvas').boundingBox(), sp2 = await selPanel(page).boundingBox();
+  const envAdd = await page.locator('.editor__side > .panel', { hasText: '周辺環境を追加' }).boundingBox();
+  ok(sp2.y >= c2.y + c2.height - 1 && sp2.y < envAdd.y, '周辺環境の層でも、「選択中」の欄は、図のすぐ下（これまでの追加の欄より上）のはずです');
+  eq(await overflowX(page), 0, 'ページは、横にはみ出さない');
+}, phone);
+
+add('Q6', 'ボタンには、文字を選択させない・続けて押しても画面を拡大しない指定が入っている（iPhone で、「元に戻す」などを続けて押す・長押しすると、文字が選択されていた）。入力欄は、これまでどおり選択できる', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await tapOn(page, page.locator('[data-testid="quick-env-passage"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  await showFigure(page);
+  await page.locator('[data-testid="undo-fab"] button').waitFor();
+  const styles = await page.evaluate(() => {
+    const pick = (sel) => [...document.querySelectorAll(sel)].filter((el) => el.getClientRects().length > 0);
+    const of = (el) => { const c = getComputedStyle(el); return { text: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 12), userSelect: c.userSelect || c.webkitUserSelect, touchAction: c.touchAction }; };
+    return {
+      buttons: pick('.editor button, .undofab button, .sheettabs button, .app__tabs button').map(of),
+      around: pick('.nudge__label, .stepper span, .zoombar__pct, .quickadd__label').map(of),
+    };
+  });
+  ok(styles.buttons.length >= 20, `前提: 画面にボタンがある（${styles.buttons.length} 個）`);
+  const bad = styles.buttons.filter((b) => b.userSelect !== 'none' || b.touchAction !== 'manipulation');
+  eq(bad, [], '文字を選択できる・続けて押すと拡大するボタン');
+  eq(styles.around.filter((b) => b.userSelect !== 'none'), [], 'ボタンのまわりの文字（見出し・数）も、選択されない');
+  // （続けて押したときに、実際に選択されないことは、ここでは確かめられない。Chromium は、もともと、ボタンの文字を選択しない。確かめているのは、指定が入っていること）
+  // 入力欄の文字は、これまでどおり、選択できる（打ち直すため）
+  await tapOn(page, page.locator('[data-testid="quick-env-passage"]'));
+  await selPanel(page).locator('[data-testid="env-label"]').waitFor();
+  eq(await selPanel(page).locator('[data-testid="env-label"]').evaluate((el) => getComputedStyle(el).userSelect), 'auto', '入力欄は、選択できる');
+}, phone);
+
+add('Q7', '案件の中で、会場のもの（通路）を足して、大きさ・位置を変えても、会場マスタの雛形・ほかの案件は、変わらない', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const d0 = await appData(page);
+  const others = (d) => JSON.stringify(d.projects.filter((x) => x.name !== 'ikyu'));
+  ok(d0.projects.length >= 2 && d0.venues.length >= 1, '前提: サンプルに、案件が 2 件以上・会場が 1 件以上ある');
+  await tapOn(page, page.locator('[data-testid="quick-env-passage"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  await typeNum(page, 'w', '900');
+  await typeNum(page, 'x', '100');
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-banner"]'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  const d1 = await until(() => appData(page), (d) => d.projects.find((x) => x.name === 'ikyu').layout.items.length === d0.projects.find((x) => x.name === 'ikyu').layout.items.length + 1);
+  const l0 = d0.projects.find((x) => x.name === 'ikyu').layout, l1 = d1.projects.find((x) => x.name === 'ikyu').layout;
+  eq([l1.env.length, l1.items.length], [l0.env.length + 1, l0.items.length + 1], 'この案件の図には、通路とバナーが増える');
+  ok(l1.env.some((e) => e.kind === 'passage' && e.w === 900 && e.x === 100), 'この案件の通路は、打った大きさ・位置になる');
+  eq(JSON.stringify(d1.venues), JSON.stringify(d0.venues), '会場マスタ（雛形を含む）は、変わらない');
+  eq(others(d1), others(d0), 'ほかの案件は、変わらない');
+  eq(JSON.stringify(d1.partTypes), JSON.stringify(d0.partTypes), 'パーツマスタは、変わらない');
+}, phone);
+
+add('Q8', '会場の雛形の編集でも、図のそばの「追加」の欄（会場のものだけ）と、数値での入力が使える。備品・区画・動線は、出ない', async ({ page }) => {
+  await loadSample(page);
+  await tab(page, '会場');
+  await page.getByRole('button', { name: '雛形を編集' }).click();
+  await page.locator('[data-testid="quickadd"]').waitFor();
+  eq(await page.locator('[data-testid="quickadd-parts"]').count(), 0, '雛形の編集では、備品の「追加」は出さない');
+  eq(await page.locator('[data-testid="quick-env-zone"], [data-testid="quick-env-flow"]').count(), 0, '雛形の編集では、区画・動線の「追加」は出さない');
+  const rows = () => page.locator('.editor__envgrid tbody tr').count();
+  const n0 = await rows();
+  await tapOn(page, page.locator('[data-testid="quick-env-wall"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  eq(await until(rows, (n) => n === n0 + 1), n0 + 1, '壁を足したあとの、周辺環境の数');
+  ok((await selPanel(page).innerText()).includes('壁・扉'), '足した壁が、選ばれていない');
+  await typeNum(page, 'w', '450');
+  await typeNum(page, 'h', '3');
+  eq((await until(() => envBox(page), (s) => s[2] === 450 && s[3] === 3)).slice(2), [450, 3], '壁の長さ 450・太さ 3 を、数値で決めたあと（細いものも、打った値のとおり）');
+  const venue = (await appData(page)).venues.find((v) => v.template.env.some((e) => e.kind === 'wall' && e.w === 450 && e.h === 3));
+  ok(venue, '雛形に、打った大きさの壁が入っていない');
+}, phone);
+
+add('Q9', 'PC（マウス）でも、「追加」の欄から足せて、数値で決められる。欄を離れる（ほかのボタンを押す）と決まる。これまでの層の切り替え・表の「＋」も、そのまま使える', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const l0 = await openLayout(page);
+  // 「追加」の欄は、横に送らなくても、全部が見える（折り返す）
+  const strip = await page.locator('[data-testid="quickadd"]').boundingBox();
+  for (const id of ['quick-part-pt-eye', 'quick-comp-cp-row2', 'quick-env-nogo']) {
+    const b = await page.locator(`[data-testid="${id}"]`).boundingBox();
+    ok(b.x >= strip.x - 0.5 && b.x + b.width <= strip.x + strip.width + 0.5, `「追加」の欄のボタン（${id}）が、欄の外にはみ出しています`);
+  }
+  await page.locator('[data-testid="quick-env-wall"]').click();
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  eq(await layerOn(page), '周辺環境（雛形）', '壁を足したあとの層');
+  // 打って、Enter を押さずに、ほかのボタン（選択を拡大）を押す → 欄を離れた時点で決まる
+  await selNum(page, 'w').fill('820');
+  await page.locator('[data-testid="zoom-fit"]').click();
+  eq((await until(() => envBox(page), (s) => s[2] === 820))[2], 820, '欄を離れたあとの幅');
+  await page.locator('[data-testid="zoom-reset"]').click();
+  // Tab で次の欄へ移っても、決まる
+  await selNum(page, 'x').fill('15');
+  await page.keyboard.press('Tab');
+  eq((await until(() => envBox(page), (s) => s[0] === 15))[0], 15, 'Tab で欄を移ったあとの位置 X');
+  // これまでの操作: 表の「＋ 通路」・層の切り替え・パーツの表の「＋」
+  await page.getByRole('button', { name: '＋ 通路' }).click();
+  eq((await until(() => openLayout(page), (l) => l.env.length === l0.env.length + 2)).env.length, l0.env.length + 2, '表の「＋ 通路」で足したあとの数');
+  await page.getByRole('button', { name: 'パーツ配置' }).click();
+  await page.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
+  eq(await until(() => countOf(page, 'pt-chair'), (c) => c === l0.items.filter((i) => i.partTypeId === 'pt-chair').length + 1), l0.items.filter((i) => i.partTypeId === 'pt-chair').length + 1, '表の「＋」で足したあとの、椅子の数');
+  eq(await selPanel(page).locator('[data-testid="nudge"]').count(), 0, '表の「＋」で足したものは、これまでどおり、選ばれない（続けて押す間に、欄の高さが変わらないように）');
+});
+
+add('Q10', '会場の雛形の編集で、数値を打ちかけたまま（「完了」を押さずに）、その会場の行を削除しても、会場は、削除されたまま（打ちかけの値の保存で、会場が戻らない）。ほかの会場は、変わらない', async ({ page }) => {
+  await loadSample(page);
+  await tab(page, '会場');
+  // 会場を 1 つ足して（2 行目）、その雛形を編集する
+  await page.getByRole('button', { name: '＋ 会場を追加' }).click();
+  const d0 = await until(() => appData(page), (d) => d.venues.length === 2);
+  eq(d0.venues.length, 2, '前提: 会場が 2 つ');
+  const firstVenue = JSON.stringify(d0.venues[0]);
+  const row = page.locator('.grid tbody tr').nth(1);
+  await row.getByRole('button', { name: '雛形を編集' }).click();
+  await tapOn(page, page.locator('[data-testid="quick-env-passage"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  const d1 = await until(() => appData(page), (d) => d.venues[1].template.env.length === 1);
+  eq(d1.venues[1].template.env.length, 1, '前提: 足した会場の雛形に、通路が 1 つ');
+  // 幅を打ちかけて、フォーカスを欄に残したまま（iPhone の動き）、その会場の行の「×」を押す
+  await noFocusMove(page);
+  await selNum(page, 'w').fill('777');
+  eq(await focusedTestId(page), 'sel-w', '前提: フォーカスは、幅の欄にある');
+  await tapOn(page, row.locator('button[title="この行を削除"]'));
+  const d2 = await until(() => appData(page), (d) => d.venues.length === 1);
+  await sleep(300);
+  const d3 = await appData(page);
+  eq(d3.venues.length, 1, '削除したあとの、会場の数（打ちかけの値の保存で、会場が戻っていない）');
+  eq(JSON.stringify(d3.venues[0]), firstVenue, '残った会場は、変わらない');
+  eq(d2.venues.length, 1, '削除した直後の、会場の数');
+  eq(await page.locator('[data-testid="quickadd"]').count(), 0, '雛形の編集の欄は、閉じる');
+}, phone);
+
+add('Q11', '数値を打っている途中で、ページを送っても・図の何もない所をなぞっても・図の何もない所から 2 本の指で拡大しても、打ちかけの値は、まだ決まらない（「1200」の途中の「12」が、図に入らない）。ボタンを押すと、1 回分として決まる', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await tapOn(page, page.locator('[data-testid="quick-env-passage"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  const passage = async () => { const e = (await openLayout(page)).env.filter((x) => x.kind === 'passage').slice(-1)[0]; return [e.w, e.h]; };
+  eq(await passage(), [600, 120], '前提: 足した通路の大きさ');
+  await noFocusMove(page);
+  const t = await touches(page);
+  await selNum(page, 'w').fill('12');
+  // (1) 「選択中」の欄の上を、指でなぞって、ページを送る
+  const title = await selPanel(page).locator('.panel__title').boundingBox();
+  let y0 = await scrollYOf(page);
+  await t.drag({ x: title.x + 40, y: title.y + 8 }, 0, -90);
+  ok((await until(() => scrollYOf(page), (y) => y > y0 + 40)) > y0 + 40, '前提: なぞると、ページが送られる');
+  // (2) 図の何もない所を、指でなぞる（ページが送られる）
+  await showFigure(page);
+  let p = await bgPoint(page);
+  ok(p, '前提: 図の中に、何も置かれていない所がある');
+  y0 = await scrollYOf(page);
+  await t.drag(p, 0, -80);
+  ok((await until(() => scrollYOf(page), (y) => y > y0 + 40)) > y0 + 40, '前提: 図の何もない所をなぞると、ページが送られる');
+  // (3) 2 本の指で、図を拡大する（指を置くのは、何もない所の両側。動かせるものの上に置いた指は、「動かし始め」として扱われ、その時点で、打った値が決まる）
+  await showFigure(page);
+  p = await bgPoint(page);
+  ok(p, '前提: 図の中に、何も置かれていない所がある');
+  await t.pinch(p, 6, 60);
+  ok((await until(() => zoomPct(page), (z) => z !== '100%')) !== '100%', '前提: 2 本の指で、図が拡大される');
+  await sleep(200);
+  eq(await passage(), [600, 120], 'なぞった・拡大しただけでは、打ちかけの「12」は、図に入らない');
+  eq(await selNum(page, 'w').inputValue(), '12', '打ちかけの文字は、欄に残っている');
+  eq(await focusedTestId(page), 'sel-w', 'フォーカスも、欄に残っている（続きを打てる）');
+  eq(await page.getByRole('button', { name: /元に戻す/ }).first().isEnabled(), true, '前提: 通路を足したので、「元に戻す」は押せる');
+  // 続きを打って、ボタン（全体）を押す → 決まる（1 回分として）。図の上のものを押して決まることは、Q4 の (1)
+  await selNum(page, 'w').fill('1200');
+  await tapOn(page, page.locator('[data-testid="zoom-reset"]'));
+  eq(await until(passage, (x) => x[0] === 1200), [1200, 120], '続きを打って、ボタン（全体）を押したあと');
+  await undoTap(page);
+  eq(await until(passage, (x) => x[0] === 600), [600, 120], '「元に戻す」1 回で、打つ前の幅に戻る（途中の「12」は、履歴に無い）');
+}, phone);
+
+add('Q12', 'スマホの幅で、パーツの表の「−」を押して、選んでいたパーツが消えても（「選択中」の欄が縮んでも）、押した「−」は、指の下から動かない（続けて押しても、ほかの行のボタンに当たらない）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const counts = async () => { const l = await openLayout(page); const m = {}; for (const i of l.items) m[i.partTypeId] = (m[i.partTypeId] ?? 0) + 1; return m; };
+  const c0 = await counts();
+  // 椅子を足す（足した椅子が、選ばれる）→ パーツの表の、椅子の「−」を、画面に出す
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-chair"]'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  const minus = page.getByRole('button', { name: '椅子（制作席）を減らす' });
+  await center(minus);
+  await sleep(250);
+  const b0 = await minus.boundingBox(), h0 = (await selPanel(page).boundingBox()).height;
+  const at = { x: b0.x + b0.width / 2, y: b0.y + b0.height / 2 };
+  eq(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.getAttribute('aria-label') ?? '', [at.x, at.y]), '椅子（制作席）を減らす', '前提: 押す位置にあるのは、椅子の「−」（ほかのものに隠れていない）');
+  // 1 回目: 足した椅子（＝選んでいたもの）が消える。「選択中」の欄は縮むが、「−」は、同じ位置にある
+  await page.touchscreen.tap(at.x, at.y);
+  await until(counts, (c) => c['pt-chair'] === c0['pt-chair']);
+  await sleep(250);
+  ok((await selPanel(page).boundingBox()).height < h0 - 100, '前提: 選んでいた椅子が消えて、「選択中」の欄が縮む');
+  const b1 = await minus.boundingBox();
+  ok(near(b1.y, b0.y, 2), `「−」が、指の下から動いた（${Math.round(b0.y)} → ${Math.round(b1.y)}）`);
+  // 2 回目: 同じ位置を、もう一度押す → 椅子が、もう 1 つ減る（ほかの種類は、変わらない）
+  await sleep(300);
+  await page.touchscreen.tap(at.x, at.y);
+  const c2 = await until(counts, (c) => c['pt-chair'] === c0['pt-chair'] - 1);
+  eq(c2, { ...c0, 'pt-chair': c0['pt-chair'] - 1 }, '同じ位置を 2 回押したあとの、パーツの数（椅子だけが、2 回分減る）');
+  // 表のボタンを押した直後（1 秒以内）に、図の上のパーツに触れても、ページを送らない（「選択中」の欄が伸びるが、押した所を保つのは、表のボタンを押したときだけ。
+  // 図に触れた時点で、覚えた位置は捨てる。捨てないと、欄が伸びた分だけ、ページが送られて、図が、指の下から動く）
+  const plus = page.getByRole('button', { name: 'テーブル 150×60を増やす' });        // 表の 1 行目（図に、いちばん近い行）
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^ikyuアクセサリー$/ });   // 図の下のほうにあるパーツ
+  // 図の上のパーツと、表の「＋」が、同じ画面に入る位置にする（パーツを、固定の見出しのすぐ下に）
+  await label.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 190));
+  await sleep(250);
+  const pb = await plus.boundingBox(), lb = await label.boundingBox();
+  /** その位置を押したときに、当たるもの（図の上の、動かせるものなら「図のパーツ」。ボタンなら、その名前） */
+  const hit = (pt) => page.evaluate(([x, y]) => {
+    const el = document.elementFromPoint(x, y);
+    if (!el) return '';
+    if (el.closest('svg.layout-svg')) return el.closest('g[style*="cursor"]') ? '図のパーツ' : '図';
+    return el.getAttribute('aria-label') ?? el.textContent ?? el.tagName;
+  }, pt);
+  const plusAt = [pb.x + pb.width / 2, pb.y + pb.height / 2], labelAt = [lb.x + lb.width / 2, lb.y + lb.height / 2];
+  eq([await hit(plusAt), await hit(labelAt)], ['テーブル 150×60を増やす', '図のパーツ'], '前提: 表の「＋」と、図の上のパーツが、同じ画面にあって、ほかのもの（右下の「元に戻す」など）に隠れていない');
+  const hBefore = (await selPanel(page).boundingBox()).height, tables = c0['pt-table'];
+  await page.touchscreen.tap(plusAt[0], plusAt[1]);                                    // 表の「＋」（テーブルが 1 つ増える。選ばれない）
+  eq((await until(counts, (c) => c['pt-table'] === tables + 1))['pt-table'], tables + 1, '前提: 表の「＋」で、テーブルが 1 つ増える');
+  // （足したテーブルが、ほかのパーツに重なって、図の下に警告が出ると、その分だけ、表が下がる。押した「＋」は、指の下に保たれ、図が、その分だけ上へ動く。図の上のパーツの位置を、測り直す）
+  const lb2 = await label.boundingBox();
+  const labelAt2 = [lb2.x + lb2.width / 2, lb2.y + lb2.height / 2];
+  eq([await hit(labelAt2), near((await plus.boundingBox()).y, pb.y, 2)], ['図のパーツ', true], '前提: 図の上のパーツは、まだ画面にあり、表の「＋」は、押した位置から動いていない');
+  const y0 = await scrollYOf(page);
+  await page.touchscreen.tap(labelAt2[0], labelAt2[1]);                                // すぐに、図の上のパーツに触れる（選ばれて、「選択中」の欄が伸びる）
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  ok((await selPanel(page).boundingBox()).height > hBefore + 100, '前提: パーツを選んで、「選択中」の欄が伸びる');
+  await sleep(250);
+  ok(near(await scrollYOf(page), y0, 1), `表のボタンを押した直後に、図の上のパーツを選んだら、ページが送られた（${y0} → ${await scrollYOf(page)}）`);
 }, phone);
 
 // ── 実行 ────────────────────────────────────────────────────
