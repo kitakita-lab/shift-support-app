@@ -260,7 +260,11 @@ export const syncLabel = (page) => page.locator('.sync').first().innerText();
 
 /** ログインして、共有データが使える状態になるまで待つ */
 export async function signIn(page, email, opts = {}) {
-  if (_autoRoster) await roster({ [email.toLowerCase()]: 'owner' });
+  if (_autoRoster) {
+    const e = email.toLowerCase();
+    if (!_autoOwner) _autoOwner = e;
+    await roster({ [e]: FORCE_ROLE === 'owner' || _autoOwner === e ? 'owner' : 'member' });
+  }
   await page.evaluate(([e, o]) => window.__kkl.signInAs(e, o), [email, opts]);
   await page.waitForSelector('.auth-user');
   if ((await appFormat(page)) === 'v3') {
@@ -358,10 +362,14 @@ export const notices = (page) => page.locator('[data-testid="notices"] li').allI
 // ふだん、現在のルール（firestore.rules＝ログインしていれば誰でも）で流している確認項目を、メンバー制のルールで流す:
 //   KKL_FORCE_RULES=firestore.v3.rules node e2e/sync/run.mjs sync
 // 効くのは、ルールを自分で指定していない確認項目だけ（ルールの違いそのものを確かめる項目は、そのまま）。
-// その項目でログインするアカウントは、ログインの直前に、名簿へ管理者として登録する（本番では、名簿にある人だけが使う。その状態にそろえる）。
+// その項目でログインするアカウントは、ログインの直前に、名簿へ登録する（本番では、名簿にある人だけが使う。その状態にそろえる）。
+// 役割は、その項目で最初にログインしたアカウントが管理者、あとのアカウントはメンバー（管理者と、ふつうのメンバーの、両方の動きを通す）。
+//   KKL_FORCE_ROLE=owner を付けると、全員を管理者にする（移行のように、管理者だけができる操作を、複数の端末で行う項目のため）。
 const FORCE_RULES = process.env.KKL_FORCE_RULES || '';
+const FORCE_ROLE = process.env.KKL_FORCE_ROLE || 'mixed';
 let _rules = 'firestore.rules';   // いまの確認項目が使っているルール
 let _autoRoster = false;          // いまの確認項目で、ログインするアカウントを、名簿に足すか
+let _autoOwner = '';              // いまの確認項目で、最初にログインしたアカウント（管理者にする）
 
 // ── 確認項目の登録と実行 ────────────────────────────────────
 const scenarios = [];
@@ -379,6 +387,7 @@ export async function runAll(ctx) {
       await admin.reset();
       _rules = s.opts.rules ?? (FORCE_RULES || 'firestore.rules');
       _autoRoster = !!FORCE_RULES && !s.opts.rules;
+      _autoOwner = '';
       await admin.loadRules(_rules);
       const need = s.opts.needs;
       if (need === 'v3' && ctx.format !== 'v3') skipped = 'この版には無い機能（Version 3 で追加）';
@@ -405,7 +414,7 @@ export async function runFile(title, cleanup = () => {}) {
     const probe = await device(app.url, 'probe');
     const format = await appFormat(await probe.open());
     await probe.close();
-    console.log(`\n${title}\n対象: ${app.url}（共有データの形式: ${format === 'v3' ? 'Version 3' : 'V1・V2'}）${FORCE_RULES ? `\nルール: ${FORCE_RULES} を、ルールを指定していない確認項目に適用（ログインするアカウントは、名簿に管理者として登録）` : ''}\n`);
+    console.log(`\n${title}\n対象: ${app.url}（共有データの形式: ${format === 'v3' ? 'Version 3' : 'V1・V2'}）${FORCE_RULES ? `\nルール: ${FORCE_RULES} を、ルールを指定していない確認項目に適用（ログインするアカウントは、名簿に登録。${FORCE_ROLE === 'owner' ? '全員が管理者' : '最初のアカウントが管理者、あとはメンバー'}）` : ''}\n`);
     results = await runAll({ url: app.url, format });
   } finally {
     await closeBrowser();

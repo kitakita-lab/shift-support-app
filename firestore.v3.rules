@@ -1,10 +1,11 @@
 rules_version = '2';
 
 // ============================================================
-// ワークショップ運営プランナー Version 3 のルール案（メンバー制）
+// ワークショップ運営プランナーのルール（メンバー制）
 //
-// ★ これは「案」。firebase.json が指しているのは firestore.rules で、このファイルは
-//   自動ではデプロイされない。適用の手順と注意は docs/02_新アプリ設計書.md を参照。
+// 本番に公開するルール。firebase.json は、このファイルを指している（firestore.rules は、旧アプリの時代のルールで、
+// エミュレータの検査が「現在のルール」として使うだけ）。
+// 公開は、オーナーの操作（Firebase の画面に、この全文を貼って「公開」）。手順と注意は docs/04_本番移行手順.md の手順 4。
 //
 // 考え方:
 //   - teams/{チーム}/members/{メールアドレス（小文字）} に登録された Google アカウントだけが、
@@ -12,6 +13,10 @@ rules_version = '2';
 //   - 名簿を変えられるのは管理者（role: 'owner'）だけ。
 //   - アプリが使う場所だけを名前で許可する。一覧は src/store/collections.json と一致させる
 //     （e2e/sync/rules.mjs が照合する）。それ以外の場所、2 階層より深い場所はすべて拒否。
+//   - 「チームのデータ」の条件は、場所の名前の確認（名簿を見ない）を先に、名簿の確認（isMember・isOwner）を後に書く。
+//     && は、左が成り立たなければ、右を評価しない。場所の合わない行では、名簿を見に行かないので、
+//     1 回の書き込みで名簿を見る回数は、新アプリ・旧アプリのデータで 1 回、形式の情報・バックアップで 2 回になる
+//     （1 回の要求で、ルールがほかのドキュメントを見てよい回数には、上限がある。まとめて書く操作でも、上限に届かないようにしている）。
 // ============================================================
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -57,15 +62,15 @@ service cloud.firestore {
     // ── チームのデータ ──
     match /teams/{teamId}/{coll}/{docId} {
       // 新アプリ・旧アプリのデータ: メンバーが読み書きできる
-      allow read, write: if isMember(teamId) && (isAppData(coll) || isOldAppData(coll));
+      allow read, write: if (isAppData(coll) || isOldAppData(coll)) && isMember(teamId);
       // V1・V2 の形式のデータ: 読むだけ（古いアプリから書き換えさせない。移行元として残す）
-      allow read: if isMember(teamId) && isLegacyData(coll);
+      allow read: if isLegacyData(coll) && isMember(teamId);
       // 形式の情報・バックアップ: 読むのはメンバー、作成と更新は管理者。削除は誰にもできない
-      allow read: if isMember(teamId) && isAdminData(coll);
-      allow create: if isOwner(teamId) && isAdminData(coll);
+      allow read: if isAdminData(coll) && isMember(teamId);
+      allow create: if isAdminData(coll) && isOwner(teamId);
       // 形式の情報の「移行済み・使える状態」の印（status: 'done'）は、付いたあとは外せない
       // （完了後に、未完了や失敗へ書き換えると、ほかの端末が「移行のやり直し」を案内してしまうため）
-      allow update: if isOwner(teamId) && isAdminData(coll)
+      allow update: if isAdminData(coll) && isOwner(teamId)
         && !(coll == 'wsMeta' && resource.data.get('status', '') == 'done' && request.resource.data.get('status', '') != 'done');
     }
 
