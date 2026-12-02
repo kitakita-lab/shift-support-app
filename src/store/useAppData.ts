@@ -141,6 +141,15 @@ export function useAppData(): AppStore {
       });
       return `${p.name}（控え）`;
     },
+    // 共有に反映できなかった会場の雛形を、この端末の会場に、控えとして残す（新しい会場として足す。既にある会場は、変えない）。
+    // 日報での会場名（別名）は、控えには持たせない（この端末の日報の照合で、元の会場と取り違えないように）
+    stashVenue: (v) => {
+      const name = `${v.name || '名称未設定'}（控え）`;
+      const copy = { ...v, id: genId(), name };
+      delete copy.reportNames;
+      setLocal((d) => ({ ...d, venues: [...d.venues, copy] }));
+      return name;
+    },
     notify,
     download: downloadJson,
   };
@@ -159,6 +168,7 @@ export function useAppData(): AppStore {
     }
     const s = new SharedSession({ uid, email, displayName }, {
       stash: (p, d) => hooks.current.stash(p, d),
+      stashVenue: (v) => hooks.current.stashVenue(v),
       notify: (k, t) => hooks.current.notify(k, t),
       download: (f, j) => hooks.current.download(f, j),
     });

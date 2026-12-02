@@ -8,10 +8,13 @@
 //   3. 入力中の内容は、届いた古い内容で巻き戻さない（自分が変えた項目だけ手元を優先する）。
 //   4. 送れなかった変更は黙って捨てない（表示する。案件は「この端末だけのデータ」に控えを残す）。
 //   5. メンバーでないアカウントには、共有データを読ませない（購読を始めない）。
+//   6. 図（案件のレイアウト・会場の雛形）は、全体で 1 つの項目なので、2 の「変えた項目だけ」では守れない。
+//      図を含む変更は、共有側の図が「編集を始めたときの図」のままかを確かめてから書く（確かめることと書くことを、1 つのトランザクションで行う）。
+//      つながっていない間は、端末内の送信待ちに渡さずに持つ（つながったときに、確かめずに送られないように）。
 import { defaultComposites, defaultPartTypes, emptyData } from '../domain/seed';
 import { genId } from '../domain/util';
 import { resetDb } from '../firebase';
-import { AppData, Project } from '../types';
+import { AppData, Project, Venue } from '../types';
 import { hydrateItem, hydrateProject } from './localData';
 import {
   OutboxEntry, aliveTabs, allEntries, clearOutbox, countOutbox, exclusive, leftovers, otherTabsOpen, putOutbox, removeEntry,
@@ -21,12 +24,12 @@ import { BACKUP_COLL, FORMAT_VERSION, MASTER_COLL, MASTER_KEYS, MasterKey, PROJE
 import {
   Access, Actor, DocChange, Member, Role, SnapInfo, beginMigration, checkAccess, createDoc, createMissing, deleteMember, endMigration,
   errorCode, initFresh, listMembers, patchDoc, putMember, readCollServer, readDocServer, readLegacy, readMetaCache, readMetaServer,
-  recoverDoc, removeDoc, waitPending, watchCollection, watchMeta, withTimeout, writeAllGuarded,
+  recoverDoc, removeDoc, waitPending, watchCollection, watchMeta, withTimeout, writeAllGuarded, writeFigure,
 } from './remote';
 import {
-  Body, LegacyData, MASTER_LABEL, MigrationReport, Overlay, PlannedDoc, ProjectCopy, RecoveryVerdict, ServerDoc, applyOverlay,
-  changedFields, composeDocs, diffById, emptyOverlay, isValidMemberEmail, judgeRecovery, legacyHasData, nextOrder, normalizeEmail,
-  planMigration, sameContent, settleOverlay, stripMeta, verifyMigration,
+  Body, FigureTrail, FigureVerdict, LegacyData, MASTER_LABEL, MigrationReport, Overlay, PlannedDoc, ProjectCopy, RecoveryVerdict, STAMP_KEYS, ServerDoc,
+  applyOverlay, changedFields, composeDocs, diffById, emptyOverlay, isValidMemberEmail, judgeFigure, judgeRecovery, legacyHasData, nextOrder,
+  normalizeEmail, planMigration, sameContent, settleOverlay, stripMeta, verifyMigration, withoutField,
 } from './sharedLogic';
 
 export type { Member, Role };
@@ -96,6 +99,8 @@ export interface SessionUser { uid: string; email: string; displayName: string }
 export interface SessionHooks {
   /** 共有に反映できなかった案件を「この端末だけのデータ」に控えとして残す。残した案件の名前を返す */
   stash: (p: Project, shared: AppData) => string;
+  /** 共有に反映できなかった会場の雛形を、「この端末だけのデータ」の会場に、控えとして残す（新しい会場として足す）。残した会場の名前を返す */
+  stashVenue: (v: Venue) => string;
   notify: (kind: 'warn' | 'info', text: string) => void;
   /** ファイルとして端末に保存する（移行前のバックアップ） */
   download: (filename: string, json: unknown) => void;
@@ -195,7 +200,8 @@ const KEY_OF: Record<string, CollKey> = Object.fromEntries(COLLS.map((c) => [c.c
 /**
  * 全体で 1 つの項目として保存している「図」（置き場所 → 項目の名前と、表示に使う呼び名）。
  * ほかの項目は、変えた項目だけを送るので、別々の項目の同時編集は、互いを上書きしない。図は、パーツを 1 つ動かしただけでも、
- * 図の全体を送る。ほかの端末の変更に気づかないまま送ると、その変更が丸ごと消えるので、図だけは、届いた変更を見分けて扱う。
+ * 図の全体を送る。ほかの端末の変更に気づかないまま送ると、その変更が丸ごと消えるので、図だけは、届いた変更を見分けて扱い（noteFigure）、
+ * 保存のときにも、共有側の図が、編集を始めたときの図のままかを、確かめてから書く（sendFigure）。
  */
 const FIGURE: Record<string, { field: string; what: string }> = {
   [PROJECT_COLL]: { field: 'layout', what: 'レイアウト' },
@@ -219,6 +225,40 @@ interface Inflight {
   label: string;
   at: number;
 }
+/** 確かめてから書く書き込み（図を含む変更）の、送信中のもの */
+interface FigureWrite {
+  rev: string;
+  /** 図の項目の名前 */
+  field: string;
+  /** 送った変更（図と、一緒に送った項目） */
+  patch: Body;
+  /** 図と同じ操作で変えた項目（DocState.tied）のうち、この書き込みで送ったもの。図を書かないときは、これらも書かない */
+  tied: string[];
+  /** 送っている間に、ほかの端末の図が、購読に届いた（共有側の図は、もう、もとにした図ではない。noteFigure） */
+  foreign: boolean;
+  /**
+   * この書き込みの印の付いた内容が、購読に届いたときに、分かったこと（届いていなければ null）。
+   *   figure … 送った図が入っていた＝書けた／rest … 図は、ほかの端末のものだった＝重なりで、図ではない項目だけが書かれた
+   * 書き込みの結果より先に、購読に届くことがある（届くと、送った変更は、手元の「送信中」から外れる）。結果が返らないまま終わっても、
+   * どちらだったかが分かるように、覚えておく（figureFailed）
+   */
+  seen: 'figure' | 'rest' | null;
+  /** 送信中に、ほかの端末の図の変更が届いて、その上に重ねていた「まだ送っていない図の変更」を、既に控えに回した */
+  yielded: boolean;
+  /** 結果が返った（書けた・図は書かなかった）。あとは、共有側の内容を読み直して、手元の内容を、そこまで進めるだけ */
+  landed: boolean;
+  /** ほかの端末が図を変えていたので、図は書かなかった（図の変更は、もう手元から外してある。figureLost） */
+  lost: boolean;
+  /** 読み直している最中 */
+  confirming: boolean;
+  /**
+   * 送信中に、その上へ重ねた図の変更（まだ送っていない）が、もとにした図（重ね始めたときに、画面に出ていた図）。重ねたことが無ければ null
+   * （重ねた変更を、控えに回して外したあとも、値は残る。使うのは、書けたあとに、重ねた変更が待っているときだけで、そのときは、重ね直したときの値になっている）。
+   * ふつうは、送っている図そのもの。送った図が先に購読へ届き、そのあとに、ほかの端末の図が届いてから重ねた場合は、その届いた図
+   * （書けたあとで、次に確かめるときの「もとにした図」に使う。送っている図と決めつけると、届いた図の上に行った編集を、重なりと取り違える）
+   */
+  onto: { base: unknown } | null;
+}
 /**
  * 前回（この画面を開く前）から引き取った、送信前だった変更の情報。変更そのものは overlay.adopted にある。
  * これがある間は、そのドキュメントへの変更を送らない（先に、共有側の状態を確かめる）。
@@ -239,6 +279,11 @@ interface Adopted {
    * 複数の残りをまとめたときは、すべての残りに共通する印だけにする。
    */
   safe: string[];
+  /**
+   * 引き取った変更に図があるとき、その図が、もとにした図と、書こうとした図（控えに残っていたもの）。共有側の図を、印だけでなく、内容でも確かめる
+   * （judgeRecovery）。null＝図が無い、または、控えに残っていない（この仕組みより前の版の控え＝印だけで判定する）
+   */
+  fig: FigureTrail | null;
   /** 送信待ちに渡したことがある（＝端末内の送信待ちから、後で送られた可能性がある） */
   sent: boolean;
   /** この画面が、共有側を確かめたうえで書き終えた（あとは、購読がその内容を受け取ったことを確かめて、片付けるだけ） */
@@ -272,6 +317,27 @@ interface DocState {
   adoptedDelete: { label: string; at: number; takenAt: number } | null;
   /** 引き取った変更を、共有側と突き合わせている最中（この間は、このドキュメントに別の残りを足さない） */
   checking: boolean;
+  /**
+   * この画面の、まだ共有に届いたと確認できていない図の変更（無ければ null）。
+   *   base  … その変更が、もとにしている図（編集を始めたときに、共有側にあった図）。保存のときに、共有側の図が、これのままかを確かめる
+   *   tried … この一連の変更で、書こうとした図（送信中のもの・結果が分からないまま終わったものを含む）。
+   *           購読に届いた図・共有側にあった図が、このどれかなら、この画面の図（ほかの端末の変更ではない）
+   */
+  fig: FigureTrail | null;
+  /**
+   * まだ送っていない変更のうち、図と同じ操作（1 回の変更）で変えた項目（会場の変更＝会場・会場費・図、など）。
+   * 図と一緒に扱う: 図を書かないとき（ほかの端末が、図を変えていた）は、これらも書かずに、図と一緒に控えへ回す
+   * （片方だけを保存すると、新しい会場に、古い会場の周辺環境が残る、というような、食い違った内容になる）。別の操作で変えた項目は、入れない。
+   * いちど入った項目は、その図の変更が片付くまで、入ったまま（あとから、別の操作で変え直しても、図と一緒に扱う）
+   */
+  tied: string[];
+  /** 確かめてから書く書き込み（図を含む変更）の、送信中のもの。同時には、1 つまで。これがある間は、このドキュメントへ、次の変更を送らない */
+  cas: FigureWrite | null;
+  /** 図を含む変更を、次に送ってよい時刻（通信できなかったあとの、やり直しの間隔）と、続けて送れなかった回数 */
+  retryAt: number;
+  retries: number;
+  /** 図を含む変更を、送れずに持ち始めた時刻（0＝持っていない）。つながっているのに長く送れないときに、「送信待ち」と表示する */
+  heldAt: number;
 }
 
 /**
@@ -312,15 +378,6 @@ export class SharedSession {
   private dirty = new Set<string>();
   /** 図が、この画面の操作によらずに入れ替わった回数（SharedView.foreign）。増やすときは、新しい入れ物に作り直す（変わったことが、比べて分かるように） */
   private foreign: Record<string, number> = {};
-  /**
-   * この画面が送った図のうち、購読に届いたと確かめていないもの（置き場所/ID → 送った順）。購読の図の変わり方が、これで説明できるなら、
-   * ほかの端末の変更ではない（noteFigure）。
-   *   value … 送った図／base … 送る前の、共有側の図（書き込みが拒否されると、購読の図は、ここへ戻る）
-   *   state … flying＝結果待ち／done＝受理された／refused＝拒否された
-   * 送信中の変更（overlay.issued）とは別に持つ（書き込みの結果が、購読より先に返ると、送信中の変更は、届く前に片付いてしまう）。
-   * 結果が返ったものは、その次の購読までで捨てる（そのあとに届いた、同じ内容の図は、ほかの端末が、その内容にしたもの＝ほかの端末の変更として数える）。
-   */
-  private sentFigure = new Map<string, { rev: string; value: unknown; base: unknown; state: 'flying' | 'done' | 'refused' }[]>();
   private docs = new Map<string, DocState>();
   private items = new WeakMap<Body, unknown>();
   private busy = false;
@@ -366,7 +423,7 @@ export class SharedSession {
     document.addEventListener('visibilitychange', this.onVisibility);
     // 表示（未送信の件数など）の更新と、前回の残り（送る前に閉じられた画面の変更）の引き取り
     let n = 0;
-    this.ticker = setInterval(() => { this.refreshStatus(); if (++n % 4 === 0) void this.adopt(); }, 3000);
+    this.ticker = setInterval(() => { this.refreshStatus(); this.kickAll(); if (++n % 4 === 0) void this.adopt(); }, 3000);
     void this.check();
   }
   stop(): void {
@@ -387,8 +444,11 @@ export class SharedSession {
   }
   private onOnline = () => {
     this.refreshStatus();
-    if (this.view.phase === 'error') void this.check();
-    else void this.adopt();
+    if (this.view.phase === 'error') { void this.check(); return; }
+    // つながった: 送れずに持っていた図の変更は、やり直しの間隔を待たずに、すぐ確かめる
+    for (const ds of this.docs.values()) ds.retryAt = 0;
+    this.kickAll();
+    void this.adopt();
   };
   private onOffline = () => this.refreshStatus();
   private onFocus = () => { void this.adopt(); };
@@ -581,12 +641,9 @@ export class SharedSession {
       const ds = this.docs.get(key);
       // 図に、ほかの端末の変更が届いたか（まだ送っていない図の変更に重なっていたら、ここで外す。届いた分の片付けは、そのあと）
       if (old && c.body) this.noteFigure(coll, c.id, old.body, c.body, ds);
-      // 結果が返った書き込みの図は、ここまでに届いている（拒否されたものは、戻っている）。控えから外す
-      const sent = this.sentFigure.get(key);
-      if (sent?.some((e) => e.state !== 'flying')) {
-        const rest = sent.filter((e) => e.state === 'flying');
-        if (rest.length) this.sentFigure.set(key, rest); else this.sentFigure.delete(key);
-      }
+      // 送っている図の書き込みの印が付いた内容が、届いた: 送った図が入っているか（書けた）、いないか（重なりで、ほかの項目だけが書かれた）を、覚える
+      const w = ds?.cas;
+      if (w && c.body && c.body.rev === w.rev) w.seen = sameContent(c.body[w.field], w.patch[w.field]) ? 'figure' : 'rest';
       if (ds) { ds.overlay = settleOverlay(ds.overlay, map.get(c.id)) ?? emptyOverlay(); this.gc(key); }
     }
     this.first[coll] = true;
@@ -613,50 +670,89 @@ export class SharedSession {
    * 共有側の内容が before から after に変わった。図が、ほかの端末によって変わっていたら、数える（画面に知らせる）。
    * この画面で、まだ送っていない図の変更があれば、それは送らない（yieldFigure）。
    * 自分の書き込みで説明できる変わり方なら、何もしない:
-   *   - この画面が送った図（前回の残りとして送った図を含む）が、届いた
-   *   - この画面が送った図が、拒否されて、送る前の図に戻った（知らせるのは、拒否されたことのほう＝report。まだ送っていない変更は、これまでどおり送る）
+   *   - この画面が、確かめてから書いた図（結果が分からないまま終わった試みの図を含む）が、届いた
+   *   - 前回の残りとして送った図が、届いた
    */
   private noteFigure(coll: string, id: string, before: Body, after: Body, ds: DocState | undefined): void {
     const fig = FIGURE[coll];
     if (!fig || sameContent(before[fig.field], after[fig.field])) return;
     const f = fig.field;
     const o = ds?.overlay;
-    const sent = this.sentFigure.get(`${coll}/${id}`) ?? [];
-    if (sent.some((e) => e.state !== 'refused' && sameContent(e.value, after[f]))) return;
-    if (sent.some((e) => sameContent(e.value, before[f])) && sent.some((e) => sameContent(e.base, after[f]))) return;
+    if (ds?.fig?.tried.some((v) => sameContent(v, after[f]))) return;
     if (o?.adopted && f in o.adopted && sameContent(o.adopted[f], after[f])) return;
+    // 図を送っている最中なら、覚えておく（結果が分からないまま終わっても、その図は、送り直さない。figureFailed）
+    if (ds?.cas) ds.cas.foreign = true;
     this.bumpForeign(coll, id);
     if (ds && o?.pending && f in o.pending) this.yieldFigure(coll, id, ds, before);
   }
   /**
    * まだ送っていない図の変更に、ほかの端末の図の変更が重なった: 送らない（図は全体で 1 項目なので、送ると、届いた変更が丸ごと消える）。
-   * 画面は、届いた内容に切り替わる。編集していた内容は、黙って捨てない（知らせる。案件は、「この端末だけのデータ」に控えを残す）。
-   * 図のほかに、まだ送っていない項目（案件名など）があれば、それは、これまでどおり送る。
+   * 画面は、届いた内容に切り替わる（図を送っている最中は、その結果が出て、共有側を読み直すまで、送っている図が出たまま）。
+   * 編集していた内容は、黙って捨てない（知らせて、「この端末だけのデータ」に控えを残す）。
+   * 図のほかに、まだ送っていない項目（案件名など）があれば、それは、これまでどおり送る（図と同じ操作で変えた項目＝tied は、図と一緒に外す）。
    * before は、届く前の共有側の内容（控えに残す「編集していた内容」を作るのに使う）。
    */
   private yieldFigure(coll: string, id: string, ds: DocState, before: Body): void {
     const { field: f, what } = FIGURE[coll];
     const o = ds.overlay;
-    if (!o.pending) return;
+    if (!o.pending || !(f in o.pending)) return;
     const mine = applyOverlay(before, o);
-    const rest: Body = { ...o.pending };
-    delete rest[f];
-    // 残りが、更新時刻だけなら、送るものは無い
-    const pending = Object.keys(rest).some((k) => k !== 'updatedAt') ? rest : null;
+    const tied = ds.tied.length > 0;
+    this.dropPendingFigure(coll, id, ds, f);
+    // 図を送信中（確かめている最中）なら、その結果を待つ（書けていれば、届いた変更は、その上に重ねられたもの。書けなければ、figureLost）
+    if (ds.cas) ds.cas.yielded = true; else ds.fig = null;
+    this.keepFigure(coll, ds, mine, what, tied);
+    this.dirty.add(coll);
+  }
+  /**
+   * まだ送っていない変更から、図と、図と同じ操作で変えた項目（tied）を外す（ほかの項目は、残す。残りが更新時刻だけなら、送るものは無い）。
+   * 控え（outbox）も、書き直す
+   */
+  private dropPendingFigure(coll: string, id: string, ds: DocState, f: string): void {
+    const o = ds.overlay;
+    if (!o.pending || !(f in o.pending)) return;
+    const pending = withoutField(o.pending, f, ...ds.tied);
     ds.overlay = { ...o, pending };
+    ds.tied = [];
+    ds.heldAt = 0;                                   // 送れずに持っていた図は、もう無い
+    ds.retryAt = 0;                                  // やり直しの間隔も、引き継がない（次の図の変更は、すぐ、確かめて書く）
+    ds.retries = 0;
     const still = (k: string) => (!!pending && k in pending) || o.issued.some((i) => k in i.patch) || (!!o.adopted && k in o.adopted);
     for (const k of Object.keys(o.pending)) if (!still(k)) ds.fields.delete(k);
     if (!pending && ds.timer) { clearTimeout(ds.timer); ds.timer = null; }
     // 控え（outbox）からも外す（外さないと、このあと画面が閉じられたときに、「前回の残り」として、もう一度送ろうとする）
     if (pending || ds.inflight.length || ds.adopted) this.persist(coll, id, ds, ds.fresh ? 'create' : 'update');
     else this.finishIfIdle(coll, id, ds);
+  }
+  /**
+   * 共有データに反映しなかった図の変更を、黙って捨てない: 「この端末だけのデータ」に控えを残して、知らせる
+   * （案件は、案件の控え。会場の雛形は、会場の控え）。mine は、編集していた内容（ドキュメントの全体）。
+   * tied は、図と同じ操作で変えた項目も、一緒に、反映しなかったか。
+   */
+  private keepFigure(coll: string, ds: DocState, mine: Body | null, what: string, tied: boolean): void {
     let kept = '必要な場合は、もう一度入力してください。';
-    if (coll === PROJECT_COLL && mine) {
+    if (mine && coll === PROJECT_COLL) {
       const name = this.hooks.stash(hydrateProject(stripMeta(mine) as unknown as Project), this.view.data);
       kept = `編集していた内容は、「この端末だけのデータ」に「${name}」として残しました。`;
+    } else if (mine && coll === MASTER_COLL.venues) {
+      const name = this.hooks.stashVenue(hydrateItem.venues(stripMeta(mine) as unknown as Venue));
+      kept = `編集していた内容は、「この端末だけのデータ」の会場に「${name}」として残しました。`;
     }
-    this.hooks.notify('warn', `${ds.label || labelOf(coll, mine)}の${what}が、ほかの端末で変更されました。この端末で、まだ保存していなかった${what}の変更は、ほかの端末の変更を上書きしないよう、共有データに反映していません。${kept}`);
-    this.dirty.add(coll);
+    const also = tied ? `（${what}と同じ操作で変えた項目も、一緒に、反映していません）` : '';
+    this.hooks.notify('warn', `${ds.label || labelOf(coll, mine)}の${what}が、ほかの端末で変更されました。この端末で、まだ保存していなかった${what}の変更は、ほかの端末の変更を上書きしないよう、共有データに反映していません${also}。${kept}`);
+  }
+
+  /** 2 つの「前回の残り」に、別々の図が入っていたときに、引き継がないほうを、控えに残して、知らせる（takeOver） */
+  private keepEarlier(coll: string, label: string, mine: Body | null, what: string): void {
+    let kept = '必要な場合は、もう一度入力してください。';
+    if (mine && coll === PROJECT_COLL) {
+      const name = this.hooks.stash(hydrateProject(stripMeta(mine) as unknown as Project), this.view.data);
+      kept = `引き継がなかったほうは、「この端末だけのデータ」に「${name}」として残しました。`;
+    } else if (mine && coll === MASTER_COLL.venues) {
+      const name = this.hooks.stashVenue(hydrateItem.venues(stripMeta(mine) as unknown as Venue));
+      kept = `引き継がなかったほうは、「この端末だけのデータ」の会場に「${name}」として残しました。`;
+    }
+    this.hooks.notify('warn', `${label || labelOf(coll, mine)}には、前回送信前だった${what}の変更が、2 つ残っていました（同じ端末の、別々の画面で行ったもの）。片方だけを引き継ぎます。${kept}`);
   }
 
   // ── 画面に出す内容の組み立て ──
@@ -686,6 +782,7 @@ export class SharedSession {
       if (!ds.overlay.pending && ds.inflight.length === 0 && !ds.adopted && !ds.adoptedDelete) continue;
       keys.add(k);
       for (const f of ds.inflight) oldest = Math.min(oldest, f.at);
+      if (ds.heldAt) oldest = Math.min(oldest, ds.heldAt);
       if (ds.adopted) oldest = Math.min(oldest, ds.adopted.takenAt);
       if (ds.adoptedDelete) oldest = Math.min(oldest, ds.adoptedDelete.takenAt);
     }
@@ -730,6 +827,7 @@ export class SharedSession {
       ds = {
         overlay: emptyOverlay(), timer: null, inflight: [], fields: new Set(), fresh: false, label: '', lost: null,
         baseRev: undefined, revs: [], adopted: null, adoptedDelete: null, checking: false,
+        fig: null, tied: [], cas: null, retryAt: 0, retries: 0, heldAt: 0,
       };
       this.docs.set(key, ds);
     }
@@ -740,7 +838,7 @@ export class SharedSession {
     const ds = this.docs.get(key);
     if (!ds) return;
     const o = ds.overlay;
-    if (ds.timer || ds.inflight.length || ds.lost || ds.adopted || ds.adoptedDelete) return;
+    if (ds.timer || ds.inflight.length || ds.lost || ds.adopted || ds.adoptedDelete || ds.cas) return;
     if (o.pending || o.issued.length || o.created || o.deleted || o.adopted) return;
     this.docs.delete(key);
   }
@@ -764,10 +862,15 @@ export class SharedSession {
       delete body.rev;
       delete body.updatedBy;
     }
+    // 図の変更が入っているなら、その図が、もとにした図と、書こうとした図も残す（次に開いた画面が、共有側の図を、内容で確かめる）。
+    // 引き取った残りに図があるなら、その残りのもの（その上に重ねた今回の編集は、その残りの図をもとにしている）
+    const f = FIGURE[coll]?.field;
+    const trail = kind === 'delete' ? null : a && f && ds.overlay.adopted && f in ds.overlay.adopted ? a.fig : ds.fig;
     const ok = putOutbox({
       uid: this.user.uid, coll, id,
       kind: kind !== 'delete' && a?.kind === 'create' ? 'create' : kind,
       fields: [...ds.fields], body, ...(partial ? { partial: true } : {}), label: ds.label,
+      ...(trail ? { fig: { base: trail.base, tried: trail.tried } } : {}),
       // 引き取った変更を抱えている間は、引き取った残りの履歴（誰も触っていないと分かる印）だけを残す。
       // その上に重ねた今回の編集の基準の印は混ぜない（混ぜると、次に引き取る画面が、古い変更まで「安全」と判定してしまう）
       baseRev: a ? a.baseRev : ds.baseRev ?? null,
@@ -788,6 +891,11 @@ export class SharedSession {
     ds.fields.clear();
     ds.baseRev = undefined;
     ds.revs = [];
+    ds.fig = null;
+    ds.tied = [];
+    ds.retryAt = 0;
+    ds.retries = 0;
+    ds.heldAt = 0;
     if (ds.adoptedDelete) {
       // まだ確かめていない「前回の削除」は、控えに残しておく
       putOutbox({ uid: this.user.uid, coll, id, kind: 'delete', fields: [], body: null, label: ds.adoptedDelete.label, baseRev: null, revs: [], dirty: false });
@@ -819,6 +927,21 @@ export class SharedSession {
     if (o.deleted) return;
     const server = this.serverBody(coll, id);
     if (ds.baseRev === undefined) ds.baseRev = server ? (typeof server.rev === 'string' ? server.rev : '') : null;
+    // まだ送っていない図の変更が無いところへの、最初の図の変更: もとにする図（いま画面に出ている図＝共有側の図。
+    // 前回の残りを重ねているときは、その図。図を送っている間は、ふつう、送っている図）を、覚えておく
+    const fig = FIGURE[coll];
+    if (fig && fig.field in patch && !(o.pending && fig.field in o.pending)) {
+      const shown = applyOverlay(server, o)?.[fig.field];
+      // 図を送っている間（結果は、まだ出ていないか、書けた）: 送っている図の一連の変更が続く。重ね始めたときの図は、
+      // その結果が出てから、次に確かめるときの「もとにした図」になる（confirmFigure）
+      if (ds.cas && !ds.cas.lost) ds.cas.onto = { base: shown };
+      // それ以外（送っている図が無い・重なりで書けなかったあとの、読み直しを待っている間）: ここから、新しい一連の変更
+      else ds.fig = { base: shown, tried: [] };
+    }
+    // 図と同じ操作で変えた項目は、図と一緒に扱う（図を書かないときは、これらも書かない。DocState.tied）
+    if (fig && fig.field in patch) {
+      for (const k of Object.keys(patch)) if (k !== fig.field && !STAMP_KEYS.includes(k) && !ds.tied.includes(k)) ds.tied.push(k);
+    }
     ds.overlay = { ...o, base: o.base ?? o.created ?? server, pending: { ...(o.pending ?? {}), ...patch } };
     for (const k of Object.keys(patch)) ds.fields.add(k);
     ds.label = label;
@@ -835,6 +958,10 @@ export class SharedSession {
     ds.adoptedDelete = null;
     ds.fields.clear();
     ds.fresh = false;
+    ds.fig = null;
+    ds.tied = [];
+    ds.cas = null;                                   // 送信中の図の書き込みの結果は、待たない（返ってきたら、片付けるだけ。forgetFigure）
+    ds.heldAt = 0;
     ds.label = label;
     this.persist(coll, id, ds, 'delete');
     this.dirty.add(coll);
@@ -847,17 +974,22 @@ export class SharedSession {
     if (ds.timer) { clearTimeout(ds.timer); ds.timer = null; }
     // 前回の残りを引き取ったままのドキュメントには、まだ送らない（共有側の状態を確かめたあとで、まとめて送る）
     if (ds.adopted) { void this.resolveAdopted(); return; }
+    // 図を含む変更を送っている間（確かめて、書いて、読み直すまで）は、このドキュメントへ、次の変更を送らない
+    // （その変更は、端末内の送信待ちの列を通らないので、続けて送ると、順番が入れ替わる）。終わったら、まとめて送る（kick）
+    if (ds.cas) return;
     const patch = ds.overlay.pending;
+    const fig = FIGURE[coll];
+    if (fig && fig.field in patch) {
+      // 図を含む変更は、確かめてから書く。同じドキュメントへ、先に送った書き込みの結果が出てから（kick）、つながっているときにだけ送る
+      // （圏外の間は、端末内の送信待ちに渡さずに持つ。画面には出したまま・未送信として数える・控えに残す）
+      if (ds.inflight.length > 0 || !isOnline() || Date.now() < ds.retryAt) { if (!ds.heldAt) ds.heldAt = Date.now(); return; }
+      this.sendFigure(coll, id, ds, fig.field);
+      return;
+    }
     const rev = genId();
     const body = applyOverlay(this.serverBody(coll, id), ds.overlay);          // 送ったあとの中身の全体（拒否されたときの控え用）
     ds.overlay = { ...ds.overlay, pending: null, issued: [...ds.overlay.issued, { rev, patch }] };
     ds.revs.push(rev);
-    const fig = FIGURE[coll];
-    if (fig && fig.field in patch) {
-      const path = `${coll}/${id}`;
-      const base = this.serverBody(coll, id)?.[fig.field];
-      this.sentFigure.set(path, [...(this.sentFigure.get(path) ?? []), { rev, value: patch[fig.field], base, state: 'flying' }]);
-    }
     this.persist(coll, id, ds, ds.fresh ? 'create' : 'update');
     this.dirty.add(coll);
     this.send(coll, id, 'update', rev, body, Object.keys(patch), () => patchDoc(coll, id, { ...patch, rev, updatedBy: this.actor }));
@@ -878,9 +1010,6 @@ export class SharedSession {
     const f = ds.inflight.find((x) => x.rev === rev);
     if (!f) return;
     ds.inflight = ds.inflight.filter((x) => x !== f);
-    // 図を送った書き込みなら、結果を控えに書く（次の購読までで、控えから外す。sentFigure）
-    const sent = this.sentFigure.get(key)?.find((e) => e.rev === rev);
-    if (sent) sent.state = code ? 'refused' : 'done';
     const at = ds.overlay.issued.findIndex((i) => i.rev === rev);
     let o = ds.overlay;
     if (code) {
@@ -901,6 +1030,9 @@ export class SharedSession {
     // （その間にほかの人がその項目を変えていたら、巻き戻してしまう）。拒否された項目は、手元からも外したので、送るものが無い
     const still = (k: string) => (!!o.pending && k in o.pending) || o.issued.some((i) => k in i.patch) || (!!o.adopted && k in o.adopted);
     for (const k of f.keys) if (!still(k)) ds.fields.delete(k);
+    // 図の変更が、手元に残っていなければ（届いた・拒否された）、一連の図の変更は終わり
+    const fl = FIGURE[coll]?.field;
+    if (ds.fig && !ds.cas && fl && !still(fl)) ds.fig = null;
     if (ds.inflight.length === 0 && !ds.overlay.pending) {
       // このドキュメントについて、この画面から送るものが無くなった
       if (ds.lost) this.report(coll, ds.lost, code === null);
@@ -913,6 +1045,237 @@ export class SharedSession {
     this.dirty.add(coll);
     this.rebuild();
     if (code === 'permission-denied' || code === 'unauthenticated') this.scheduleRecheck();
+    this.kick(coll, id);                             // この結果を待っていた変更（図を含む変更）があれば、送る
+  }
+
+  // ── 図を含む変更は、確かめてから書く ──
+  // 流れ: sendFigure（確かめて書く）→ figureJudged（結果）→ confirmFigure（共有側を読み直して、手元の内容をそこまで進める）→ settled（片付け）。
+  // 書けなかったとき: 重なり（ほかの端末が図を変えていた）→ figureLost（控えに残して知らせる）／通信できない → figureFailed（持ったまま、やり直す）。
+  /**
+   * 図を含む変更を、確かめてから書く（remote.ts の writeFigure）。共有側の図が、この変更のもとにした図（ds.fig.base）のままなら書く。
+   * ほかの端末が図を変えていたら、図は書かない（一緒に送る、図ではない項目だけを書く）。
+   * 結果が出て、共有側の内容を読み直すまで、このドキュメントへ、次の変更は送らない（ds.cas）。
+   */
+  private sendFigure(coll: string, id: string, ds: DocState, f: string): void {
+    const patch = ds.overlay.pending;
+    if (!patch) return;
+    // 図の変更があるのに、もとにした図の控えが無いことは、無いはず（念のため、いまの共有側の図をもとにする）
+    const fig = ds.fig ?? (ds.fig = { base: this.serverBody(coll, id)?.[f], tried: [] });
+    const rev = genId();
+    const body = applyOverlay(this.serverBody(coll, id), ds.overlay);          // 送ったあとの中身の全体（拒否されたときの控え用）
+    ds.overlay = { ...ds.overlay, pending: null, issued: [...ds.overlay.issued, { rev, patch }] };
+    ds.revs.push(rev);
+    const base = fig.base;
+    const tried = [...fig.tried];
+    if (!tried.some((v) => sameContent(v, patch[f]))) fig.tried = [...tried, patch[f]];
+    // 図を書かないとき（重なり）に、代わりに書くもの: 図と、図と同じ操作で変えた項目を外した残り（別の操作で変えた、図ではない項目）
+    const tied = ds.tied;
+    ds.tied = [];
+    ds.cas = { rev, field: f, patch, tied, foreign: false, seen: null, yielded: false, landed: false, lost: false, confirming: false, onto: null };
+    const rest = withoutField(patch, f, ...tied);
+    // 図ではない項目も一緒に送るとき（図と同じ操作で変えた項目を含む）は、送れずに持ち始めた時刻を、送信待ちの始まりとして扱う
+    // （それらの項目は、これまでどおり、後から届いたほうが残る。長く持っていた場合は、送信されたことを知らせる＝noteLate）。
+    // 図だけなら、確かめてから書くので、知らせない
+    ds.inflight.push({ rev, kind: 'update', body, keys: Object.keys(patch), label: ds.label, at: (withoutField(patch, f) && ds.heldAt) || Date.now() });
+    this.persist(coll, id, ds, ds.fresh ? 'create' : 'update');
+    this.dirty.add(coll);
+    let p: Promise<{ verdict: FigureVerdict; server: Body | null }>;
+    try {
+      p = writeFigure(
+        coll, id, { ...patch, rev, updatedBy: this.actor }, rest && { ...rest, rev, updatedBy: this.actor },
+        (server) => judgeFigure(patch, f, base, tried, server),
+      );
+    } catch (e) { p = Promise.reject(e); }
+    p.then((r) => this.figureJudged(coll, id, ds, rev, r), (e) => this.figureFailed(coll, id, ds, rev, errorCode(e)));
+  }
+  /** 確かめた結果が返った（書けた・既に入っていた・ほかの端末が図を変えていた・削除されていた） */
+  private figureJudged(coll: string, id: string, ds: DocState, rev: string, r: { verdict: FigureVerdict; server: Body | null }): void {
+    if (this.stopped || this.docs.get(`${coll}/${id}`) !== ds) return;
+    const c = ds.cas;
+    if (!c || c.rev !== rev) { this.forgetFigure(coll, id, ds, rev); return; }
+    ds.retryAt = 0;
+    ds.retries = 0;
+    ds.heldAt = 0;
+    if (r.verdict === 'gone') {
+      // ほかの端末で削除されていた: これまでの「更新が拒否された」と同じ扱い（知らせる。案件は、控えを残す）
+      ds.cas = null;
+      this.settled(coll, id, rev, 'not-found');
+      return;
+    }
+    if (r.verdict === 'conflict') {
+      // 重なり: 図は、書かなかった。控え・知らせと一緒に、画面も、すぐ、書かなかった内容を外す（共有側を読み直すのを、待たない）。
+      // 確かめたときに読んだ内容（r.server）は、購読が持っている内容より、新しいことがある（ほかの端末の図が、まだ届いていない）。
+      // 購読の図が、もとにした図のままなら、読んだ内容まで進める（画面に、すぐ、ほかの端末の図が出る。そのあとの編集は、その図をもとにする。
+      // 進めないと、画面が、古い図に戻り、その上に行った編集が、もう一度、重なりになる）
+      const map = this.server[coll];
+      const old = map?.get(id);
+      if (map && old && r.server && ds.fig && sameContent(old.body[c.field], ds.fig.base)) map.set(id, { body: r.server, pending: old.pending });
+      c.lost = true;
+      this.figureLost(coll, id, ds, c);
+      this.rebuild();
+    }
+    c.landed = true;
+    void this.confirmFigure(coll, id, ds, c);
+  }
+  /**
+   * ほかの端末が図を変えていたので、図は書かなかった（図と同じ操作で変えた項目も、書かなかった。別の操作で変えた、図ではない項目は、書かれた）。
+   * 送信中だった図と、その上に重ねていた、まだ送っていない図の変更を、手元から外す（どちらも、古い図をもとにしている）。
+   * 編集していた内容は、控えに残して、知らせる。画面の図は、共有側の図に入れ替わる（編集画面が、古い図をもとにした操作をやめられるように、数える）。
+   */
+  private figureLost(coll: string, id: string, ds: DocState, c: FigureWrite): void {
+    const f = c.field;
+    const what = FIGURE[coll].what;
+    // 控えに残す「編集していた内容」: 共有側の内容に、送っていた変更と、その上に重ねていた変更を、重ねたもの。
+    // 送っていた変更は、手元の「送信中」から、もう外れていることがある（図を書かずに、ほかの項目だけを書いた結果が、先に購読へ届いた）ので、
+    // 送った内容（c.patch）を、必ず重ねる（控えに、この端末の図が入らない、ということが無いように）
+    const o0 = ds.overlay;
+    const sent = o0.issued.some((i) => i.rev === c.rev) ? o0 : { ...o0, issued: [{ rev: c.rev, patch: c.patch }, ...o0.issued] };
+    const mine = applyOverlay(this.serverBody(coll, id), sent);
+    const again = !!ds.overlay.pending && f in ds.overlay.pending;
+    const tied = c.tied.length > 0 || ds.tied.length > 0;
+    ds.overlay = {
+      ...ds.overlay,
+      issued: ds.overlay.issued.map((i) => (i.rev === c.rev ? { rev: i.rev, patch: withoutField(i.patch, f, ...c.tied) ?? {} } : i)),
+    };
+    this.dropPendingFigure(coll, id, ds, f);
+    ds.fig = null;
+    // 送信前の控え（outbox）からも、書かなかった図（と、図と同じ操作で変えた項目）を外す。残したままにすると、片付け（共有側の読み直し）が
+    // 終わる前に画面が閉じられたときに、次に開いた画面が、同じ変更を「前回の残り」として、もう一度、控えに回す
+    const left = ds.overlay;
+    const still = (k: string) => (!!left.pending && k in left.pending) || left.issued.some((i) => k in i.patch) || (!!left.adopted && k in left.adopted);
+    for (const k of [f, ...c.tied]) if (!still(k)) ds.fields.delete(k);
+    this.persist(coll, id, ds, ds.fresh ? 'create' : 'update');
+    // 何も書かなかった（図と、図と同じ操作の項目だけだった）なら、「長く送信待ちだった変更が、送信されました」とは、知らせない（settled の noteLate）
+    const w = ds.inflight.find((x) => x.rev === c.rev);
+    if (w && !withoutField(c.patch, f, ...c.tied)) w.at = Date.now();
+    // 送信中に届いた変更で、既に控えに回していれば（yieldFigure）、同じ内容を、もう一度は残さない（そのあとに重ねた変更があれば、残す）
+    if (!c.yielded || again) this.keepFigure(coll, ds, mine, what, tied);
+    // 先に残した控えには、送っていた変更も入っている。図と同じ操作で変えた項目も、反映しなかったことだけ、知らせる
+    else if (c.tied.length > 0) this.hooks.notify('warn', `${ds.label || labelOf(coll, mine)}の、${what}と同じ操作で変えた項目も、共有データに反映していません（先に残した控えに、入っています）。`);
+    this.bumpForeign(coll, id);
+    this.dirty.add(coll);
+  }
+  /**
+   * 結果が返ったあと、共有側のいまの内容を読み直して、購読が持っている内容を、そこまで進めてから、片付ける
+   * （トランザクションで書いた内容は、購読には、少し遅れて届く。それまでに、重ねて表示するのをやめたり、続けて変更を送ったりすると、
+   *   画面が古い図に戻る）。読み直せなければ（書けた直後に、切れた）、送信中の扱いのまま置き、次の機会に、読み直す（kickAll）。
+   */
+  private async confirmFigure(coll: string, id: string, ds: DocState, c: FigureWrite): Promise<void> {
+    if (c.confirming) return;
+    c.confirming = true;
+    let fresh: Body | null;
+    try {
+      fresh = await withTimeout(readDocServer(coll, id), 10000);
+    } catch {
+      c.confirming = false;
+      return;
+    }
+    c.confirming = false;
+    const key = `${coll}/${id}`;
+    if (this.stopped || this.docs.get(key) !== ds) return;
+    if (ds.cas !== c) { this.forgetFigure(coll, id, ds, c.rev); return; }
+    ds.cas = null;
+    const map = this.server[coll];
+    const old = map?.get(id);
+    if (map && !fresh) map.delete(id);
+    else if (map && fresh) {
+      map.set(id, { body: old && sameContent(old.body, fresh) ? old.body : fresh, pending: old?.pending ?? false });
+      // 書いたあとに、ほかの端末が、さらに図を変えていることがある（購読には、同じ内容が、あとから届くだけなので、ここで見る。
+      // 重なっていれば、その上に重ねた、まだ送っていない図の変更は、控えに回る）。図を書かなかったとき（lost）は、入れ替わりを、もう数えてある
+      if (old && !c.lost) this.noteFigure(coll, id, old.body, fresh, ds);
+    }
+    // 書いたあとに、その上へ重ねた図の変更が、待っている: 次は、重ね始めたときに画面に出ていた図（ふつうは、書いた図）をもとにする
+    // （図を書かなかったあとで始めた図の変更は、そのときの画面の図をもとにしている。ここでは、変えない）
+    const pending = ds.overlay.pending;
+    if (!c.lost && pending && c.field in pending) ds.fig = { base: c.onto ? c.onto.base : c.patch[c.field], tried: [] };
+    this.settled(coll, id, c.rev, null);
+  }
+  /** 確かめられなかった・書けなかった（通信できない・時間切れ・権限が無い、など） */
+  private figureFailed(coll: string, id: string, ds: DocState, rev: string, code: string): void {
+    if (this.stopped || this.docs.get(`${coll}/${id}`) !== ds) return;
+    const c = ds.cas;
+    if (!c || c.rev !== rev) { this.forgetFigure(coll, id, ds, rev); return; }
+    ds.cas = null;
+    // 書き込みそのものが受け付けられなかった（やり直しても通らない）: これまでの「拒否」と同じ扱い（知らせる。案件は、控えを残す）
+    if (REFUSED.includes(code)) { this.settled(coll, id, rev, code); return; }
+    const o = ds.overlay;
+    const mine = o.issued.find((i) => i.rev === rev);
+    if (!mine) {
+      // 送った変更が、購読には、もう届いている（結果だけが、返らなかった）
+      if (c.seen === 'rest') {
+        // 届いた内容に、送った図は入っていなかった: 重なりで、図ではない項目だけが書かれた。図は、書かなかったものとして扱う（控えと知らせ）
+        this.figureLost(coll, id, ds, c);
+      } else {
+        // 送った図が入っていた: 書けたものとして、片付ける
+        const pending = o.pending;
+        if (pending && c.field in pending) ds.fig = { base: c.onto ? c.onto.base : c.patch[c.field], tried: [] };
+      }
+      this.settled(coll, id, rev, null);
+      return;
+    }
+    // 送っている間に、ほかの端末の図が、購読に届いていた: 共有側の図は、もう、もとにした図ではない（送った図が、先に書けていたとしても、
+    // その上に、ほかの端末の図が載っている）。送り直しても、重なりになるだけなので、ここで、図を書かなかったものとして扱う（控えと知らせ）。
+    // 古い図を、もう一度、画面に重ねて出さない。図ではない項目（別の操作で変えたもの）は、下で、手元に戻して、送り直す
+    if (c.foreign) this.figureLost(coll, id, ds, c);
+    // 通信できない・時間切れ・ほかの保存と重なり続けた: 送らなかったことにして、手元に持つ（画面には出したまま・未送信として数える・控えに残す）。
+    // 次の機会に、もう一度、確かめてから書く。実は書けていた場合に備えて、試した図は、覚えたままにする（ds.fig.tried）
+    const now = ds.overlay;
+    const back = now.issued.find((i) => i.rev === rev)?.patch ?? {};
+    const pending = withoutField({ ...back, ...(now.pending ?? {}) });     // 中身の項目が残らなければ、null（図だけの変更で、図は、控えに回した）
+    ds.overlay = { ...now, issued: now.issued.filter((i) => i.rev !== rev), pending };
+    if (!c.foreign) ds.tied = [...new Set([...c.tied, ...ds.tied])];
+    ds.inflight = ds.inflight.filter((x) => x.rev !== rev);
+    const left = ds.overlay;
+    const still = (k: string) => (!!left.pending && k in left.pending) || left.issued.some((i) => k in i.patch) || (!!left.adopted && k in left.adopted);
+    for (const k of Object.keys(c.patch)) if (!still(k)) ds.fields.delete(k);
+    const again = !!pending && FIGURE[coll].field in pending;     // 図を、送り直す
+    if (pending) {
+      if (again) {
+        ds.retries += 1;
+        ds.retryAt = Date.now() + Math.min(30000, 2000 * 2 ** (ds.retries - 1));
+        if (!ds.heldAt) ds.heldAt = Date.now();
+      } else {
+        ds.heldAt = 0;                               // 送れずに持っていた図は、もう無い（残りは、ふつうの変更として、すぐ送る）
+      }
+      this.persist(coll, id, ds, ds.fresh ? 'create' : 'update');
+    } else {
+      this.finishIfIdle(coll, id, ds);
+      this.gc(`${coll}/${id}`);
+    }
+    this.dirty.add(coll);
+    this.rebuild();
+    if (code === 'unauthenticated') this.scheduleRecheck();
+    // 図ではない項目だけが残ったなら、すぐ送る。図を送り直すときは、ここでは送らない（間をあけて、定期的な確認＝kickAll が送る。
+    // 失敗のたびに、その場で送り直すと、届かない間、止まらずに繰り返す）
+    if (pending && !again) this.kick(coll, id);
+  }
+  /** 結果を待つのをやめていた、図の書き込みの結果が返った（この画面で、そのドキュメントを削除した、など）: 送信中の印だけを片付ける */
+  private forgetFigure(coll: string, id: string, ds: DocState, rev: string): void {
+    if (!ds.inflight.some((x) => x.rev === rev)) return;
+    ds.inflight = ds.inflight.filter((x) => x.rev !== rev);
+    ds.overlay = { ...ds.overlay, issued: ds.overlay.issued.filter((i) => i.rev !== rev) };
+    this.finishIfIdle(coll, id, ds);
+    this.gc(`${coll}/${id}`);
+    this.dirty.add(coll);
+    this.rebuild();
+  }
+  /** 送れずに待っている変更（図を含む変更・その後ろで待っている変更）を、送れるようになっていたら、送る */
+  private kick(coll: string, id: string): void {
+    const ds = this.docs.get(`${coll}/${id}`);
+    if (ds && ds.overlay.pending && !ds.timer && !ds.cas) this.issue(coll, id);
+  }
+  /** すべてのドキュメントについて、kick と、読み直しのやり直しを行う（つながったとき・定期的に） */
+  private kickAll(): void {
+    if (this.stopped || this.view.phase !== 'ready') return;
+    for (const [key, ds] of [...this.docs]) {
+      const i = key.indexOf('/');
+      const coll = key.slice(0, i);
+      const id = key.slice(i + 1);
+      if (ds.cas) { if (ds.cas.landed && isOnline()) void this.confirmFigure(coll, id, ds, ds.cas); continue; }
+      // 前回の残りを引き取ったままのドキュメントは、引き取りの側で、まとめて片付ける（adopt → resolveAdopted）
+      if (ds.overlay.pending && !ds.timer && !ds.adopted) this.issue(coll, id);
+    }
+    this.rebuild();
   }
   /** 共有に反映できなかった変更を、利用者に知らせる（案件は控えを残す） */
   private report(coll: string, lost: Inflight & { code: string }, partly: boolean): void {
@@ -924,6 +1287,10 @@ export class SharedSession {
     if (coll === PROJECT_COLL && lost.body) {
       const name = this.hooks.stash(hydrateProject(stripMeta(lost.body) as unknown as Project), this.view.data);
       kept = `編集していた内容は、「この端末だけのデータ」に「${name}」として残しました。`;
+    } else if (coll === MASTER_COLL.venues && lost.body && lost.keys.includes(FIGURE[coll].field)) {
+      // 会場の雛形（図）の変更は、会場の控えを残す（図は、入力し直すのが難しいため。ほかの項目だけの変更は、これまでどおり、知らせるだけ）
+      const name = this.hooks.stashVenue(hydrateItem.venues(stripMeta(lost.body) as unknown as Venue));
+      kept = `編集していた内容は、「この端末だけのデータ」の会場に「${name}」として残しました。`;
     }
     const what = partly ? `${lost.label}への変更の一部` : `${lost.label}への変更`;
     const why = lost.code === 'not-found' ? `${lost.label}は、ほかの端末で削除されていたため、変更を共有データに反映できませんでした。`
@@ -992,6 +1359,15 @@ export class SharedSession {
     if (!e.body || Object.keys(patch).length === 0) { this.gc(key); return; }   // 中身の無い控え（送るものが分からない）
     const server = this.serverBody(e.coll, e.id);
     const prev = ds.adopted;
+    // 先に引き取った残りにも、別の内容の図がある（同じ端末の、別々の画面が、それぞれ、送れずに持っていた図。持っている間は、互いに見えない）。
+    // あとから引き取るほうが、上に重なる。先のほうの図を、黙って捨てない: 控えに残して、知らせる
+    // （あとのほうが、先のほうの図をもとにしていた場合は、あとの図に、先の変更も入っているので、残さない）
+    const fg = FIGURE[e.coll];
+    if (fg && fg.field in patch && o.adopted && fg.field in o.adopted && !sameContent(o.adopted[fg.field], patch[fg.field])) {
+      const earlier = o.adopted[fg.field];
+      const builtOn = !!e.fig && Array.isArray(e.fig.tried) && (sameContent(e.fig.base, earlier) || e.fig.tried.some((t) => sameContent(t, earlier)));
+      if (!builtOn) this.keepEarlier(e.coll, prev?.label || e.label, applyOverlay(server, o), fg.what);
+    }
     ds.overlay = {
       ...o,
       adopted: { ...(o.adopted ?? {}), ...patch },
@@ -1006,6 +1382,10 @@ export class SharedSession {
       revs: [...(prev?.revs ?? []), ...e.revs],
       // 複数の残りをまとめるときは、どの残りから見ても「誰も触っていない」と言える印だけを残す
       safe: prev ? prev.safe.filter((x) => safeRevs(e).includes(x)) : safeRevs(e),
+      // 図は、この残りのものが、画面に重なる（あとから引き取ったものが、上）。その図が、もとにした図を、一緒に持つ
+      fig: fg && fg.field in patch
+        ? (e.fig && Array.isArray(e.fig.tried) ? { base: e.fig.base, tried: e.fig.tried } : null)
+        : prev?.fig ?? null,
       sent: (prev?.sent ?? false) || e.revs.length > 0,
       at: Math.min(prev?.at ?? e.at, e.at),
       takenAt: prev?.takenAt ?? now,
@@ -1049,6 +1429,8 @@ export class SharedSession {
         if (this.dead(gen) || this.view.phase !== 'ready') return;
         const ds = this.docs.get(key);
         if (!ds || (!ds.adopted && !ds.adoptedDelete)) continue;
+        // この画面が、図を含む変更を送っている最中（確かめて、書いて、読み直すまで）のドキュメントは、終わってから（次の機会に）片付ける
+        if (ds.cas) continue;
         const i = key.indexOf('/');
         const coll = key.slice(0, i);
         const id = key.slice(i + 1);
@@ -1062,8 +1444,10 @@ export class SharedSession {
         try {
           if (a && !a.landed) {
             const rev = genId();
+            const fg = FIGURE[coll];
+            const trail = fg && a.fig ? { field: fg.field, ...a.fig } : null;
             try {
-              ({ verdict, server } = await recoverDoc(coll, id, { ...patch, rev, updatedBy: this.actor }, (s) => judgeRecovery(patch, a.safe, s)));
+              ({ verdict, server } = await recoverDoc(coll, id, { ...patch, rev, updatedBy: this.actor }, (s) => judgeRecovery(patch, a.safe, s, trail)));
             } catch (e) {
               // やり直しても通らない失敗（権限が無い・内容を受け付けられない）は、繰り返さずに、下で知らせる
               refused = errorCode(e);
@@ -1075,6 +1459,8 @@ export class SharedSession {
               a.landed = true;
               a.safe = [...a.safe, rev];
               ds.revs.push(rev);
+              // 書いた図は、この残りが書いた図（次に引き取る画面が、ほかの人の変更と取り違えないように、控えに残す）
+              if (trail && trail.field in patch) a.fig = { base: trail.base, tried: [...trail.tried, patch[trail.field]] };
               this.persist(coll, id, ds, ds.fresh ? 'create' : 'update');
             }
           }
@@ -1147,10 +1533,16 @@ export class SharedSession {
     const also = !!o.pending;                          // この画面で、その上に重ねた変更もある
     // 控えにする中身: 共有側のいまの内容（無ければ前回の中身）に、反映しなかった変更を重ねたもの
     const content = applyOverlay(server ?? undefined, o) ?? (a.partial ? null : a.body);
+    // 外す変更に、図があるか（会場の雛形は、図の変更があるときだけ、会場の控えを残す。図は、入力し直すのが難しいため）
+    const fig = FIGURE[coll];
+    const figure = !!fig && ((!!o.adopted && fig.field in o.adopted) || (!!o.pending && fig.field in o.pending));
     let kept = '';
     if (coll === PROJECT_COLL && content) {
       const name = this.hooks.stash(hydrateProject(stripMeta(content) as unknown as Project), this.view.data);
       kept = `その内容は、「この端末だけのデータ」に「${name}」として残しました${also ? '（今回この画面で行った変更も含みます）' : ''}。`;
+    } else if (coll === MASTER_COLL.venues && content && figure) {
+      const name = this.hooks.stashVenue(hydrateItem.venues(stripMeta(content) as unknown as Venue));
+      kept = `その内容は、「この端末だけのデータ」の会場に「${name}」として残しました${also ? '（今回この画面で行った変更も含みます）' : ''}。`;
     } else if (why !== 'deleted') {
       kept = `必要な場合は、もう一度入力してください${also ? '（今回この画面で行った変更も、反映されていません）' : ''}。`;
     }
@@ -1163,10 +1555,11 @@ export class SharedSession {
     if (ds.timer) { clearTimeout(ds.timer); ds.timer = null; }
     // 外す変更に図があれば、画面の図が、共有側の内容に入れ替わる（この画面の操作ではない。入れ替わる前の図をもとにした
     // 「元に戻す」・動かしかけの移動を、編集画面がやめられるように、数える）
-    const fig = FIGURE[coll];
-    if (fig && ((!!o.adopted && fig.field in o.adopted) || (!!o.pending && fig.field in o.pending))) this.bumpForeign(coll, id);
+    if (figure) this.bumpForeign(coll, id);
     ds.overlay = { ...o, adopted: null, pending: null, base: undefined };
     ds.adopted = null;
+    ds.tied = [];
+    if (!ds.cas) ds.fig = null;
     this.finishIfIdle(coll, id, ds);
     this.gc(`${coll}/${id}`);
   }
@@ -1174,7 +1567,6 @@ export class SharedSession {
   private salvage(why: string): void {
     for (const ds of this.docs.values()) if (ds.timer) clearTimeout(ds.timer);
     this.docs.clear();
-    this.sentFigure.clear();
     void exclusive(() => {
       let kept = 0;
       let dropped = 0;
@@ -1210,7 +1602,11 @@ export class SharedSession {
   /** ログアウトの前に呼ぶ。送れるものを送り、それでも残る未送信の件数を返す */
   async settle(): Promise<number> {
     this.flush();
-    if (isOnline() && this.status().unsent > 0) await Promise.race([waitPending().catch(() => {}), sleep(4000)]);
+    if (isOnline() && this.status().unsent > 0) {
+      // 図を含む変更は、端末内の送信待ちを通らない（確かめてから書く）ので、その結果も待つ
+      const figures = async () => { while (!this.stopped && [...this.docs.values()].some((d) => d.cas || (d.overlay.pending && !d.timer && !d.adopted && d.retryAt === 0))) await sleep(50); };
+      await Promise.race([Promise.all([waitPending().catch(() => {}), figures()]), sleep(4000)]);
+    }
     await sleep(50);
     return Math.max(this.status().unsent, this.stopped ? 0 : countOutbox(this.user.uid));
   }

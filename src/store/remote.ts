@@ -4,7 +4,7 @@
 //   - 新しく作るもの … 「作成」（setDoc）
 //   - 既にあるものの変更 … 「更新」（updateDoc）。相手が削除済みなら Firestore が拒否するので、消したものが復活しない
 //   - 削除 … deleteDoc
-//   - 共有側のいまの状態を確かめてから書くもの（前回の残りの送信・共有へのコピー・名簿の変更・移行）… トランザクション。
+//   - 共有側のいまの状態を確かめてから書くもの（図を含む変更・前回の残りの送信・共有へのコピー・名簿の変更・移行）… トランザクション。
 //     つながっていなければその場で失敗し、端末内の送信待ちには残らない
 // V1・V2 の形式の場所（workshopData・workshopProjects）は読むだけで、書き込む処理は作らない。
 import {
@@ -16,7 +16,7 @@ import {
   FORMAT_VERSION, LEGACY_DATA_COLL, LEGACY_PROJECT_COLL, MASTER_KEYS, MEMBER_COLL, META_COLL, META_DOC,
   PROBE_COLL, PROBE_DOC, collPath, docPath,
 } from './paths';
-import { Body, LegacyData, PlannedDoc, RecoveryVerdict, isValidMemberEmail, normalizeEmail } from './sharedLogic';
+import { Body, FigureVerdict, LegacyData, PlannedDoc, RecoveryVerdict, isValidMemberEmail, normalizeEmail } from './sharedLogic';
 
 export interface Actor { uid: string; displayName: string }
 type Unsub = () => void;
@@ -119,6 +119,30 @@ export function recoverDoc(
     const server = snap.exists() ? (snap.data() as Body) : null;
     const verdict = judge(server);
     if (verdict === 'send') tx.update(ref, forUpdate(patch));
+    return { verdict, server };
+  });
+}
+/**
+ * 図（全体で 1 つの項目）を含む変更を、確かめてから書く。「共有側の図が、この変更のもとにした図のままか」を確かめることと、
+ * 「書く」ことを、1 つのトランザクションで行う（決めるのは judge。sharedLogic.ts の judgeFigure）:
+ *   written  … patch を書く
+ *   conflict … 図は書かない。rest（patch から図を外したもの）があれば、それだけを書く
+ *   same・gone … 何も書かない
+ * 読んでから書くまでに、共有側が変わったら、トランザクションはやり直しになり、judge が、もう一度呼ばれる
+ * （確かめたあとで届いた、ほかの端末の図を、古い図で上書きしない）。つながっていなければ、失敗する（SDK が何度かやり直すので、失敗が分かるまでに、
+ * 時間がかかることがある）。端末内の送信待ちには、残らない（圏外の間の図が、つながったときに、確かめずに送られる、ということが起きない）。
+ * 返すのは、最後に読んだ共有側の内容と、その判定。注意は recoverDoc と同じ（送信待ちの列を通らない・書いた内容は、購読には遅れて届く）。
+ */
+export function writeFigure(
+  coll: string, id: string, patch: Body, rest: Body | null, judge: (server: Body | null) => FigureVerdict,
+): Promise<{ verdict: FigureVerdict; server: Body | null }> {
+  return bounded(20000, async (tx) => {
+    const ref = dref(coll, id);
+    const snap = await tx.get(ref);
+    const server = snap.exists() ? (snap.data() as Body) : null;
+    const verdict = judge(server);
+    if (verdict === 'written') tx.update(ref, forUpdate(patch));
+    else if (verdict === 'conflict' && rest) tx.update(ref, forUpdate(rest));
     return { verdict, server };
   });
 }

@@ -37,8 +37,20 @@ export interface FakeState {
    * 「確かめたあと、書き込みが届く前に、ほかの人が保存した・接続が切れた」を作るために使う。
    */
   afterRead: ((path: string) => void) | null;
-  /** recoverDoc のトランザクションが書いた直後に呼ばれる（「書けた直後に接続が切れた」を作るために使う） */
+  /** recoverDoc・writeFigure のトランザクションが書いた直後に呼ばれる（「書けた直後に接続が切れた」を作るために使う） */
   afterCommit: ((path: string) => void) | null;
+  /**
+   * writeFigure のトランザクションの結果を、呼び出し側に返さずに、時間切れにする回数（書き込みそのものは、行われる）。
+   * 「書けていたのに、結果が分からなかった」を作るために使う。
+   */
+  loseResult: number;
+  /** その時間切れまでの時間（ミリ秒）。0 より大きければ、書いた内容が、先に購読へ届く */
+  loseDelay: number;
+  /**
+   * writeFigure の結果を、呼び出し側に返すのを遅らせる時間（ミリ秒）。0 より大きければ、書いた内容が、結果より先に、購読へ届く
+   * （実物では、書き込みの応答と、購読の通知の、どちらが先に届くかは、決まっていない）
+   */
+  resultDelay: number;
   /**
    * 送信待ちの列を通らない書き込み（ほかの端末の保存・トランザクション）が、購読に届くまでの時間。
    * 0 なら、すぐ届く。圏外の間に起きたものは、この値に関係なく、つながるまで届かない。
@@ -67,7 +79,7 @@ function fresh(): FakeState {
   return {
     server: new Map([[META, { formatVersion: FORMAT_VERSION, status: 'done' }]]), queue: [], listeners: new Set(), metaListeners: new Set(),
     waiters: new Set(), online: true, writeDelay: 40, readDelay: 40, access: { role: 'open', enforced: false }, metaCache: undefined,
-    rejectWrite: null, afterRead: null, afterCommit: null, watchDelay: 0, echoDelay: 0, stale: new Map(), legacy: emptyLegacy(), log: [],
+    rejectWrite: null, afterRead: null, afterCommit: null, loseResult: 0, loseDelay: 0, resultDelay: 0, watchDelay: 0, echoDelay: 0, stale: new Map(), legacy: emptyLegacy(), log: [],
     processing: false, emitScheduled: false, resetOk: true, resets: 0,
   };
 }
@@ -302,6 +314,45 @@ export const remote = {
         scheduleEmit();
         fake.afterCommit?.(path);
       }
+      return { verdict, server };
+    }
+    throw err('aborted');
+  },
+  /**
+   * 図を含む変更を、確かめてから書く（実物と同じく、「確かめる」と「書く」を 1 つのトランザクションで行う）。
+   * 読んでから書くまでの間にドキュメントが変わったら、やり直す。つながっていなければ、何も書かずに失敗する。
+   */
+  async writeFigure(coll: string, id: string, patch: Body, rest: Body | null, judge: (server: Body | null) => string): Promise<{ verdict: string; server: Body | null }> {
+    const path = `${coll}/${id}`;
+    fake.log.push(`TRY figure ${path}`);                   // 確かめようとした（つながっていなくても、記録する）
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (!fake.online) throw err('unavailable');
+      await sleep(fake.readDelay);
+      if (!fake.online) throw err('unavailable');
+      const before = JSON.stringify(fake.server.get(path) ?? null);
+      const server = clone(fake.server.get(path) ?? null);
+      const verdict = judge(server);
+      fake.afterRead?.(path);
+      if (!fake.online) throw err('unavailable');                              // 書く前に切れた: 何も書かれない
+      if (JSON.stringify(fake.server.get(path) ?? null) !== before) continue;   // 読んだあとに変わった: やり直し
+      const data = verdict === 'written' ? patch : verdict === 'conflict' ? rest : null;
+      if (data && server) {
+        const code = fake.rejectWrite ? fake.rejectWrite({ kind: 'update', path, data }) : null;
+        if (code) { fake.log.push(`REJECT(${code}) figure ${path}`); throw err(code); }
+        const next: Body = { ...server };
+        for (const [k, v] of Object.entries(data)) { if (v === undefined) delete next[k]; else next[k] = clone(v); }
+        behind(path);                                       // トランザクションの結果は、購読には遅れて届く
+        fake.server.set(path, next);
+        scheduleEmit();
+        fake.afterCommit?.(path);
+      }
+      fake.log.push(`FIGURE(${verdict}) ${path}`);
+      if (fake.loseResult > 0) {                           // 書けたが、結果が返らなかった
+        fake.loseResult -= 1;
+        if (fake.loseDelay > 0) await sleep(fake.loseDelay);
+        throw err('timeout');
+      }
+      if (fake.resultDelay > 0) await sleep(fake.resultDelay);
       return { verdict, server };
     }
     throw err('aborted');

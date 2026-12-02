@@ -15,7 +15,7 @@
 //   - 引き取りは、同時に 1 つの画面だけが行う（2 つの画面が同じ控えを二重に引き取らない）。
 import { genId } from '../domain/util';
 import { TEAM_ID } from './paths';
-import { Body } from './sharedLogic';
+import { Body, FigureTrail } from './sharedLogic';
 
 const PREFIX = 'kkl_outbox_v2:';
 
@@ -45,6 +45,12 @@ export interface OutboxEntry {
    * （その上に重ねた新しい編集や、別の残りの基準の印を混ぜない。混ぜると、古い変更が「安全」と判定されてしまう）。
    */
   safe?: string[];
+  /**
+   * 図（全体で 1 つの項目。案件のレイアウト・会場の雛形）の変更が入っている控えで、その変更が、もとにした図と、書こうとした図。
+   * 次に開いた画面が、共有側の図を、印だけでなく、内容でも確かめるために使う（sharedLogic.ts の judgeRecovery）。
+   * これの無い控え（この仕組みより前の版が書いたもの）は、印だけで判定する。
+   */
+  fig?: FigureTrail;
   /** 最後に送信したあとにも、まだ送っていない変更がある */
   dirty: boolean;
   /** この控えを書いた画面（タブ）の印 */

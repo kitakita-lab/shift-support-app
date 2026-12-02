@@ -571,7 +571,7 @@ add('D14', '同じ案件で、一方がスタッフ配置、他方がレイア�
   eq(await until(() => b.locator('.matrix__cell.is-on').count(), (n) => n === p.assignments.length), p.assignments.length, 'B の画面の配置の数');
 }, V3);
 
-add('D15', '後勝ちの限界: 同じ案件のレイアウトを 2 人が同時に編集すると、後から保存されたほうの図になり、先の人の変更は残らない（どの端末も同じ図になる）', async ({ device: mk }) => {
+add('D15', '同じ案件のレイアウトを 2 人が同時に編集すると、残るのは、片方の図だけ（どの端末も同じ図になる。残らなかったほうの扱い＝知らせと控えは、F1）', async ({ device: mk }) => {
   const { a, b, p0 } = await sharedSampleProject(mk);
   await sheet(a, 'レイアウト');
   await sheet(b, 'レイアウト');
@@ -1421,6 +1421,397 @@ add('E18', '区画を中身ごと動かしている途中で、ほかの端末�
   await selPanel(a).getByRole('button', { name: '右へ動かす' }).click();
   p = await until(firstProject, (x) => x.layout.env.find((e) => e.kind === 'zone').x === zone.x + 5, 8000);
   eq([p.layout.env.find((e) => e.kind === 'zone').x, itemOf(p, nego1.id).x], [zone.x + 5, far], 'A がもう一度区画を動かしても、B が外へ動かした商談席 1 は、動かない');
+}, V3);
+
+// ── F … 図の保存は、確かめてから書く（保存の時点で、共有側の図が、編集を始めたときのままかを、サーバーの側で確かめる） ─────────
+// E は、ほかの端末の変更が「届いたあと」の操作を扱う。F は、届く前に送ってしまう場合（2 台が、ほぼ同時に保存した・通信が遅い・
+// 圏外やサーバーにつながらない状態から戻った）を扱う。どの場合も、古い図をもとにした保存で、ほかの端末の図の変更を、知らせずに
+// 上書きしないこと。保存できなかった編集は、消さずに、「この端末だけのデータ」の控えに残ること。重なっていなければ、これまでどおり保存されること。
+const addBanner = (page) => page.getByRole('button', { name: 'バナースタンドを増やす' }).click();
+const addChair = (page) => page.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
+/** 図の変更を、共有データに反映しなかったことの知らせ（控えを残した、という文を含む） */
+const notSaved = (xs) => xs.some((t) => t.includes('レイアウト') && t.includes('共有データに反映していません') && t.includes('控え'));
+const figCounts = (project) => [countOf(project, 'pt-banner'), countOf(project, 'pt-chair')];
+const shownCounts = async (page) => [await partCount(page, 'pt-banner'), await partCount(page, 'pt-chair')];
+const saved = (page, timeout = 30000) => until(() => syncLabel(page), (t) => t.includes('保存済み'), timeout);
+/** 「この端末だけのデータ」に残った控えの案件を開いて、パーツの数を読む（＝保存できなかった編集を、取り出せること） */
+async function stashCounts(page, name = 'ikyu（控え）') {
+  await space(page, 'local');
+  await openProject(page, name);
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('svg.layout-svg');
+  return shownCounts(page);
+}
+
+add('F1', '2 台が、ほぼ同時に図を保存しても、片方の変更を、知らせずに上書きしない（先に届いたほうが残る。あとのほうは、送らずに、知らせて、控えを残す）', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  const [banner0, chair0] = figCounts(p0);
+  // どちらの端末も、送る通信が 1 秒遅い（相手の変更が届く前に、自分の保存を送ってしまう状況を作る）
+  await A.slow(1000);
+  await B.slow(1000);
+  await Promise.all([addBanner(a), addChair(b)]);
+  await sleep(2500);
+  await saved(a);
+  await saved(b);
+  await A.slow(0);
+  await B.slow(0);
+  await sleep(1500);
+  const [banner, chair] = figCounts(await firstProject());
+  ok((banner - banner0 === 1) !== (chair - chair0 === 1), `サーバーの図には、どちらか一方の変更だけが入っている（バナー ${banner0} → ${banner}・椅子 ${chair0} → ${chair}）`);
+  const aWon = banner - banner0 === 1;
+  const [winner, loser] = aWon ? [a, b] : [b, a];
+  eq(await until(() => shownCounts(a), (c) => canon(c) === canon([banner, chair]), 8000), [banner, chair], 'A の画面の図（サーバーの図と同じ）');
+  eq(await until(() => shownCounts(b), (c) => canon(c) === canon([banner, chair]), 8000), [banner, chair], 'B の画面の図（サーバーの図と同じ）');
+  const lost = await notices(loser);
+  ok(notSaved(lost), `保存できなかった端末に、知らせが出る（控えを残した、という文を含む）: ${JSON.stringify(lost.map((t) => t.slice(0, 80)))}`);
+  ok(!notSaved(await notices(winner)), '保存できた端末には、「反映していません」の知らせは出ない');
+  eq(await stashCounts(loser), aWon ? [banner0, chair0 + 1] : [banner0 + 1, chair0], '保存できなかった端末の控えに、送らなかった変更が入っている');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F2', '通信が遅い端末の保存が、あとから届いても、その間に保存された、ほかの端末の図を上書きしない（送らずに、知らせて、控えを残す）', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  const [banner0, chair0] = figCounts(p0);
+  await A.slow(3000);
+  await addBanner(a);                                  // A の保存は、3 秒遅れて届く
+  await sleep(1000);                                   // A が送り始めたあと（入力が止まって 0.7 秒後）
+  await addChair(b);                                   // B の保存は、すぐ届く
+  await until(firstProject, (p) => countOf(p, 'pt-chair') === chair0 + 1, 8000);
+  const ns = await until(() => notices(a), notSaved, 30000);
+  ok(notSaved(ns), `A に、反映しなかったことの知らせが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 80)))}`);
+  await A.slow(0);
+  await saved(a);
+  await sleep(1500);
+  eq(figCounts(await firstProject()), [banner0, chair0 + 1], 'サーバーの図（B の椅子 ＋1 が残り、A のバナーは、入っていない）');
+  eq(await until(() => shownCounts(a), (c) => canon(c) === canon([banner0, chair0 + 1]), 8000), [banner0, chair0 + 1], 'A の画面の図（B の図になる）');
+  eq(await shownCounts(b), [banner0, chair0 + 1], 'B の画面の図（変わらない）');
+  ok(!notSaved(await notices(b)), 'B には、「反映していません」の知らせは出ない');
+  eq(await stashCounts(a), [banner0 + 1, chair0], 'A の控えに、送らなかった変更（バナー ＋1）が入っている');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F3', '圏外で図を編集して、つながったとき、その間に、ほかの端末が図を変えていたら、圏外の間の図で上書きしない（送らずに、知らせて、控えを残す）', async ({ device: mk }) => {
+  const { A, a, b, p0 } = await bothOnLayout(mk);
+  const [banner0, chair0] = figCounts(p0);
+  await A.offline(true);
+  await addBanner(a);
+  await until(() => syncLabel(a), (t) => t.includes('未送信'), 8000);
+  await addChair(b);
+  await until(firstProject, (p) => countOf(p, 'pt-chair') === chair0 + 1, 8000);
+  await sleep(1000);
+  eq(figCounts(await firstProject()), [banner0, chair0 + 1], '前提: 圏外の間は、A の変更は、届いていない');
+  await A.offline(false);
+  const ns = await until(() => notices(a), notSaved, 45000);
+  ok(notSaved(ns), `A に、反映しなかったことの知らせが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 80)))}`);
+  await saved(a);
+  await sleep(1500);
+  eq(figCounts(await firstProject()), [banner0, chair0 + 1], 'サーバーの図（B の椅子 ＋1 が残り、A のバナーは、入っていない）');
+  eq(await until(() => shownCounts(a), (c) => canon(c) === canon([banner0, chair0 + 1]), 8000), [banner0, chair0 + 1], 'A の画面の図（B の図になる）');
+  eq(await stashCounts(a), [banner0 + 1, chair0], 'A の控えに、圏外の間の変更（バナー ＋1）が入っている');
+  eq(A.errors, [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F4', '圏外で図を編集して、つながったとき、ほかの端末が図を変えていなければ、そのまま保存される（知らせは出ない。続けて編集した分も、すべて入る）', async ({ device: mk }) => {
+  const { A, a, b, p0 } = await bothOnLayout(mk);
+  const [banner0, chair0] = figCounts(p0);
+  await A.offline(true);
+  await addBanner(a);
+  await until(() => syncLabel(a), (t) => t.includes('未送信'), 8000);
+  await sleep(1200);
+  await addBanner(a);                                  // 圏外のまま、もう 1 回（先の変更は、送れずに待っている）
+  await sheet(b, '基本情報');
+  await kv(b, 'メモ').fill('B が、図ではない項目を変えた');   // B は、図ではない項目を変える（図の保存の邪魔にならない）
+  await kv(b, 'メモ').blur();
+  await sheet(b, 'レイアウト');
+  await until(firstProject, (p) => p.memo === 'B が、図ではない項目を変えた', 8000);
+  await A.offline(false);
+  await until(firstProject, (p) => countOf(p, 'pt-banner') === banner0 + 2, 45000);
+  await saved(a);
+  const p = await firstProject();
+  eq([...figCounts(p), p.memo], [banner0 + 2, chair0, 'B が、図ではない項目を変えた'], 'サーバーの内容（A の図の変更 2 回分と、B のメモの両方が入っている）');
+  eq(await until(() => shownCounts(b), (c) => canon(c) === canon([banner0 + 2, chair0]), 8000), [banner0 + 2, chair0], 'B の画面にも、A の図が出る');
+  ok(!(await notices(a)).some((t) => t.includes('反映していません')), 'A に、「反映していません」の知らせは出ない');
+  await sleep(1000);
+  await space(a, 'local');
+  ok(!(await projectRows(a)).includes('ikyu（控え）'), 'A に、控えは作られない');
+  eq(A.errors, [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F5', 'サーバーにつながらない間に図を編集して、画面を読み込み直しても（前回の残り）、その間に、ほかの端末が変えた図を上書きしない', async ({ device: mk }) => {
+  const { A, a, b, p0 } = await bothOnLayout(mk);
+  const [banner0, chair0] = figCounts(p0);
+  await A.block(true);                                 // Firestore との通信だけが、失敗する（アプリは開ける。端末は「つながっている」と思っている）
+  await addBanner(a);
+  await sleep(2500);
+  await addChair(b);
+  await until(firstProject, (p) => countOf(p, 'pt-chair') === chair0 + 1, 8000);
+  eq(figCounts(await firstProject()), [banner0, chair0 + 1], '前提: つながらない間は、A の変更は、届いていない');
+  await a.reload();                                    // A: 送れないまま、読み込み直す（変更は、端末の中の控えに残っている）
+  await a.waitForFunction(() => !!window.__kkl);
+  await sleep(1500);
+  await A.block(false);
+  const kept = (xs) => xs.some((t) => t.includes('前回送信前だった変更') && t.includes('控え'));
+  const ns = await until(() => notices(a), kept, 90000);
+  ok(kept(ns), `A に、前回の変更を反映しなかったことの知らせが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 80)))}`);
+  await sleep(2000);
+  eq(figCounts(await firstProject()), [banner0, chair0 + 1], 'サーバーの図（B の椅子 ＋1 が残り、A のバナーは、入っていない）');
+  eq(await stashCounts(a), [banner0 + 1, chair0], 'A の控えに、送れなかった変更（バナー ＋1）が入っている');
+}, V3);
+
+add('F6', '会場の雛形でも同じ: 通信が遅い端末の保存が、ほかの端末の雛形の変更を上書きしない（送らなかった雛形は、「この端末だけのデータ」の会場に、控えとして残る）', async ({ device: mk }) => {
+  const { A, a, b } = await sharedSampleProject(mk);
+  const open = async (page) => {
+    await tab(page, '会場');
+    await page.locator('section > .grid-wrap').first().locator('tbody tr').first().getByRole('button', { name: '雛形を編集' }).click();
+    await page.waitForSelector('svg.layout-svg');
+  };
+  await open(a);
+  await open(b);
+  const venue = async () => (await server('v3')).venues[0];
+  const kinds = (v) => ['pillar', 'power'].map((k) => v.template.env.filter((e) => e.kind === k).length);
+  const v0 = await venue();
+  const [pillar0, power0] = kinds(v0);
+  await A.slow(3000);
+  await a.getByRole('button', { name: '＋ 柱' }).click();          // A の保存は、3 秒遅れて届く
+  await sleep(1000);
+  await b.getByRole('button', { name: '＋ 電源' }).click();        // B の保存は、すぐ届く
+  await until(venue, (v) => kinds(v)[1] === power0 + 1, 8000);
+  const lost = (xs) => xs.some((t) => t.includes('雛形') && t.includes('共有データに反映していません') && t.includes('控え'));
+  const ns = await until(() => notices(a), lost, 30000);
+  ok(lost(ns), `A に、反映しなかったことの知らせが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 80)))}`);
+  await A.slow(0);
+  await saved(a);
+  await sleep(1500);
+  eq(kinds(await venue()), [pillar0, power0 + 1], 'サーバーの雛形（B の電源 ＋1 が残り、A の柱は、入っていない）');
+  // 控え: 「この端末だけのデータ」の会場に、「（控え）」として残る（柱 ＋1 が入っている）
+  await space(a, 'local');
+  await tab(a, '会場');
+  const row = a.locator('section > .grid-wrap').first().locator('tbody tr', { has: a.locator(`[data-c="name"]`) }).filter({ has: a.locator(`input[value="${v0.name}（控え）"]`) });
+  eq(await until(() => row.count(), (n) => n === 1, 5000), 1, `「この端末だけのデータ」に、会場「${v0.name}（控え）」がある`);
+  await row.getByRole('button', { name: '雛形を編集' }).click();
+  await a.waitForSelector('svg.layout-svg');
+  const types = await a.locator('.editor__envgrid tbody tr').allInnerTexts();
+  eq(types.filter((t) => t.includes('柱')).length, pillar0 + 1, '控えの雛形に、送らなかった変更（柱 ＋1）が入っている');
+  eq(A.errors, [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F7', '通信が遅いときに、1 台で続けて図を編集しても、自分の保存どうしを、重なりと取り違えない（すべて、順に保存される。知らせは出ない）', async ({ device: mk }) => {
+  const { A, a, b, p0 } = await bothOnLayout(mk);
+  const [banner0, chair0] = figCounts(p0);
+  await A.slow(1200);
+  // 保存が終わる前に、次の編集をする（入力が止まるたびに送るので、送信中の保存の上に、次の変更が待つ）
+  for (let i = 0; i < 4; i++) { await addBanner(a); await sleep(1000); }
+  await addChair(a);
+  await sheet(b, '基本情報');
+  await kv(b, 'メモ').fill('B のメモ');                // その間に、B が、図ではない項目を変える（図の重なりではない）
+  await kv(b, 'メモ').blur();
+  await sheet(b, 'レイアウト');
+  await until(firstProject, (p) => canon(figCounts(p)) === canon([banner0 + 4, chair0 + 1]) && p.memo === 'B のメモ', 40000);
+  await A.slow(0);
+  const label = await saved(a, 60000);
+  ok(label.includes('保存済み'), `A の保存が、すべて終わる（表示「${label}」）`);
+  const p = await firstProject();
+  eq([...figCounts(p), p.memo], [banner0 + 4, chair0 + 1, 'B のメモ'], 'サーバーの内容（A の 5 回の変更と、B のメモが、すべて入っている）');
+  eq(await until(() => shownCounts(b), (c) => canon(c) === canon([banner0 + 4, chair0 + 1]), 8000), [banner0 + 4, chair0 + 1], 'B の画面にも、A の図が出る');
+  eq((await notices(a)).filter((t) => t.includes('ほかの端末')), [], 'A に、ほかの端末の変更についての知らせは出ない');
+  eq(await foreignNote(a).count(), 0, 'A の図の上に、「ほかの端末の変更が届きました」は出ない');
+  // 「元に戻す」は、1 つずつ効く（自分の保存で、履歴が消えていない）
+  await undoBtn(a).click();
+  await until(firstProject, (x) => countOf(x, 'pt-chair') === chair0, 15000);
+  const diag = `A の画面 ${canon(await shownCounts(a))}／表示「${await syncLabel(a)}」／知らせ ${canon(await notices(a))}／図の上の知らせ ${await foreignNote(a).count()}`;
+  eq(figCounts(await firstProject()), [banner0 + 4, chair0], `「元に戻す」で、最後の変更（椅子）だけが戻る（${diag}）`);
+  await space(a, 'local');
+  ok(!(await projectRows(a)).includes('ikyu（控え）'), 'A に、控えは作られない');
+  eq(A.errors, [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F8', '図と、図ではない項目を、2 台で同時に変えても、どちらも保存される（図の確かめは、ほかの項目の保存を妨げない）', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  const [banner0, chair0] = figCounts(p0);
+  await A.slow(800);
+  await B.slow(800);
+  await sheet(b, '基本情報');
+  await Promise.all([
+    addBanner(a),
+    (async () => { await kv(b, 'メモ').fill('B が、同時にメモを変えた'); await kv(b, 'メモ').blur(); })(),
+  ]);
+  await until(firstProject, (p) => countOf(p, 'pt-banner') === banner0 + 1 && p.memo === 'B が、同時にメモを変えた', 30000);
+  await A.slow(0);
+  await B.slow(0);
+  await saved(a);
+  await saved(b);
+  const p = await firstProject();
+  eq([...figCounts(p), p.memo], [banner0 + 1, chair0, 'B が、同時にメモを変えた'], 'サーバーの内容（A の図と、B のメモの両方）');
+  eq([...(await notices(a)), ...(await notices(b))].filter((t) => t.includes('反映していません')), [], 'どちらにも、「反映していません」の知らせは出ない');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F9', 'メンバー制のルールでも同じ: 図を確かめたあと、書き込みが届く直前に、ほかの人が図を保存しても、古い図で上書きしない（確かめ直して、知らせて、控えを残す）', async ({ device: mk }) => {
+  await teamWithData(mk);
+  const A = await mk('A'), B = await mk('B');
+  const a = await A.open();
+  await signIn(a, 'member@example.com');
+  const b = await B.open();
+  await signIn(b, 'member2@example.com');
+  await openProject(a, '共有の案件');
+  await openProject(b, '共有の案件');
+  await sheet(a, 'レイアウト');
+  await sheet(b, 'レイアウト');
+  await a.waitForSelector('svg.layout-svg');
+  await b.waitForSelector('svg.layout-svg');
+  const [banner0, chair0] = figCounts(await firstProject());
+  // A が「共有側の図は、編集を始めたときのまま」と確かめて送った書き込みが、サーバーに届く直前に、B の保存を割り込ませる
+  let held = 0;
+  const commit = (url) => url.pathname.endsWith(':commit');
+  await A.ctx.route(commit, async (route) => {
+    if ((route.request().postData() ?? '').includes('wsProjects/') && held++ === 0) {
+      await addChair(b);
+      await until(firstProject, (p) => countOf(p, 'pt-chair') === chair0 + 1, 10000);
+    }
+    await route.continue();
+  });
+  await addBanner(a);
+  const ns = await until(() => notices(a), notSaved, 40000);
+  ok(held > 0, 'A の書き込みに、B の保存を割り込ませたこと');
+  ok(notSaved(ns), `A に、反映しなかったことの知らせが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 80)))}`);
+  await A.ctx.unroute(commit);
+  await saved(a);
+  await sleep(1500);
+  eq(figCounts(await firstProject()), [banner0, chair0 + 1], 'サーバーの図（B の椅子 ＋1 が残り、A のバナーは、入っていない）');
+  eq(await until(() => shownCounts(a), (c) => canon(c) === canon([banner0, chair0 + 1]), 8000), [banner0, chair0 + 1], 'A の画面の図（B の図になる）');
+  eq(await stashCounts(a, '共有の案件（控え）'), [banner0 + 1, chair0], 'A の控えに、送らなかった変更（バナー ＋1）が入っている');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, MEMBER_RULES);
+
+add('F10', '図と同じ操作で変えた項目（会場の変更＝会場・会場費と、図）は、図が重なっていたら、どれも保存しない（片方だけを保存して、新しい会場に、古い会場の周辺環境が残る、という内容にしない）', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await sharedSampleProject(mk);
+  // 会場を、もう 1 つ用意する（A が足す）
+  await tab(a, '会場');
+  await a.getByRole('button', { name: '＋ 会場を追加' }).click();
+  const row = a.locator('section > .grid-wrap').first().locator('tbody tr').last();
+  await row.locator('[data-c="name"]').fill('別の会場');
+  await row.locator('[data-c="name"]').blur();
+  const other = await until(async () => (await server('v3')).venues.find((v) => v.name === '別の会場'), (v) => !!v, 8000);
+  await tab(a, '案件');
+  await openProject(a, 'ikyu');                        // 基本情報のシートが開く
+  await until(() => a.locator('[data-testid="venue-select"] option', { hasText: '別の会場' }).count(), (n) => n === 1, 8000);
+  await sheet(b, 'レイアウト');
+  await b.waitForSelector('svg.layout-svg');
+  const [banner0, chair0] = figCounts(p0);
+  const env0 = p0.layout.env.length;
+  ok(env0 > 0, '前提: 案件の図に、周辺環境がある（会場を変えると、図も変わる）');
+  ok(p0.venueId && p0.venueId !== other.id, '前提: 案件は、別の会場を選んでいる');
+  await A.slow(3000);
+  // A: 会場を変える（確認には「置き換える」と答える）＝会場・会場費と、図の周辺環境が、1 回の変更になる
+  await a.locator('[data-testid="venue-select"]').selectOption({ label: '別の会場' });
+  await sleep(1000);                                   // A が送り始めたあと
+  await addChair(b);                                   // B の図の保存は、すぐ届く
+  await until(firstProject, (p) => countOf(p, 'pt-chair') === chair0 + 1, 8000);
+  const ns = await until(() => notices(a), notSaved, 30000);
+  ok(notSaved(ns), `A に、図を反映しなかったことの知らせが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 80)))}`);
+  ok(ns.some((t) => t.includes('同じ操作で変えた項目も')), `知らせに、図と同じ操作で変えた項目も、反映しなかったことが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 160)))}`);
+  await A.slow(0);
+  const label = await saved(a, 60000);
+  ok(label.includes('保存済み'), `A の保存が、すべて終わる（表示「${label}」）`);
+  await sleep(1500);
+  const p = await firstProject();
+  eq([p.venueId, p.venueFeeFixed, p.venueFeePerDay, p.venueFeeRatePct], [p0.venueId, p0.venueFeeFixed, p0.venueFeePerDay, p0.venueFeeRatePct], 'サーバーの案件の会場・会場費（図と同じ操作で変えた項目は、保存していない）');
+  eq([...figCounts(p), p.layout.env.length], [banner0, chair0 + 1, env0], 'サーバーの図（B の椅子 ＋1 が残り、A の図の変更〔周辺環境の置き換え〕は、入っていない）');
+  eq(await a.locator('[data-testid="venue-select"]').inputValue(), p0.venueId, 'A の画面の会場も、共有側の内容（もとの会場）になる');
+  ok(A.dialogs.some((t) => t.includes('別の会場')), `前提: A は、会場の変更の確認に答えた: ${JSON.stringify(A.dialogs.map((t) => t.slice(0, 40)))}`);
+  // 控えには、A が行った変更（新しい会場と、置き換えたあとの図）が、そろって入っている
+  eq(await stashCounts(a), [banner0, chair0], 'A の控えの図（B の椅子は、入っていない＝A が編集していた内容）');
+  await sheet(a, '基本情報');
+  const kept = await a.locator('[data-testid="venue-select"]').evaluate((el) => el.options[el.selectedIndex]?.text ?? '');
+  ok(kept.includes('別の会場'), `A の控えの会場は、変更後の会場: 「${kept}」`);
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F11', '圏外で、図と、別の操作で、図ではない項目（メモ）を変えた。つながったとき、図が重なっていたら、図は書かず、メモは保存する（別の操作で変えた項目は、図の重なりに巻き込まない）', async ({ device: mk }) => {
+  const { A, a, b, p0 } = await bothOnLayout(mk);
+  const [banner0, chair0] = figCounts(p0);
+  await A.offline(true);
+  await addBanner(a);
+  await until(() => syncLabel(a), (t) => t.includes('未送信'), 8000);
+  await sheet(a, '基本情報');
+  await kv(a, 'メモ').fill('A が、圏外で書いたメモ');     // 図を送れずに持っている間の、別の操作（図と一緒に、送るのを待つ）
+  await kv(a, 'メモ').blur();
+  await sheet(a, 'レイアウト');
+  await sleep(1200);
+  await addChair(b);
+  await until(firstProject, (p) => countOf(p, 'pt-chair') === chair0 + 1, 8000);
+  await A.offline(false);
+  const ns = await until(() => notices(a), notSaved, 45000);
+  ok(notSaved(ns), `A に、図を反映しなかったことの知らせが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 80)))}`);
+  ok(!ns.some((t) => t.includes('同じ操作で変えた項目')), '知らせに、「同じ操作で変えた項目」は出ない（メモは、別の操作）');
+  const label = await saved(a, 60000);
+  ok(label.includes('保存済み'), `A の保存が、すべて終わる（表示「${label}」）`);
+  const p = await until(firstProject, (x) => x.memo === 'A が、圏外で書いたメモ', 15000);
+  eq([...figCounts(p), p.memo], [banner0, chair0 + 1, 'A が、圏外で書いたメモ'], 'サーバーの内容（B の図が残り、A のメモは、保存されている）');
+  eq(await stashCounts(a), [banner0 + 1, chair0], 'A の控えに、圏外の間の図の変更（バナー ＋1）が入っている');
+  eq(A.errors, [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F12', '圏外で、図ではない項目と、図を変えて、読み込み直した。その間に、ほかの端末が図を変えていたら、つながっても、上書きしない（先に送信待ちに入っていた、図ではない項目が、あとから届いて、共有側の印が、この端末のものになっても）', async ({ device: mk }) => {
+  const { A, a, b, p0 } = await bothOnLayout(mk);
+  const [banner0, chair0] = figCounts(p0);
+  await A.offline(true);                               // 圏外（購読も、届かない）
+  await sheet(a, '基本情報');
+  await kv(a, 'メモ').fill('A が、圏外で書いたメモ');     // 図ではない項目: 端末内の送信待ちに入る（読み込み直しても、残る）
+  await kv(a, 'メモ').blur();
+  await sleep(1500);
+  await sheet(a, 'レイアウト');
+  await a.waitForSelector('svg.layout-svg');
+  await addBanner(a);                                  // 図: 送信待ちには渡さずに、持つ（控えに残る）
+  await until(() => syncLabel(a), (t) => t.includes('未送信'), 8000);
+  await sleep(1500);
+  await addChair(b);                                   // その間に、B が、図を保存した
+  await until(firstProject, (p) => countOf(p, 'pt-chair') === chair0 + 1, 8000);
+  // A: 読み込み直す。アプリは開けるが、Firestore には、まだ、つながらない（つながる前に、前回の残りとして引き取る）
+  await A.block(true);
+  await A.offline(false);
+  await a.reload();
+  await a.waitForFunction(() => !!window.__kkl);
+  await sleep(1500);
+  const before = await firstProject();
+  eq([...figCounts(before), before.memo], [banner0, chair0 + 1, p0.memo], '前提: ここまで、A の変更は、どれも届いていない');
+  await A.block(false);                                // つながる: 送信待ちのメモが、そのまま送られる（共有側の印は、A が送った印になる）
+  const kept = (xs) => xs.some((t) => t.includes('前回送信前だった変更') && t.includes('控え'));
+  const ns = await until(() => notices(a), kept, 90000);
+  const now = await firstProject();
+  ok(kept(ns), `A に、前回の変更を反映しなかったことの知らせが出る: ${JSON.stringify(ns.map((t) => t.slice(0, 60)))}（サーバーの図 ${canon(figCounts(now))}・メモ「${now.memo}」／A の表示「${await syncLabel(a)}」）`);
+  await sleep(2000);
+  const p = await firstProject();
+  eq(figCounts(p), [banner0, chair0 + 1], 'サーバーの図（B の椅子 ＋1 が残り、A のバナーは、入っていない＝印だけを見て、上書きしていない）');
+  eq(p.memo, 'A が、圏外で書いたメモ', '前提: 先に送信待ちに入っていたメモは、届いている（共有側の印は、A のもの）');
+  ok(!ns.some((t) => t.includes('共有データに反映していません')), '前提: 読み込み直す前には、図の重なりは、分かっていない（前回の残りの経路で、止まった）');
+  eq(await stashCounts(a), [banner0 + 1, chair0], 'A の控えに、送れなかった図の変更（バナー ＋1）が入っている');
+}, V3);
+
+add('F13', '同じ端末の 2 つの画面（タブ）でも、図を、確かめてから保存できる（どちらの画面からも保存でき、もう片方の画面に出る。自分の画面どうしを、知らせずに上書きしない）', async ({ device: mk }) => {
+  const { A, a, p0 } = await sharedSampleProject(mk);
+  const [banner0, chair0] = figCounts(p0);
+  const a2 = await reopen(A);                          // 同じ端末の、2 つ目の画面（同じアカウント。端末内キャッシュは、2 つの画面で共有する）
+  await openProject(a2, 'ikyu');
+  await sheet(a, 'レイアウト');
+  await sheet(a2, 'レイアウト');
+  await a.waitForSelector('svg.layout-svg');
+  await a2.waitForSelector('svg.layout-svg');
+  // 2 つ目の画面から保存する
+  await addBanner(a2);
+  await until(firstProject, (p) => countOf(p, 'pt-banner') === banner0 + 1, 20000);
+  const l2 = await saved(a2, 30000);
+  ok(l2.includes('保存済み'), `2 つ目の画面の保存が終わる（表示「${l2}」）`);
+  eq(await until(() => shownCounts(a), (c) => canon(c) === canon([banner0 + 1, chair0]), 20000), [banner0 + 1, chair0], '1 つ目の画面に、2 つ目の画面の変更が出る');
+  // 1 つ目の画面から保存する（2 つ目の画面の変更の上に）
+  await addChair(a);
+  await until(firstProject, (p) => countOf(p, 'pt-chair') === chair0 + 1, 20000);
+  const l1 = await saved(a, 30000);
+  ok(l1.includes('保存済み'), `1 つ目の画面の保存が終わる（表示「${l1}」）`);
+  eq(await until(() => shownCounts(a2), (c) => canon(c) === canon([banner0 + 1, chair0 + 1]), 20000), [banner0 + 1, chair0 + 1], '2 つ目の画面に、1 つ目の画面の変更が出る');
+  eq(figCounts(await firstProject()), [banner0 + 1, chair0 + 1], 'サーバーの図（両方の画面の変更が、順に入っている）');
+  eq([...(await notices(a)), ...(await notices(a2))].filter((t) => t.includes('反映していません')), [], 'どちらの画面にも、「反映していません」の知らせは出ない');
+  eq(A.errors, [], 'ブラウザのエラーが無いこと');
 }, V3);
 
 await runFile('Version 3 で追加した確認項目', stopLegacyApp);

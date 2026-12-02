@@ -4,8 +4,8 @@ import { AppData } from '../types';
 import { BACKUP_COLL, MASTER_COLL, PROJECT_COLL } from './paths';
 import {
   Body, DOC_META_KEYS, LegacyData, Overlay, ServerDoc, applyOverlay, canon, changedFields, composeDocs, diffById, emptyOverlay,
-  isValidMemberEmail, judgeRecovery, legacyHasData, nextOrder, normalizeEmail, planMigration, planProjectCopy, sameContent,
-  settleOverlay, stripMeta, verifyMigration,
+  isValidMemberEmail, judgeFigure, judgeRecovery, legacyHasData, nextOrder, normalizeEmail, planMigration, planProjectCopy, sameContent,
+  settleOverlay, stripMeta, verifyMigration, withoutField,
 } from './sharedLogic';
 
 /** 入力を書き換えていないことを確かめるため、奥まで凍結する */
@@ -327,5 +327,69 @@ describe('前回の残り（送る前に画面が閉じられた変更）を、�
     expect(judgeRecovery({ caption: '新しい項目' }, ['r5'], freeze(clone(server)))).toBe('send');
     expect(judgeRecovery({ memo: undefined }, ['r5'], freeze(clone(server)))).toBe('send');
     expect(judgeRecovery({ caption: undefined }, ['r1'], freeze(clone(server)))).toBe('same');   // 無い項目を消す＝変わらない
+  });
+});
+
+describe('前回の残りに、図（全体で 1 つの項目）が入っているとき', () => {
+  const base = { notes: '' };
+  const mine = { notes: 'この端末の図' };
+  const doc = (layout: unknown, rev = 'r5'): Body => freeze({ id: 'p1', name: '案件', memo: '', layout, updatedAt: 100, rev });
+  const trail = { field: 'layout', base, tried: [{ notes: '前に書こうとした図' }] };
+
+  it('印が「誰も触っていない」でも、共有側の図が、もとにした図（か、自分が書こうとした図）でなければ、送らない', () => {
+    expect(judgeRecovery({ layout: mine }, ['r5'], doc(base), trail)).toBe('send');                          // もとにした図のまま
+    expect(judgeRecovery({ layout: mine }, ['r5'], doc({ notes: '前に書こうとした図' }), trail)).toBe('send');   // 自分が書こうとした図
+    expect(judgeRecovery({ layout: mine, memo: 'メモ' }, ['r5'], doc(mine), trail)).toBe('send');              // 図は、既に入っている（ほかの項目を送る）
+    // 印は、この残りが送ったもの（先に送信待ちへ入れていた、図ではない項目の書き込みが、あとから届いた）だが、図は、ほかの端末のもの
+    expect(judgeRecovery({ layout: mine }, ['r5'], doc({ notes: 'ほかの端末の図' }), trail)).toBe('changed');
+  });
+
+  it('印が違えば、これまでどおり、送らない。図の入っていない残り・もとにした図の記録が無い残り（古い版の控え）は、印だけで決める', () => {
+    expect(judgeRecovery({ layout: mine }, ['r4'], doc(base), trail)).toBe('changed');
+    expect(judgeRecovery({ memo: 'メモ' }, ['r5'], doc({ notes: 'ほかの端末の図' }), trail)).toBe('send');
+    expect(judgeRecovery({ layout: mine }, ['r5'], doc({ notes: 'ほかの端末の図' }), null)).toBe('send');
+    expect(judgeRecovery({ layout: mine }, ['r5'], doc({ notes: 'ほかの端末の図' }))).toBe('send');
+  });
+});
+
+describe('図（全体で 1 つの項目）を含む変更を、共有側のいまの内容に対して、書いてよいかを決める', () => {
+  const fig = (notes: string) => ({ width: 1000, items: [{ id: 'i1', x: 10 }], notes });
+  const server = (layout: unknown, extra: Body = {}): Body => ({ id: 'p1', name: '案件', memo: '', layout, updatedAt: 100, rev: 'r5', updatedBy: { uid: 'u9' }, ...extra });
+  const patch = (layout: unknown, extra: Body = {}): Body => ({ layout, updatedAt: 200, ...extra });
+  it('共有側に無い（削除された）→ gone', () => {
+    expect(judgeFigure(patch(fig('自分')), 'layout', fig(''), [], null)).toBe('gone');
+  });
+  it('共有側の図が、編集を始めたときの図のまま → 書く（キーの順序の違いは、同じ図）', () => {
+    expect(judgeFigure(patch(fig('自分')), 'layout', fig(''), [], freeze(server(fig(''))))).toBe('written');
+    expect(judgeFigure(patch(fig('自分')), 'layout', { notes: '', items: [{ x: 10, id: 'i1' }], width: 1000 }, [], freeze(server(fig(''))))).toBe('written');
+  });
+  it('共有側の図が、ほかの端末によって変わっていた → 書かない（どこが変わっていても）', () => {
+    expect(judgeFigure(patch(fig('自分')), 'layout', fig(''), [], freeze(server(fig('ほかの端末'))))).toBe('conflict');
+    expect(judgeFigure(patch(fig('自分')), 'layout', fig(''), [], freeze(server({ ...fig(''), items: [{ id: 'i1', x: 11 }] })))).toBe('conflict');
+    expect(judgeFigure(patch(fig('自分')), 'layout', fig(''), [], freeze(server(undefined)))).toBe('conflict');
+  });
+  it('図ではない項目が変わっていても、図が同じなら、書く（別々の項目は、互いを上書きしない）', () => {
+    expect(judgeFigure(patch(fig('自分')), 'layout', fig(''), [], freeze(server(fig(''), { memo: 'ほかの端末のメモ', name: '別の名前', rev: 'r9' })))).toBe('written');
+  });
+  it('送る内容が、既に、共有側に入っている（前の試みが、届いていた）→ 何も書かない', () => {
+    expect(judgeFigure(patch(fig('自分')), 'layout', fig(''), [], freeze(server(fig('自分'))))).toBe('same');
+    // 更新時刻・印・最後に書いた人の違いは、中身の違いではない
+    expect(judgeFigure(patch(fig('自分'), { rev: 'mine', updatedBy: { uid: 'u1' } }), 'layout', fig(''), [], freeze(server(fig('自分'))))).toBe('same');
+    // 一緒に送る項目が、まだ入っていなければ、書く（図は、同じ内容を書くことになる）
+    expect(judgeFigure(patch(fig('自分'), { memo: '自分のメモ' }), 'layout', fig(''), [], freeze(server(fig('自分'))))).toBe('written');
+  });
+  it('共有側の図が、この一連の変更で、前に書こうとした図（結果が分からなかったもの）→ 自分の図なので、書く', () => {
+    expect(judgeFigure(patch(fig('自分 2')), 'layout', fig(''), [fig('自分 1')], freeze(server(fig('自分 1'))))).toBe('written');
+    expect(judgeFigure(patch(fig('自分 2')), 'layout', fig(''), [fig('自分 1')], freeze(server(fig('ほかの端末'))))).toBe('conflict');
+  });
+  it('共有側に、図の項目が無く、編集を始めたときにも無かった → 書く', () => {
+    expect(judgeFigure(patch(fig('自分')), 'layout', undefined, [], freeze(server(undefined)))).toBe('written');
+  });
+  it('withoutField: 図を外した残り。中身の項目が残らなければ（更新時刻・印などだけなら）null', () => {
+    expect(withoutField({ layout: fig('a'), updatedAt: 1 }, 'layout')).toBeNull();
+    expect(withoutField({ layout: fig('a'), updatedAt: 1, rev: 'r', updatedBy: { uid: 'u' } }, 'layout')).toBeNull();
+    expect(withoutField({ layout: fig('a'), memo: 'メモ', updatedAt: 1 }, 'layout')).toEqual({ memo: 'メモ', updatedAt: 1 });
+    expect(withoutField({ template: fig('a'), order: 3 }, 'template')).toEqual({ order: 3 });      // 並び順は、中身の変更
+    expect(withoutField({ template: fig('a'), memo: undefined }, 'template')).toEqual({ memo: undefined });   // 「消す」も、変更
   });
 });

@@ -6,7 +6,7 @@
 //   - 共有側のいまの状態を確かめてから送る（ほかの人の新しい変更を、古い内容で上書きしない）
 //   - いまの画面が編集・送信しているものを、前回の残りと取り違えない
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Project } from '../types';
+import { Project, Venue } from '../types';
 import { MASTER_COLL, MEMBER_COLL, META_COLL, META_DOC, PROJECT_COLL } from './paths';
 import {
   browser, dispatch, fake, installBrowser, newWindow, outboxEntries, projectDoc, resetFake, serverDoc, setMeta, setNetwork, setOnline, setServer,
@@ -23,6 +23,8 @@ interface Tab {
   session: SharedSession;
   notices: string[];
   stashes: Project[];
+  /** 「この端末だけのデータ」の会場に、控えとして残された会場 */
+  venueStashes: Venue[];
   /** この画面だけにイベントを起こす（focus・pagehide） */
   fire: (type: string) => void;
   /** 強制終了（閉じる前の送信もされない） */
@@ -47,9 +49,11 @@ async function openTab(user: SessionUser = USER): Promise<Tab> {
   const lock = browser.locks.find((l) => !before.has(l) && l.name.startsWith('kkl-tab-'));
   const notices: string[] = [];
   const stashes: Project[] = [];
+  const venueStashes: Venue[] = [];
   const make = (u: SessionUser) => {
     const s = new mod.SharedSession(u, {
       stash: (p) => { stashes.push(p); return `${p.name}（控え）`; },
+      stashVenue: (v) => { venueStashes.push(v); return `${v.name}（控え）`; },
       notify: (kind, text) => { notices.push(`${kind}: ${text}`); },
       download: () => { /* 使わない */ },
     });
@@ -57,7 +61,7 @@ async function openTab(user: SessionUser = USER): Promise<Tab> {
     return s;
   };
   const tab: Tab = {
-    mod, session: make(user), notices, stashes, fire,
+    mod, session: make(user), notices, stashes, venueStashes, fire,
     kill: () => { tab.session.stop(); browser.locks = browser.locks.filter((l) => l !== lock); },
     close: () => { fire('pagehide'); tab.kill(); },
     relogin: (u = user) => { tab.session = make(u); return tab.session; },
@@ -771,40 +775,47 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
     expect(arrived(t)).toBe(2);
   });
 
-  it('図の書き込みが 2 つ、同時に送信中でも（先の図が届く前に、次の図を送っていても）、自分の変更を取り違えない', async () => {
+  it('図の変更は、1 つずつ、確かめてから書く（送信中に重ねた変更は、結果を待ってから、まとめて送る）。自分の図どうしを、重なりと取り違えない', async () => {
     const t = await openTab();
     await ready(t);
-    fake.writeDelay = 2000;                           // 書き込みが、なかなか終わらない
-    fake.echoDelay = 1000;                            // 購読に届くのも、遅い
+    fake.readDelay = 1000;                            // 確かめるのに、時間がかかる
+    fake.echoDelay = 500;                             // 購読に届くのも、遅い
     t.session.updateProject('p1', figure('a'));
-    await tick(800);                                  // a を送った（0.7 秒）。a が購読に届くのは、1.7 秒
+    await tick(800);                                  // a を、確かめている最中（0.7 秒に送った）
     t.session.updateProject('p1', figure('b'));
-    await tick(800);                                  // b も送った（1.5 秒）。a は、まだ届いていない
-    t.session.updateProject('p1', figure('c'));       // まだ送っていない変更もある
-    await tick(200);                                  // a が届く（b は送信中・c は、まだ送っていない）
+    await tick(800);                                  // b は、a の結果を待っている（まだ送っていない）
+    t.session.updateProject('p1', figure('c'));
+    await tick(200);                                  // a は、書けた（1.7 秒）。読み直している最中
+    expect(fake.log.filter((l) => l.startsWith('FIGURE'))).toEqual([`FIGURE(written) ${P}/p1`]);
+    expect(notesOf(P, 'p1')).toBe('a');
     expect(arrived(t)).toBe(0);
     expect(project(t, 'p1')?.layout.notes).toBe('c');
     expect(t.notices).toEqual([]);
     expect(t.stashes).toHaveLength(0);
     await tick(15000);
     expect(notesOf(P, 'p1')).toBe('c');
+    // b は、単独では送っていない（a の結果を待つ間に、c に置き換わった）
+    expect(fake.log.filter((l) => l.startsWith('FIGURE'))).toEqual([`FIGURE(written) ${P}/p1`, `FIGURE(written) ${P}/p1`]);
+    expect(fake.log.filter((l) => l.includes(' update '))).toEqual([]);   // 図は、端末内の送信待ち（無条件の「更新」）を通っていない
     expect(arrived(t)).toBe(0);
     expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
     expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
   });
 
-  for (const [how, echoDelay] of [['購読が先に戻る', 0], ['拒否の結果が先に返る', 300]] as const) {
-    it(`送った図が拒否されて、送る前の図に戻っても、ほかの端末の変更とは数えない。まだ送っていない変更は、これまでどおり送る: ${how}`, async () => {
+  for (const echoDelay of [0, 300]) {
+    it(`送った図が、書き込みそのものを拒否されても、ほかの端末の変更とは数えない。その上に重ねた、まだ送っていない変更は、これまでどおり送る（購読の遅れ ${echoDelay} ミリ秒）`, async () => {
       const t = await openTab();
       await ready(t);
       let n = 0;
       fake.rejectWrite = (w) => (w.kind === 'update' && n++ === 0 ? 'invalid-argument' : null);   // 最初の更新だけ、拒否される
-      fake.writeDelay = 400;
+      fake.readDelay = 400;
       fake.echoDelay = echoDelay;
       t.session.updateProject('p1', figure('拒否される図'));
-      await tick(800);                                // 送信中
+      await tick(800);                                // 送信中（確かめている最中）
       t.session.updateProject('p1', figure('次の図'));   // まだ送っていない
-      await tick(900);                                // 拒否されて、購読の図が、送る前の図に戻った
+      await tick(900);                                // 拒否された（共有側の図は、送る前のまま）
       expect(arrived(t)).toBe(0);
       expect(project(t, 'p1')?.layout.notes).toBe('次の図');    // まだ送っていない変更は、捨てていない
       expect(t.stashes).toHaveLength(0);
@@ -817,6 +828,7 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
       expect(t.notices[0]).not.toContain('ほかの端末');
       expect(t.stashes).toHaveLength(1);
       expect(t.stashes[0].layout.notes).toBe('拒否される図');
+      expect(view(t).unsent).toBe(0);
     });
   }
 
@@ -847,16 +859,39 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
     expect(t2.notices).toEqual([]);
   });
 
-  it('図と一緒に、まだ送っていない項目がほかにあれば、それは、これまでどおり送る', async () => {
+  it('図のほかに、別の操作で変えた、まだ送っていない項目があれば、それは、これまでどおり送る', async () => {
     const t = await openTab();
     await ready(t);
-    t.session.updateProject('p1', (p) => ({ ...figure('この端末の図')(p), memo: 'この端末のメモ' }));
+    t.session.updateProject('p1', figure('この端末の図'));
+    t.session.updateProject('p1', memo('この端末のメモ'));
     await tick(300);
     otherFigure('ほかの端末の図');
     await tick(3000);
     expect(serverDoc(P, 'p1')?.memo).toBe('この端末のメモ');
     expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
     expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).not.toContain('同じ操作で変えた項目');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('図と同じ操作で変えた項目は、図と一緒に、送らない（片方だけを保存しない。控えには、両方が入る）', async () => {
+    const t = await openTab();
+    await ready(t);
+    t.session.updateProject('p1', (p) => ({ ...figure('この端末の図')(p), memo: '図と同じ操作で変えたメモ' }));
+    t.session.updateProject('p1', rename('別の操作で変えた名前'));
+    await tick(300);
+    otherFigure('ほかの端末の図');
+    await tick(3000);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(serverDoc(P, 'p1')?.memo).toBe('');                   // 図と同じ操作で変えた項目は、送っていない
+    expect(serverDoc(P, 'p1')?.name).toBe('別の操作で変えた名前');   // 別の操作で変えた項目は、送る
+    expect(project(t, 'p1')?.memo).toBe('');
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('レイアウトと同じ操作で変えた項目も、一緒に、反映していません');
+    expect(t.stashes).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('この端末の図');
+    expect(t.stashes[0].memo).toBe('図と同じ操作で変えたメモ');
     expect(view(t).unsent).toBe(0);
     expect(outboxEntries()).toHaveLength(0);
   });
@@ -906,7 +941,7 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
     expect(arrived(t)).toBe(1);
   });
 
-  it('会場の雛形も同じ（控えは残せないので、もう一度入力するよう、知らせる）', async () => {
+  it('会場の雛形も同じ（控えは、「この端末だけのデータ」の会場に残す）', async () => {
     const tpl = (notes: string) => ({ width: 1000, height: 800, env: [], items: [], groups: [], version: 1, issued: [], caption: '', notes });
     setServer(V, 'v1', { id: 'v1', name: '会場 A', template: tpl(''), order: 0, rev: 'r0' });
     const t = await openTab();
@@ -928,8 +963,10 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
     expect(arrived(t, 'venues/v1')).toBe(1);
     expect(t.notices).toHaveLength(1);
     expect(t.notices[0]).toContain('会場「会場 A」の雛形が、ほかの端末で変更されました');
-    expect(t.notices[0]).toContain('もう一度入力してください');
+    expect(t.notices[0]).toContain('「この端末だけのデータ」の会場に「会場 A（控え）」として残しました');
     expect(t.stashes).toHaveLength(0);
+    expect(t.venueStashes).toHaveLength(1);
+    expect(t.venueStashes[0].template.notes).toBe('この端末の雛形 2');   // 控えは、この端末で編集していた内容
     expect(outboxEntries()).toHaveLength(0);
   });
 
@@ -1017,6 +1054,1182 @@ describe('図（レイアウト・会場の雛形）に、ほかの端末の変�
     // 画面の図は、引き取ったとき（前回の図）と、反映せずに外したとき（ほかの端末の図）の 2 回、入れ替わった
     expect(project(t2, 'p1')?.layout.notes).toBe('ほかの端末の図');
     expect(arrived(t2)).toBe(2);
+  });
+});
+
+describe('図を含む変更は、確かめてから書く（保存の時点で、共有側の図を照合する）', () => {
+  // E（上の describe）は、ほかの端末の変更が「届いたあと」を扱う。ここは、届く前に保存しようとした場合:
+  // 2 台が、ほぼ同時に保存した・通信が遅い・圏外から戻った。共有側の図が、編集を始めたときの図のままのときだけ、書く
+  const V = MASTER_COLL.venues;
+  const figure = (notes: string) => (p: Project): Project => ({ ...p, layout: { ...p.layout, notes } });
+  const notesOf = (coll: string, id: string, field = 'layout') => (serverDoc(coll, id)?.[field] as { notes?: string } | undefined)?.notes;
+  const arrived = (t: Tab, key = 'projects/p1') => view(t).foreign[key] ?? 0;
+  const figureLog = () => fake.log.filter((l) => l.startsWith('FIGURE')).map((l) => l.slice('FIGURE('.length, l.indexOf(')')));
+  /** 図を、確かめようとした回数（つながらずに失敗したものを含む） */
+  const tries = () => fake.log.filter((l) => l.startsWith('TRY figure')).length;
+  let n = 0;
+  /** ほかの端末が、保存した */
+  const other = (coll: string, id: string, extra: Record<string, unknown>) => setServer(coll, id, { ...serverDoc(coll, id)!, ...extra, rev: `y${++n}` });
+  const otherFigure = (notes: string) => other(P, 'p1', { layout: { ...(serverDoc(P, 'p1')!.layout as object), notes } });
+  const lost = (text: string) => text.includes('ほかの端末で変更されました') && text.includes('共有データに反映していません');
+
+  it('ほかの端末の図の変更が、まだ届いていなくても、保存の時点で分かり、上書きしない（知らせて、控えを残す。画面は、共有側の図になる）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.watchDelay = 20000;                          // ほかの端末の変更が、購読に届くのは、ずっとあと
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    expect(project(t, 'p1')?.layout.notes).toBe('');  // この画面は、まだ知らない
+    t.session.updateProject('p1', figure('この端末の図'));
+    await tick(3000);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');            // 上書きしていない
+    expect(figureLog()).toEqual(['conflict']);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(arrived(t)).toBe(1);
+    expect(t.notices).toHaveLength(1);
+    expect(lost(t.notices[0])).toBe(true);
+    expect(t.notices[0]).toContain('「案件（控え）」として残しました');
+    expect(t.stashes).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('この端末の図');     // 控えは、この端末で編集していた内容
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+    await tick(30000);                                // 購読にも届く（同じ内容なので、もう一度は数えない・もう一度は知らせない）
+    expect(arrived(t)).toBe(1);
+    expect(t.notices).toHaveLength(1);
+    // そのあとの編集は、いまの共有側の図をもとに、ふつうに保存される
+    t.session.updateProject('p1', figure('この端末の図 2'));
+    await tick(3000);
+    expect(notesOf(P, 'p1')).toBe('この端末の図 2');
+    expect(t.notices).toHaveLength(1);
+  });
+
+  it('確かめてから、書くまでの間に、ほかの端末が図を変えても、上書きしない（確かめ直す）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.watchDelay = 20000;
+    let done = false;
+    fake.afterRead = () => { if (!done) { done = true; otherFigure('割り込んだ図'); } };   // 確かめた直後（書く前）に、ほかの端末が保存した
+    t.session.updateProject('p1', figure('この端末の図'));
+    await tick(3000);
+    expect(done).toBe(true);
+    expect(notesOf(P, 'p1')).toBe('割り込んだ図');
+    expect(figureLog()).toEqual(['conflict']);        // 1 回目の判定（書く）は、やり直しになり、2 回目で、重なりと分かった
+    expect(t.notices).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('この端末の図');
+    expect(project(t, 'p1')?.layout.notes).toBe('割り込んだ図');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('確かめてから、書くまでの間に、ほかの端末が変えたのが、図ではない項目なら、そのまま書く（両方が残る）', async () => {
+    const t = await openTab();
+    await ready(t);
+    let done = false;
+    fake.afterRead = () => { if (!done) { done = true; other(P, 'p1', { memo: 'ほかの端末のメモ' }); } };
+    t.session.updateProject('p1', figure('この端末の図'));
+    await tick(3000);
+    expect(notesOf(P, 'p1')).toBe('この端末の図');
+    expect(serverDoc(P, 'p1')?.memo).toBe('ほかの端末のメモ');
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+    expect(arrived(t)).toBe(0);
+  });
+
+  it('2 つの画面が、同じ図をもとに、ほぼ同時に保存したら、先に届いたほうだけが残る（あとのほうは、送らずに、知らせて、控えを残す）', async () => {
+    const t1 = await openTab();
+    const t2 = await openTab();
+    await ready(t1);
+    await ready(t2);
+    fake.readDelay = 300;
+    fake.watchDelay = 5000;                           // 相手の保存が、届く前に、自分の保存を送る
+    t1.session.updateProject('p1', figure('画面 1 の図'));
+    await tick(100);
+    t2.session.updateProject('p1', figure('画面 2 の図'));
+    await tick(20000);
+    expect(notesOf(P, 'p1')).toBe('画面 1 の図');
+    expect(figureLog()).toEqual(['written', 'conflict']);
+    expect(t1.notices).toEqual([]);
+    expect(t1.stashes).toHaveLength(0);
+    expect(t2.notices).toHaveLength(1);
+    expect(lost(t2.notices[0])).toBe(true);
+    expect(t2.stashes).toHaveLength(1);
+    expect(t2.stashes[0].layout.notes).toBe('画面 2 の図');
+    expect(project(t1, 'p1')?.layout.notes).toBe('画面 1 の図');
+    expect(project(t2, 'p1')?.layout.notes).toBe('画面 1 の図');
+    expect(view(t1).unsent).toBe(0);
+    expect(view(t2).unsent).toBe(0);
+  });
+
+  it('圏外の間の図の変更は、端末内の送信待ちに渡さずに持つ。つながったら、確かめてから書く（重なっていなければ、保存される）', async () => {
+    const t = await openTab();
+    await ready(t);
+    setOnline(false);
+    t.session.updateProject('p1', figure('圏外の図'));
+    t.session.updateProject('p1', memo('圏外のメモ'));   // 図と一緒に待つ（同じ変更にまとまる）
+    await tick(5000);
+    expect(fake.queue).toHaveLength(0);               // 端末内の送信待ちには、入っていない（つながったときに、確かめずに送られない）
+    expect(figureLog()).toEqual([]);
+    expect(tries()).toBe(0);                          // 圏外の間は、確かめようともしない（つながったときに、間をあけずに送れるように）
+    expect(view(t).unsent).toBe(1);
+    expect(outboxEntries()).toHaveLength(1);          // 控えには、残っている（画面を閉じても、消えない）
+    expect(project(t, 'p1')?.layout.notes).toBe('圏外の図');
+    t.session.updateProject('p1', figure('圏外の図 2'));
+    await tick(5000);
+    expect(tries()).toBe(0);
+    setOnline(true);
+    await tick(600);                                  // つながったら、次の定期の確認（3 秒おき）を待たずに、すぐ送る
+    expect(notesOf(P, 'p1')).toBe('圏外の図 2');
+    expect(serverDoc(P, 'p1')?.memo).toBe('圏外のメモ');
+    expect(figureLog()).toEqual(['written']);
+    await tick(5000);
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+    expect(t.notices).toEqual([]);
+    expect(arrived(t)).toBe(0);
+  });
+
+  it('図ではない項目の変更は、これまでどおり（圏外なら、端末内の送信待ちに入り、つながると、そのまま送られる）', async () => {
+    const t = await openTab();
+    await ready(t);
+    setOnline(false);
+    t.session.updateProject('p1', memo('圏外のメモ'));
+    await tick(2000);
+    expect(fake.queue).toHaveLength(1);
+    setOnline(true);
+    await tick(2000);
+    expect(serverDoc(P, 'p1')?.memo).toBe('圏外のメモ');
+    expect(figureLog()).toEqual([]);
+    expect(fake.log).toContain(`ACK update ${P}/p1`);
+  });
+
+  for (const [how, watchDelay] of [['購読が先に届く', 0], ['保存のほうが先（購読には、まだ届いていない）', 20000]] as const) {
+    it(`圏外で図を編集して、つながったとき、その間に、ほかの端末が図を変えていたら、上書きしない（知らせて、控えを残す）: ${how}`, async () => {
+      const t = await openTab();
+      await ready(t);
+      setOnline(false);
+      t.session.updateProject('p1', figure('圏外の図'));
+      t.session.updateProject('p1', memo('圏外のメモ'));   // 別の操作で変えた、図ではない項目（図を送れずに持っている間は、一緒に待つ）
+      await tick(3000);
+      fake.watchDelay = watchDelay;
+      otherFigure('ほかの端末の図');                    // 圏外の間に、ほかの端末が、図を変えた
+      setOnline(true);
+      await tick(8000);
+      expect(notesOf(P, 'p1')).toBe('ほかの端末の図');          // 圏外の間の図で、上書きしていない
+      expect(serverDoc(P, 'p1')?.memo).toBe('圏外のメモ');      // 一緒に待っていた、図ではない項目は、保存される
+      expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+      expect(t.notices).toHaveLength(1);
+      expect(lost(t.notices[0])).toBe(true);
+      expect(t.stashes).toHaveLength(1);
+      expect(t.stashes[0].layout.notes).toBe('圏外の図');
+      expect(t.stashes[0].memo).toBe('圏外のメモ');
+      expect(view(t).unsent).toBe(0);
+      expect(outboxEntries()).toHaveLength(0);
+      expect(fake.log.filter((l) => l.includes(' update ') && l.startsWith('ACK')).length).toBeLessThanOrEqual(1);   // 図は、無条件の「更新」では送っていない
+    });
+  }
+
+  it('端末は「つながっている」と思っているが、サーバーに届かないとき: 図の変更を持ったまま、間をあけてやり直す。届くようになったら、保存される', async () => {
+    const t = await openTab();
+    await ready(t);
+    setNetwork(false);                                // ネットワークだけが切れている（navigator.onLine は、true のまま）
+    t.session.updateProject('p1', figure('届かない間の図'));
+    await tick(1500);
+    expect(fake.queue).toHaveLength(0);
+    expect(view(t).unsent).toBe(1);
+    expect(project(t, 'p1')?.layout.notes).toBe('届かない間の図');
+    await tick(12000);
+    expect(view(t).stalled).toBe(true);               // つながっているはずなのに、送れていない →「送信待ち」と表示する
+    expect(t.notices).toEqual([]);
+    await tick(18000);                                // 30 秒あまりの間に、確かめようとするのは、数回だけ（間隔を、2 秒・4 秒・8 秒…とあけていく）
+    expect(tries()).toBeGreaterThanOrEqual(3);
+    expect(tries()).toBeLessThanOrEqual(6);
+    setNetwork(true);
+    await tick(40000);
+    expect(notesOf(P, 'p1')).toBe('届かない間の図');
+    expect(view(t).unsent).toBe(0);
+    expect(view(t).stalled).toBe(false);
+    expect(t.notices).toEqual([]);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('書けていたのに、結果が返らなかった（時間切れ）とき: やり直しで、自分の図を、重なりと取り違えない', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.loseResult = 1;
+    t.session.updateProject('p1', figure('a'));
+    await tick(1000);
+    expect(notesOf(P, 'p1')).toBe('a');               // 実は、書けている
+    expect(view(t).unsent).toBe(1);                   // この画面は、まだ、送れたと確かめていない
+    expect(arrived(t)).toBe(0);                       // 届いたのは、自分の図
+    await tick(10000);                                // 間をあけて、確かめ直す → 既に入っている
+    expect(figureLog()).toEqual(['written', 'same']);
+    expect(notesOf(P, 'p1')).toBe('a');
+    expect(view(t).unsent).toBe(0);
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+    expect(arrived(t)).toBe(0);
+  });
+
+  it('書けていて、購読にも届いたのに、結果だけが返らなかったとき: 書けたものとして片付ける（やり直さない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.loseResult = 1;
+    fake.loseDelay = 300;                             // 時間切れになる前に、書いた図が、購読に届く
+    t.session.updateProject('p1', figure('a'));
+    await tick(5000);
+    expect(figureLog()).toEqual(['written']);         // もう一度は、確かめていない
+    expect(notesOf(P, 'p1')).toBe('a');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+    expect(t.notices).toEqual([]);
+    expect(arrived(t)).toBe(0);
+    t.session.updateProject('p1', figure('b'));       // 続けて、ふつうに保存できる
+    await tick(3000);
+    expect(notesOf(P, 'p1')).toBe('b');
+    expect(t.notices).toEqual([]);
+  });
+
+  it('結果が返らなかったあとで、さらに編集していても、自分が書いた図の上には、そのまま書ける（重なりと扱わない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.loseResult = 1;
+    fake.watchDelay = 20000;                          // 自分が書いた図も、購読には、なかなか届かない
+    t.session.updateProject('p1', figure('a'));
+    await tick(1000);
+    t.session.updateProject('p1', figure('b'));       // 画面は a のまま（a は、まだ送れていない扱い）で、その上に編集した
+    await tick(10000);
+    expect(figureLog()).toEqual(['written', 'written']);
+    expect(notesOf(P, 'p1')).toBe('b');
+    expect(view(t).unsent).toBe(0);
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+  });
+
+  it('結果が返らなかったあとで、ほかの端末が図を変えていたら、やり直しでも、上書きしない', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.loseResult = 1;
+    fake.watchDelay = 20000;
+    t.session.updateProject('p1', figure('a'));
+    await tick(1000);
+    otherFigure('ほかの端末の図');                      // 自分の a の上に、ほかの端末が保存した
+    t.session.updateProject('p1', figure('b'));
+    await tick(10000);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(figureLog()).toEqual(['written', 'conflict']);
+    expect(t.notices).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('b');
+  });
+
+  it('書けた直後に、切れた（読み直せない）とき: 画面は、書いた図のまま。つながったら、読み直して、片付ける', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.watchDelay = 20000;
+    fake.afterCommit = () => { fake.afterCommit = null; setNetwork(false); };
+    t.session.updateProject('p1', figure('a'));
+    await tick(1000);
+    expect(notesOf(P, 'p1')).toBe('a');
+    t.session.updateProject('p1', figure('b'));       // 読み直しが終わるまで、次の変更は、送らない
+    await tick(15000);
+    expect(project(t, 'p1')?.layout.notes).toBe('b');
+    expect(view(t).unsent).toBe(1);
+    expect(figureLog()).toEqual(['written']);
+    setNetwork(true);
+    await tick(10000);
+    expect(notesOf(P, 'p1')).toBe('b');
+    expect(figureLog()).toEqual(['written', 'written']);
+    expect(view(t).unsent).toBe(0);
+    expect(t.notices).toEqual([]);
+    expect(arrived(t)).toBe(0);
+  });
+
+  it('書いた直後に、ほかの端末が、その上に図を保存していたら（読み直しで分かる）、その上に重ねていた、まだ送っていない変更は、送らない', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 400;
+    fake.watchDelay = 20000;
+    fake.afterCommit = () => { fake.afterCommit = null; otherFigure('その上に、ほかの端末が保存した図'); };
+    t.session.updateProject('p1', figure('a'));
+    await tick(800);                                  // a を、確かめている最中
+    t.session.updateProject('p1', figure('b'));       // その上に重ねた、まだ送っていない変更
+    await tick(5000);
+    expect(notesOf(P, 'p1')).toBe('その上に、ほかの端末が保存した図');
+    expect(figureLog()).toEqual(['written']);         // b は、送っていない
+    expect(project(t, 'p1')?.layout.notes).toBe('その上に、ほかの端末が保存した図');
+    expect(t.notices).toHaveLength(1);
+    expect(lost(t.notices[0])).toBe(true);
+    expect(t.stashes).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('b');
+    expect(view(t).unsent).toBe(0);
+    expect(arrived(t)).toBe(1);
+  });
+
+  it('書いた図が届いたあと、共有側を読み直している間に、ほかの端末の図が届き、その図の上に編集したとき: 届いた図をもとにした編集として、保存される（重なりと取り違えない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.afterCommit = () => { fake.afterCommit = null; fake.readDelay = 3000; };   // 書いたあとの読み直しだけが、遅い
+    t.session.updateProject('p1', figure('a'));
+    await tick(1000);                                 // a は、書けて、購読にも届いた。共有側を読み直している最中（3.7 秒ごろまで）
+    expect(figureLog()).toEqual(['written']);
+    otherFigure('ほかの端末の図');                      // ほかの端末が、a の上に保存した図が、購読に届く
+    await tick(200);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(arrived(t)).toBe(1);
+    t.session.updateProject('p1', figure('届いた図の上に行った編集'));   // 画面に出ている図（ほかの端末の図）をもとにした編集
+    fake.readDelay = 40;
+    await tick(8000);
+    expect(figureLog()).toEqual(['written', 'written']);
+    expect(notesOf(P, 'p1')).toBe('届いた図の上に行った編集');
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+    expect(arrived(t)).toBe(1);
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('書いた図が届いたあと、結果が返らないまま、ほかの端末の図が届き、その図の上に編集したとき: 届いた図をもとにした編集として、保存される', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.loseResult = 1;                              // a は、書けて、購読にも届くが、結果は、返らない（3.7 秒ごろに、時間切れ）
+    fake.loseDelay = 3000;
+    t.session.updateProject('p1', figure('a'));
+    await tick(1000);
+    expect(notesOf(P, 'p1')).toBe('a');
+    otherFigure('ほかの端末の図');
+    await tick(200);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    t.session.updateProject('p1', figure('届いた図の上に行った編集'));
+    await tick(10000);
+    expect(figureLog()).toEqual(['written', 'written']);
+    expect(notesOf(P, 'p1')).toBe('届いた図の上に行った編集');
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('図を送っている間に、その図の上に編集し、書いたあとで、ほかの端末が、さらに図を変えていたら: 重ねた編集は、送らない（もとにしたのは、自分が書いた図）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 1000;
+    fake.watchDelay = 20000;                          // 書いた図も、ほかの端末の図も、購読には、まだ届かない
+    t.session.updateProject('p1', figure('a'));
+    await tick(900);                                  // a を、確かめている最中（1.7 秒に、判定）
+    t.session.updateProject('p1', figure('a の上に行った編集'));   // 画面に出ているのは、送っている a
+    await tick(1000);                                 // a は、書けた（1.7 秒）。共有側を読み直している最中（2.2 秒に読み、2.7 秒に返る）
+    expect(figureLog()).toEqual(['written']);
+    otherFigure('ほかの端末の図');                      // 読み直しが読む前に、ほかの端末が、a の上に保存した
+    await tick(12000);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');            // 上書きしていない
+    expect(figureLog()).toEqual(['written']);
+    expect(t.notices).toHaveLength(1);
+    expect(lost(t.notices[0])).toBe(true);
+    expect(t.stashes.map((x) => x.layout.notes)).toEqual(['a の上に行った編集']);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('送った図が書けたあと、その上に保存された、ほかの端末の図だけが、購読に届いた（画面は、まだ、送った図）。その画面の図の上に編集したとき: 重ねた編集は、送らない', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.watchDelay = 300;                            // 書いた図（a）は、購読には、少し遅れて届く
+    fake.afterCommit = () => { fake.afterCommit = null; fake.readDelay = 4000; };   // 書いたあとの読み直しだけが、遅い（4.7 秒ごろまで）
+    t.session.updateProject('p1', figure('a'));
+    await tick(800);                                  // a は、書けた（0.74 秒）
+    expect(figureLog()).toEqual(['written']);
+    otherFigure('ほかの端末の図');                      // a が購読に届く前に、ほかの端末が、a の上に保存した
+    await tick(600);                                  // 購読には、ほかの端末の図だけが届く（a は、とばされる）
+    expect(arrived(t)).toBe(1);
+    expect(project(t, 'p1')?.layout.notes).toBe('a'); // 画面は、まだ、送った図（読み直しが終わるまで、重ねて出している）
+    t.session.updateProject('p1', figure('画面の a の上に行った編集'));
+    fake.readDelay = 40;
+    await tick(12000);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');            // 上書きしていない
+    expect(figureLog()).toEqual(['written', 'conflict']);
+    expect(t.notices).toHaveLength(1);
+    expect(lost(t.notices[0])).toBe(true);
+    expect(t.stashes.map((x) => x.layout.notes)).toEqual(['画面の a の上に行った編集']);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('図を送っている間に、ほかの端末の図が届き、まだ送っていない変更を控えに回したあとで、送っていた図も書けなかったとき: 控えと知らせは、1 回だけ', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 1000;
+    t.session.updateProject('p1', figure('a'));
+    await tick(800);                                  // a を、確かめている最中（1.7 秒に、判定）
+    t.session.updateProject('p1', figure('b'));       // まだ送っていない
+    await tick(200);
+    otherFigure('ほかの端末の図');                      // 購読に、すぐ届く
+    await tick(100);
+    expect(t.notices).toHaveLength(1);                // まだ送っていない変更（b）を、控えに回した
+    expect(t.stashes).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('b');
+    await tick(8000);
+    expect(figureLog()).toEqual(['conflict']);        // 送っていた a も、書けなかった
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(t.notices).toHaveLength(1);                // 同じ内容を、もう一度は知らせない
+    expect(t.stashes).toHaveLength(1);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('重なりで書けなかったとき、その上に重ねていた、まだ送っていない図の変更も、送らない（控えには、最後の内容を残す）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 400;
+    fake.watchDelay = 20000;
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    t.session.updateProject('p1', figure('a'));
+    await tick(800);                                  // a を、確かめている最中
+    t.session.updateProject('p1', figure('b'));       // その上に重ねた、まだ送っていない変更（図と、別の操作で変えた、図ではない項目）
+    t.session.updateProject('p1', memo('この端末のメモ'));
+    await tick(8000);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(figureLog()).toEqual(['conflict']);        // b は、送っていない
+    expect(serverDoc(P, 'p1')?.memo).toBe('この端末のメモ');     // 図ではない項目は、保存される
+    expect(t.notices).toHaveLength(1);
+    expect(t.stashes).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('b');
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('重なりで書けなかった直後に、切れた（共有側を読み直せない）ときも、書けなかった図を、画面に出し続けない。つながったら、共有側の図になる', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 400;
+    fake.watchDelay = 20000;
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    t.session.updateProject('p1', figure('a'));
+    await tick(1200);                                 // a は、重なりで書けなかった（1.1 秒）。共有側を読み直している最中
+    expect(figureLog()).toEqual(['conflict']);
+    setNetwork(false);                                // 読み直しが終わる前に、切れた
+    await tick(15000);
+    expect(t.notices).toHaveLength(1);                // 書けなかったことは、もう知らせてある
+    expect(t.stashes[0].layout.notes).toBe('a');
+    expect(project(t, 'p1')?.layout.notes).not.toBe('a');     // 書けなかった図を、保存を待っているかのように、出し続けない
+    setNetwork(true);
+    await tick(10000);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(view(t).unsent).toBe(0);
+    expect(t.notices).toHaveLength(1);
+  });
+
+  it('重なりで書けなかったあと、共有側を読み直せないまま、画面を閉じても、開き直したときに、同じ変更を、もう一度、控えに回さない', async () => {
+    let t = await openTab();
+    await ready(t);
+    fake.readDelay = 400;
+    fake.watchDelay = 20000;
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    t.session.updateProject('p1', figure('a'));
+    await tick(1200);                                 // a は、重なりで書けなかった（控えと知らせは、出した）。共有側を読み直している最中
+    expect(figureLog()).toEqual(['conflict']);
+    expect(t.stashes).toHaveLength(1);
+    setNetwork(false);                                // 読み直しが終わる前に、切れた
+    await tick(1000);
+    expect(outboxEntries().every((e) => !e.fields.includes('layout'))).toBe(true);   // 書かなかった図は、送信前の控えから、外してある
+    t.kill();                                         // そのまま、画面を閉じた
+    fake.readDelay = 40;
+    fake.watchDelay = 0;
+    setNetwork(true);
+    t = await openTab();
+    await ready(t);
+    await tick(10000);
+    expect(t.stashes).toHaveLength(0);                // 開き直した画面は、同じ変更を、「前回の残り」として、もう一度は扱わない
+    expect(t.notices).toEqual([]);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('重なりが分かったら、共有側を読み直す前でも、画面は、すぐ、ほかの端末の図になる。その図の上に行った編集は、保存される（古い図をもとにした編集に、ならない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 400;
+    fake.watchDelay = 20000;
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    t.session.updateProject('p1', figure('a'));
+    await tick(1200);                                 // a は、重なりで書けなかった（1.1 秒）。共有側を読み直している最中（1.5 秒まで）
+    expect(figureLog()).toEqual(['conflict']);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');   // 確かめたときに読んだ内容を、すぐ、画面に出す
+    t.session.updateProject('p1', figure('ほかの端末の図の上に行った編集'));
+    await tick(8000);
+    expect(figureLog()).toEqual(['conflict', 'written']);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図の上に行った編集');
+    expect(t.notices).toHaveLength(1);
+    expect(t.stashes.map((x) => x.layout.notes)).toEqual(['a']);
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('重なりのあとで、画面に出た図の上に編集した。共有側を読み直す前に、ほかの端末が、さらに図を変えていたら、その編集でも、上書きしない', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 400;
+    fake.watchDelay = 20000;
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    t.session.updateProject('p1', figure('a'));
+    await tick(1150);                                 // a は、重なりで書けなかった（1.1 秒）。共有側を読み直している最中（1.3 秒に読み、1.5 秒に返る）
+    expect(figureLog()).toEqual(['conflict']);
+    t.session.updateProject('p1', figure('ほかの端末の図の上に行った編集'));   // 画面に出ている図（ほかの端末の図）をもとにした編集
+    await tick(50);
+    otherFigure('さらに変わった図');                    // 読み直しが読む前に、ほかの端末が、もう一度、図を変えた
+    await tick(8000);
+    expect(notesOf(P, 'p1')).toBe('さらに変わった図');           // 上書きしていない
+    expect(figureLog()).toEqual(['conflict', 'conflict']);
+    expect(t.notices).toHaveLength(2);
+    expect(t.stashes.map((x) => x.layout.notes)).toEqual(['a', 'ほかの端末の図の上に行った編集']);
+    expect(project(t, 'p1')?.layout.notes).toBe('さらに変わった図');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('図を送っている間に行った、図ではない項目の変更は、図の結果を待ってから送る（同じドキュメントへの書き込みの順番を、入れ替えない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 600;
+    t.session.updateProject('p1', figure('a'));
+    await tick(800);                                  // a を、確かめている最中
+    t.session.updateProject('p1', memo('あとから書いたメモ'));
+    await tick(800);                                  // メモは、0.7 秒たったが、まだ送っていない（a の結果と、読み直しを待っている）
+    expect(serverDoc(P, 'p1')?.memo).toBe('');
+    expect(fake.queue).toHaveLength(0);
+    expect(project(t, 'p1')?.memo).toBe('あとから書いたメモ');
+    await tick(3000);
+    expect(notesOf(P, 'p1')).toBe('a');
+    expect(serverDoc(P, 'p1')?.memo).toBe('あとから書いたメモ');
+    expect(view(t).unsent).toBe(0);
+    expect(t.notices).toEqual([]);
+  });
+
+  it('先に送った、図ではない項目の書き込みが、まだ届いていない間は、図の変更を送らない（届いてから、確かめて書く）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.writeDelay = 2000;
+    t.session.updateProject('p1', memo('先に書いたメモ'));
+    await tick(800);                                  // メモを送信中（2 秒かかる）
+    t.session.updateProject('p1', figure('a'));
+    await tick(1000);
+    expect(figureLog()).toEqual([]);                  // 図は、まだ送っていない
+    expect(project(t, 'p1')?.layout.notes).toBe('a');
+    await tick(5000);
+    expect(serverDoc(P, 'p1')?.memo).toBe('先に書いたメモ');
+    expect(notesOf(P, 'p1')).toBe('a');
+    expect(figureLog()).toEqual(['written']);
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('ほかの端末が、案件を削除していたら、これまでどおり、削除されていたことを知らせて、控えを残す', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.watchDelay = 20000;
+    setServer(P, 'p1', null);
+    await tick(100);
+    t.session.updateProject('p1', figure('この端末の図'));
+    await tick(3000);
+    expect(serverDoc(P, 'p1')).toBeUndefined();       // 復活していない
+    expect(figureLog()).toEqual(['gone']);
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('ほかの端末で削除されていたため');
+    expect(t.stashes).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('この端末の図');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('図を送っている間に、この画面で、その案件を削除したら、あとから返る結果は、片付けるだけ（未送信が残らない・知らせも出ない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 600;
+    t.session.updateProject('p1', figure('a'));
+    await tick(800);                                  // a を、確かめている最中
+    t.session.removeProject('p1');
+    await tick(5000);
+    expect(serverDoc(P, 'p1')).toBeUndefined();
+    expect(view(t).data.projects).toHaveLength(0);
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+  });
+
+  it('会場の雛形も同じ: 保存の時点で、ほかの端末が変えていたら、上書きしない（控えは、「この端末だけのデータ」の会場に残す）', async () => {
+    const tpl = (notes: string) => ({ width: 1000, height: 800, env: [], items: [], groups: [], version: 1, issued: [], caption: '', notes });
+    setServer(V, 'v1', { id: 'v1', name: '会場 A', feeFixed: 0, feePerDay: 0, feeRatePct: 0, memo: '', template: tpl(''), reportNames: ['会場Ａ'], order: 0, rev: 'r0' });
+    const t = await openTab();
+    await ready(t);
+    fake.watchDelay = 20000;
+    other(V, 'v1', { template: tpl('ほかの端末の雛形') });
+    await tick(100);
+    const shown = view(t).data.venues;
+    t.session.setMaster('venues', shown, shown.map((v) => (v.id === 'v1' ? { ...v, template: { ...v.template, notes: 'この端末の雛形' } } : v)));
+    const shown2 = view(t).data.venues;               // 別の操作で、図ではない項目を変える
+    t.session.setMaster('venues', shown2, shown2.map((v) => (v.id === 'v1' ? { ...v, memo: 'この端末のメモ' } : v)));
+    await tick(3000);
+    expect(notesOf(V, 'v1', 'template')).toBe('ほかの端末の雛形');
+    expect(serverDoc(V, 'v1')?.memo).toBe('この端末のメモ');     // 図ではない項目は、保存される
+    expect(view(t).data.venues[0].template.notes).toBe('ほかの端末の雛形');
+    expect(arrived(t, 'venues/v1')).toBe(1);
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('会場「会場 A」の雛形が、ほかの端末で変更されました');
+    expect(t.notices[0]).toContain('「この端末だけのデータ」の会場に「会場 A（控え）」として残しました');
+    expect(t.venueStashes).toHaveLength(1);
+    expect(t.venueStashes[0].template.notes).toBe('この端末の雛形');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('前回の残り（図）を引き取って、その上に図を編集したとき: 残りを片付けてから、その図をもとに、確かめて書く', async () => {
+    const t = await openTab();
+    await ready(t);
+    setNetwork(false);
+    setOnline(false);
+    t.session.updateProject('p1', figure('前回の図'));
+    await tick(100);
+    t.kill();                                         // 送る前に、画面が閉じられた
+    setNetwork(true);
+    setOnline(true);
+    const t2 = await openTab();
+    await ready(t2);
+    await tick(100);
+    expect(project(t2, 'p1')?.layout.notes).toBe('前回の図');   // 引き取って、画面に重ねている（まだ送っていない）
+    t2.session.updateProject('p1', figure('その上に編集した図'));
+    await tick(30000);
+    expect(notesOf(P, 'p1')).toBe('その上に編集した図');
+    expect(t2.notices).toEqual([]);
+    expect(t2.stashes).toHaveLength(0);
+    expect(view(t2).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('圏外で、図ではない項目と、図を変えて、画面を閉じた。その間に、ほかの端末が図を変えていたら、開き直しても、上書きしない（先に送信待ちに入っていた、図ではない項目が、あとから届いても）', async () => {
+    let t = await openTab();
+    await ready(t);
+    setOnline(false);
+    t.session.updateProject('p1', memo('圏外で書いたメモ'));
+    await tick(1000);                                 // メモは、端末内の送信待ちに入った（画面を閉じても、残る）
+    t.session.updateProject('p1', figure('圏外で変えた図'));
+    await tick(1000);                                 // 図は、送信待ちに渡さずに、持っている（控えに残る）
+    expect(tries()).toBe(0);
+    t.kill();
+    otherFigure('ほかの端末の図');                      // その間に、ほかの端末が、図を保存した
+    setOnline(true);                                  // つながると、送信待ちのメモが、そのまま送られる（共有側の印は、この端末が送った印になる）
+    t = await openTab();
+    await ready(t);
+    await tick(10000);
+    expect(serverDoc(P, 'p1')?.memo).toBe('圏外で書いたメモ');
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');            // 印だけを見て、「誰も触っていない」と判定しない（図の内容を、確かめる）
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('自動では反映していません');
+    expect(t.stashes.map((x) => x.layout.notes)).toEqual(['圏外で変えた図']);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('圏外で、図ではない項目と、図を変えて、画面を閉じた。ほかの端末が、図を変えていなければ、開き直したときに、図も保存される', async () => {
+    let t = await openTab();
+    await ready(t);
+    setOnline(false);
+    t.session.updateProject('p1', memo('圏外で書いたメモ'));
+    await tick(1000);
+    t.session.updateProject('p1', figure('圏外で変えた図'));
+    await tick(1000);
+    t.kill();
+    setOnline(true);
+    t = await openTab();
+    await ready(t);
+    await tick(10000);
+    expect(serverDoc(P, 'p1')?.memo).toBe('圏外で書いたメモ');
+    expect(notesOf(P, 'p1')).toBe('圏外で変えた図');
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('図を、確かめて書いている最中に、画面を閉じた（結果は、分からない）。書けていて、その上に重ねた編集が残っていたら、開き直したときに、その編集も保存される', async () => {
+    let t = await openTab();
+    await ready(t);
+    fake.readDelay = 400;
+    t.session.updateProject('p1', figure('a'));
+    await tick(800);                                  // a を、確かめている最中（1.1 秒に、書く）
+    t.session.updateProject('p1', figure('a の上に行った編集'));
+    await tick(100);
+    t.kill();                                         // 結果を受け取る前に、閉じた
+    await tick(2000);
+    expect(notesOf(P, 'p1')).toBe('a');               // a は、書けていた
+    fake.readDelay = 40;
+    t = await openTab();
+    await ready(t);
+    await tick(10000);
+    expect(notesOf(P, 'p1')).toBe('a の上に行った編集');
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('保存の時点で、図が重なっていたとき: 図と同じ操作で変えた項目も、書かない（別の操作で変えた項目だけを書く。控えには、すべてが入る）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.watchDelay = 20000;
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    t.session.updateProject('p1', (p) => ({ ...figure('この端末の図')(p), memo: '図と同じ操作で変えたメモ' }));
+    t.session.updateProject('p1', rename('別の操作で変えた名前'));
+    await tick(3000);
+    expect(figureLog()).toEqual(['conflict']);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(serverDoc(P, 'p1')?.memo).toBe('');                   // 図と同じ操作で変えた項目は、書いていない（片方だけを保存しない）
+    expect(serverDoc(P, 'p1')?.name).toBe('別の操作で変えた名前');
+    expect(project(t, 'p1')?.memo).toBe('');                     // 画面も、共有側の内容になる
+    expect(project(t, 'p1')?.name).toBe('別の操作で変えた名前');
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('レイアウトと同じ操作で変えた項目も、一緒に、反映していません');
+    expect(t.stashes).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('この端末の図');
+    expect(t.stashes[0].memo).toBe('図と同じ操作で変えたメモ');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('図が重なっていたと分かったら、共有側を読み直す前でも、図と同じ操作で変えた項目を、保存を待っているかのように、画面に出し続けない', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 400;
+    fake.watchDelay = 20000;
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    t.session.updateProject('p1', (p) => ({ ...figure('この端末の図')(p), memo: '図と同じ操作で変えたメモ' }));
+    await tick(1200);                                 // 重なりで書けなかった（1.1 秒）。共有側を読み直している最中（1.5 秒まで）
+    expect(figureLog()).toEqual(['conflict']);
+    expect(project(t, 'p1')?.memo).toBe('');
+    expect(project(t, 'p1')?.layout.notes).not.toBe('この端末の図');
+    await tick(3000);
+    expect(serverDoc(P, 'p1')?.memo).toBe('');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('図と同じ操作の項目ごと送っている間に、ほかの端末の図が届いて、重ねていた変更を控えに回した。送っていた図も書けなかったとき: 同じ操作の項目も反映しなかったことを、知らせる（控えは、増やさない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 1000;
+    t.session.updateProject('p1', (p) => ({ ...figure('a')(p), memo: '図と同じ操作で変えたメモ' }));
+    await tick(800);                                  // 確かめている最中（1.7 秒に、判定）
+    t.session.updateProject('p1', figure('b'));       // その上に重ねた、まだ送っていない変更
+    await tick(100);
+    otherFigure('ほかの端末の図');                      // 購読に、すぐ届く → 重ねていた変更を、控えに回す
+    await tick(100);
+    expect(t.stashes).toHaveLength(1);
+    expect(t.stashes[0].layout.notes).toBe('b');
+    expect(t.stashes[0].memo).toBe('図と同じ操作で変えたメモ');     // 控えには、送っていた変更も入っている
+    expect(t.notices).toHaveLength(1);
+    await tick(8000);
+    expect(figureLog()).toEqual(['conflict']);        // 送っていた図も、書けなかった
+    expect(serverDoc(P, 'p1')?.memo).toBe('');        // 図と同じ操作で変えた項目も、書いていない
+    expect(project(t, 'p1')?.memo).toBe('');
+    expect(t.stashes).toHaveLength(1);                // 控えは、増やさない
+    expect(t.notices).toHaveLength(2);
+    expect(t.notices[1]).toContain('レイアウトと同じ操作で変えた項目も、共有データに反映していません');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('図と同じ操作で変えた項目は、図が書けたときには、一緒に保存される', async () => {
+    const t = await openTab();
+    await ready(t);
+    t.session.updateProject('p1', (p) => ({ ...figure('この端末の図')(p), memo: '図と同じ操作で変えたメモ' }));
+    await tick(3000);
+    expect(figureLog()).toEqual(['written']);
+    expect(notesOf(P, 'p1')).toBe('この端末の図');
+    expect(serverDoc(P, 'p1')?.memo).toBe('図と同じ操作で変えたメモ');
+    expect(t.notices).toEqual([]);
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('送れずに持ち直したあとも、図と同じ操作で変えた項目は、図と一緒に扱う（やり直しで、図が重なっていたら、書かない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    setNetwork(false);                                // 端末は「つながっている」と思っているが、届かない
+    t.session.updateProject('p1', (p) => ({ ...figure('この端末の図')(p), memo: '図と同じ操作で変えたメモ' }));
+    await tick(1500);
+    expect(tries()).toBe(1);                          // 1 回目は、届かずに失敗（持ち直した）
+    fake.watchDelay = 20000;
+    otherFigure('ほかの端末の図');
+    setNetwork(true);
+    await tick(8000);
+    expect(figureLog()).toEqual(['conflict']);
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(serverDoc(P, 'p1')?.memo).toBe('');
+    expect(t.stashes).toHaveLength(1);
+    expect(t.stashes[0].memo).toBe('図と同じ操作で変えたメモ');
+    expect(t.notices).toHaveLength(1);
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('図を送っている間に、ほかの端末の図が届き、そのあと、結果が分からないまま終わった（切れた）とき: その図は、送り直さない（控えと知らせは、1 回。画面は、届いた図になる）', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 1000;
+    t.session.updateProject('p1', figure('a'));
+    await tick(900);                                  // a を、確かめている最中（1.7 秒に、判定）
+    otherFigure('ほかの端末の図');                      // 購読に、すぐ届く
+    await tick(100);
+    expect(arrived(t)).toBe(1);
+    expect(project(t, 'p1')?.layout.notes).toBe('a'); // 結果が出るまでは、送っている図が出ている
+    setNetwork(false);                                // 結果が返る前に、切れた
+    await tick(1500);
+    expect(figureLog()).toEqual([]);                  // 判定できないまま、失敗した
+    expect(t.notices).toHaveLength(1);
+    expect(lost(t.notices[0])).toBe(true);
+    expect(t.stashes.map((x) => x.layout.notes)).toEqual(['a']);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');   // 古い図を、もう一度、画面に重ねて出さない
+    expect(arrived(t)).toBe(2);
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+    setNetwork(true);
+    await tick(15000);
+    expect(tries()).toBe(1);                          // 送り直していない
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(t.notices).toHaveLength(1);
+    expect(t.stashes).toHaveLength(1);
+  });
+
+  it('図を送っている間に、ほかの端末の図が届いて、重ねていた変更を控えに回したあと、送っていた図の結果が分からないまま終わっても、控えと知らせは、1 回だけ', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 1000;
+    t.session.updateProject('p1', figure('a'));
+    await tick(800);                                  // a を、確かめている最中
+    t.session.updateProject('p1', figure('b'));       // まだ送っていない
+    await tick(100);
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    expect(t.stashes.map((x) => x.layout.notes)).toEqual(['b']);   // 重ねていた変更を、控えに回した
+    expect(t.notices).toHaveLength(1);
+    setNetwork(false);
+    await tick(1500);
+    setNetwork(true);
+    await tick(15000);
+    expect(t.stashes.map((x) => x.layout.notes)).toEqual(['b']);   // 同じ内容を、もう一度は残さない
+    expect(t.notices).toHaveLength(1);
+    expect(tries()).toBe(1);
+    expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('図を送り直さないときも、一緒に送っていた、別の操作の項目は、送り直す', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 1000;
+    t.session.updateProject('p1', figure('a'));
+    t.session.updateProject('p1', memo('この端末のメモ'));
+    await tick(900);
+    otherFigure('ほかの端末の図');
+    await tick(100);
+    setNetwork(false);
+    await tick(1500);
+    expect(t.stashes).toHaveLength(1);
+    expect(view(t).unsent).toBe(1);                   // メモは、まだ送れていない
+    setNetwork(true);
+    await tick(5000);
+    expect(serverDoc(P, 'p1')?.memo).toBe('この端末のメモ');
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(tries()).toBe(1);
+    expect(t.notices).toHaveLength(1);
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('送れずに持っていた図を、控えに回したあとは、残りの項目を、「長く送れていない」と表示しない', async () => {
+    const t = await openTab();
+    await ready(t);
+    setNetwork(false);
+    t.session.updateProject('p1', figure('届かない間の図'));
+    t.session.updateProject('p1', memo('この端末のメモ'));
+    await tick(40000);
+    expect(view(t).stalled).toBe(true);               // 図を、長く送れていない
+    otherFigure('ほかの端末の図');
+    setNetwork(true);                                 // つながって、やり直しの前に、ほかの端末の図が届いた
+    await tick(50);
+    expect(t.stashes).toHaveLength(1);                // 図は、控えに回した
+    expect(view(t).unsent).toBe(1);                   // メモは、これから送る
+    expect(view(t).stalled).toBe(false);
+    await tick(5000);
+    expect(serverDoc(P, 'p1')?.memo).toBe('この端末のメモ');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('長く送れずにいた図を、送り直さずに控えへ回したあとは、残りの項目を、「長く送れていない」と表示しない', async () => {
+    const t = await openTab();
+    await ready(t);
+    setNetwork(false);
+    t.session.updateProject('p1', figure('届かない間の図'));
+    t.session.updateProject('p1', memo('この端末のメモ'));
+    await tick(40000);
+    expect(view(t).stalled).toBe(true);
+    fake.readDelay = 1000;
+    setOnline(true);                                  // つながった: すぐ、確かめ直す（判定は、1 秒後）
+    await tick(300);
+    otherFigure('ほかの端末の図');                      // 確かめている最中に、ほかの端末の図が届いた
+    await tick(100);
+    setNetwork(false);                                // 結果が返る前に、切れた
+    await tick(1000);
+    expect(t.stashes).toHaveLength(1);                // 図は、送り直さずに、控えへ回した
+    expect(view(t).unsent).toBe(1);                   // メモは、これから送る（送信待ちに入った）
+    expect(view(t).stalled).toBe(false);
+    setNetwork(true);
+    await tick(5000);
+    expect(serverDoc(P, 'p1')?.memo).toBe('この端末のメモ');
+    expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('会場の雛形を、送る前に閉じた画面の残り: 共有側が変更されていたら、反映せずに、会場の控えを残す（雛形の変更を、捨てない）', async () => {
+    const tpl = (notes: string) => ({ width: 1000, height: 800, env: [], items: [], groups: [], version: 1, issued: [], caption: '', notes });
+    setServer(V, 'v1', { id: 'v1', name: '会場 A', feeFixed: 0, feePerDay: 0, feeRatePct: 0, memo: '', template: tpl(''), order: 0, rev: 'r0' });
+    let t = await openTab();
+    await ready(t);
+    setOnline(false);
+    const shown = view(t).data.venues;
+    t.session.setMaster('venues', shown, shown.map((v) => (v.id === 'v1' ? { ...v, template: { ...v.template, notes: '圏外で変えた雛形' } } : v)));
+    await tick(1000);
+    t.kill();
+    other(V, 'v1', { memo: 'ほかの人が書いたメモ' });   // ほかの人が、同じ会場を変更した
+    setOnline(true);
+    t = await openTab();
+    await ready(t);
+    await tick(10000);
+    expect(notesOf(V, 'v1', 'template')).toBe('');    // 自動では、反映しない
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('自動では反映していません');
+    expect(t.notices[0]).toContain('「この端末だけのデータ」の会場に「会場 A（控え）」として残しました');
+    expect(t.venueStashes).toHaveLength(1);
+    expect(t.venueStashes[0].template.notes).toBe('圏外で変えた雛形');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('会場の雛形の書き込みが、受け付けられなかったとき（権限が無い）も、会場の控えを残す', async () => {
+    const tpl = (notes: string) => ({ width: 1000, height: 800, env: [], items: [], groups: [], version: 1, issued: [], caption: '', notes });
+    setServer(V, 'v1', { id: 'v1', name: '会場 A', feeFixed: 0, feePerDay: 0, feeRatePct: 0, memo: '', template: tpl(''), order: 0, rev: 'r0' });
+    const t = await openTab();
+    await ready(t);
+    fake.rejectWrite = (w) => (w.path === `${V}/v1` ? 'permission-denied' : null);
+    const shown = view(t).data.venues;
+    t.session.setMaster('venues', shown, shown.map((v) => (v.id === 'v1' ? { ...v, template: { ...v.template, notes: 'この端末の雛形' } } : v)));
+    await tick(3000);
+    expect(notesOf(V, 'v1', 'template')).toBe('');
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('書き込む権限がない');
+    expect(t.notices[0]).toContain('「この端末だけのデータ」の会場に「会場 A（控え）」として残しました');
+    expect(t.venueStashes).toHaveLength(1);
+    expect(t.venueStashes[0].template.notes).toBe('この端末の雛形');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('この仕組みより前の版が残した控え（もとにした図の記録が無い）は、これまでどおり、印だけで判定する', async () => {
+    let t = await openTab();
+    await ready(t);
+    setOnline(false);
+    t.session.updateProject('p1', figure('圏外で変えた図'));
+    await tick(1000);
+    t.kill();
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i)!;
+      if (!k.startsWith('kkl_outbox_v2:')) continue;
+      const e = JSON.parse(localStorage.getItem(k)!) as { fig?: unknown };
+      expect(e.fig).toBeTruthy();                     // いまの版は、もとにした図を、控えに残している
+      delete e.fig;
+      localStorage.setItem(k, JSON.stringify(e));
+    }
+    setOnline(true);
+    t = await openTab();
+    await ready(t);
+    await tick(10000);
+    expect(notesOf(P, 'p1')).toBe('圏外で変えた図');      // 誰も触っていない（印が同じ）ので、送る
+    expect(t.notices).toEqual([]);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  for (const [how, lose] of [['結果が、あとから返る', false], ['結果が、返らない（時間切れ）', true]] as const) {
+    it(`重なりで、図は書かず、別の操作の項目だけを書いた。その書き込みが、結果より先に、購読へ届いたとき（${how}）: 控えには、この端末の図が入る（黙って消えない）`, async () => {
+      const t = await openTab();
+      await ready(t);
+      fake.watchDelay = 20000;
+      otherFigure('ほかの端末の図');                    // この画面には、まだ届いていない
+      await tick(100);
+      fake.afterCommit = () => { fake.afterCommit = null; fake.stale.clear(); };   // 書いた直後に、購読が追いつく（ほかの端末の図と、この端末が書いた項目が、一緒に届く）
+      if (lose) { fake.loseResult = 1; fake.loseDelay = 300; } else fake.resultDelay = 300;
+      t.session.updateProject('p1', figure('この端末の図'));
+      t.session.updateProject('p1', memo('別の操作で書いたメモ'));
+      await tick(900);                                // 0.74 秒: 重なり。メモだけが書かれ、購読に届いた（結果は、まだ）
+      expect(serverDoc(P, 'p1')?.memo).toBe('別の操作で書いたメモ');
+      expect(notesOf(P, 'p1')).toBe('ほかの端末の図');
+      await tick(8000);
+      expect(tries()).toBe(1);                        // 送り直していない
+      expect(t.stashes).toHaveLength(1);
+      expect(t.stashes[0].layout.notes).toBe('この端末の図');   // 控えに、この端末で編集していた図が入っている
+      expect(t.notices).toHaveLength(1);
+      expect(lost(t.notices[0])).toBe(true);
+      expect(project(t, 'p1')?.layout.notes).toBe('ほかの端末の図');
+      expect(project(t, 'p1')?.memo).toBe('別の操作で書いたメモ');
+      expect(view(t).unsent).toBe(0);
+      expect(outboxEntries()).toHaveLength(0);
+    });
+  }
+
+  it('同じ端末の 2 つの画面が、それぞれ、送れずに持っていた図（別々の内容）を残して閉じたとき: 片方を、黙って捨てない（控えに残して、知らせる）', async () => {
+    const t1 = await openTab();
+    const t2 = await openTab();
+    await ready(t1);
+    await ready(t2);
+    setOnline(false);
+    t1.session.updateProject('p1', figure('1 つ目の画面の図'));
+    await tick(1000);
+    t2.session.updateProject('p1', figure('2 つ目の画面の図'));   // 圏外の間は、互いの図の変更が、見えない
+    await tick(1000);
+    t1.kill();
+    t2.kill();
+    setOnline(true);
+    const t = await openTab();
+    await ready(t);
+    await tick(10000);
+    const saved = notesOf(P, 'p1');
+    expect(['1 つ目の画面の図', '2 つ目の画面の図']).toContain(saved);   // どちらか一方が、保存される
+    expect(t.stashes).toHaveLength(1);                // もう一方は、控えに残る
+    expect(t.stashes[0].layout.notes).toBe(saved === '1 つ目の画面の図' ? '2 つ目の画面の図' : '1 つ目の画面の図');
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('2 つ残っていました');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('会場の雛形でも同じ: 2 つの画面が、それぞれ、送れずに持っていた雛形を残して閉じたとき、引き継がないほうを、会場の控えに残す', async () => {
+    const tpl = (notes: string) => ({ width: 1000, height: 800, env: [], items: [], groups: [], version: 1, issued: [], caption: '', notes });
+    setServer(V, 'v1', { id: 'v1', name: '会場 A', feeFixed: 0, feePerDay: 0, feeRatePct: 0, memo: '', template: tpl(''), order: 0, rev: 'r0' });
+    const t1 = await openTab();
+    const t2 = await openTab();
+    await ready(t1);
+    await ready(t2);
+    setOnline(false);
+    const edit = (t: Tab, notes: string) => {
+      const shown = view(t).data.venues;
+      t.session.setMaster('venues', shown, shown.map((v) => (v.id === 'v1' ? { ...v, template: { ...v.template, notes } } : v)));
+    };
+    edit(t1, '1 つ目の画面の雛形');
+    await tick(1000);
+    edit(t2, '2 つ目の画面の雛形');
+    await tick(1000);
+    t1.kill();
+    t2.kill();
+    setOnline(true);
+    const t = await openTab();
+    await ready(t);
+    await tick(10000);
+    const saved = notesOf(V, 'v1', 'template');
+    expect(['1 つ目の画面の雛形', '2 つ目の画面の雛形']).toContain(saved);
+    expect(t.venueStashes).toHaveLength(1);
+    expect(t.venueStashes[0].template.notes).toBe(saved === '1 つ目の画面の雛形' ? '2 つ目の画面の雛形' : '1 つ目の画面の雛形');
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('2 つ残っていました');
+    expect(t.notices[0]).toContain('会場に「会場 A（控え）」として残しました');
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('2 つの残りの図のうち、あとのほうが、先のほうの図をもとにしていたときは、先のほうを、控えに回さない（あとの図に、先の変更も入っている）', async () => {
+    const t1 = await openTab();
+    const t2 = await openTab();
+    await ready(t1);
+    await ready(t2);
+    let wrote = false;
+    fake.afterCommit = () => { fake.afterCommit = null; wrote = true; };
+    fake.afterRead = () => { if (wrote) { fake.afterRead = null; t1.kill(); } };   // 1 つ目の画面: 図を書いたあと、片付けの途中で、閉じた
+    t1.session.updateProject('p1', figure('1 つ目の画面の図'));
+    await tick(2000);
+    expect(notesOf(P, 'p1')).toBe('1 つ目の画面の図');
+    expect(project(t2, 'p1')?.layout.notes).toBe('1 つ目の画面の図');     // 2 つ目の画面には、届いている
+    setOnline(false);
+    t2.session.updateProject('p1', figure('1 つ目の図の上に行った編集'));   // 届いた図をもとに、圏外で編集した
+    await tick(1000);
+    t2.kill();
+    setOnline(true);
+    const t = await openTab();
+    await ready(t);
+    await tick(10000);
+    expect(notesOf(P, 'p1')).toBe('1 つ目の図の上に行った編集');
+    expect(t.stashes).toHaveLength(0);
+    expect(t.notices).toEqual([]);
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('前回の残り（図）を、確かめて書いた直後に、その画面も閉じた。その上に重ねた図の編集が残っていたら、次に開いた画面が、保存する（自分が書いた図を、ほかの人の変更と取り違えない）', async () => {
+    let t = await openTab();
+    await ready(t);
+    setOnline(false);
+    t.session.updateProject('p1', figure('前回の図'));
+    await tick(1000);
+    t.kill();
+    setOnline(true);
+    fake.readDelay = 400;
+    t = await openTab();
+    await ready(t);
+    await tick(300);                                  // 前回の残りを引き取った（まだ、確かめていない）
+    t.session.updateProject('p1', figure('前回の図の上に行った編集'));
+    const second = t;
+    let wrote = false;
+    fake.afterCommit = () => { fake.afterCommit = null; wrote = true; };
+    fake.afterRead = () => { if (wrote) { fake.afterRead = null; second.kill(); } };   // 前回の図を書いたあと、片付け（共有側の読み直し）の途中で、この画面も閉じた
+    await tick(5000);
+    expect(notesOf(P, 'p1')).toBe('前回の図');
+    fake.readDelay = 40;
+    t = await openTab();
+    await ready(t);
+    await tick(10000);
+    expect(notesOf(P, 'p1')).toBe('前回の図の上に行った編集');
+    expect(t.notices).toEqual([]);
+    expect(t.stashes).toHaveLength(0);
+    expect(view(t).unsent).toBe(0);
+    expect(outboxEntries()).toHaveLength(0);
+  });
+
+  it('送れずにいた図を、控えに回したあとで始めた図の編集は、前の失敗の間隔を、引き継がない（すぐ、確かめて書く）', async () => {
+    const t = await openTab();
+    await ready(t);
+    setNetwork(false);
+    t.session.updateProject('p1', figure('届かない間の図'));
+    t.session.updateProject('p1', memo('この端末のメモ'));   // 別の操作の項目も、一緒に待っている
+    await tick(40000);                                // 何度も失敗して、やり直しの間隔が、長くなっている
+    otherFigure('ほかの端末の図');
+    setNetwork(true);
+    await tick(50);                                   // やり直しの前に、ほかの端末の図が届いた → 図は、控えに回した（メモは、まだ送っていない）
+    expect(t.stashes).toHaveLength(1);
+    const before = tries();
+    t.session.updateProject('p1', figure('届いた図の上に行った編集'));
+    await tick(1500);
+    expect(tries()).toBe(before + 1);                 // 入力が止まって 0.7 秒で、送っている
+    expect(notesOf(P, 'p1')).toBe('届いた図の上に行った編集');
+    expect(serverDoc(P, 'p1')?.memo).toBe('この端末のメモ');
+    expect(view(t).unsent).toBe(0);
+  });
+
+  it('ログアウトの前の確認（settle）は、図の書き込みの結果も待つ', async () => {
+    const t = await openTab();
+    await ready(t);
+    fake.readDelay = 300;
+    t.session.updateProject('p1', figure('a'));
+    const left = t.session.settle();                  // 待たずに送り、結果を待つ
+    await tick(3000);
+    expect(await left).toBe(0);
+    expect(notesOf(P, 'p1')).toBe('a');
   });
 });
 
@@ -1130,6 +2343,53 @@ describe('長く送信待ちだった変更', () => {
     setOnline(true);
     await tick(3000);
     expect(serverDoc(P, 'p1')?.memo).toBe('圏外で書いたメモ');
+    expect(t.notices).toEqual([]);
+  });
+
+  it('圏外で、図と一緒に、図ではない項目も変えて、12 時間以上たってから送信されたら、知らせる（図ではない項目は、これまでどおり、後から届いたほうが残る）', async () => {
+    const t = await openTab();
+    await ready(t);
+    setOnline(false);
+    t.session.updateProject('p1', (p) => ({ ...p, layout: { ...p.layout, notes: '圏外で変えた図' }, memo: '圏外で書いたメモ' }));
+    await tick(1000);                               // 図を含む変更は、端末内の送信待ちに渡さずに、持っている
+    vi.setSystemTime(Date.now() + 13 * HOUR);
+    setOnline(true);
+    await tick(5000);
+    expect(serverDoc(P, 'p1')?.memo).toBe('圏外で書いたメモ');
+    expect((serverDoc(P, 'p1')?.layout as { notes?: string }).notes).toBe('圏外で変えた図');
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('送信待ちのまま残っていた変更');
+    expect(t.notices[0]).toContain('約 13 時間前');
+  });
+
+  it('圏外で、図と、図と同じ操作の項目を変えて、12 時間以上たってからつながり、図が重なっていたとき: 「反映していません」だけを知らせる（何も送信していないので、「送信されました」は出さない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    setOnline(false);
+    t.session.updateProject('p1', (p) => ({ ...p, layout: { ...p.layout, notes: '圏外で変えた図' }, memo: '図と同じ操作で変えたメモ' }));
+    await tick(1000);
+    vi.setSystemTime(Date.now() + 13 * HOUR);
+    fake.watchDelay = 20000;
+    setServer(P, 'p1', { ...serverDoc(P, 'p1')!, layout: { ...(serverDoc(P, 'p1')!.layout as object), notes: 'ほかの端末の図' }, rev: 'y1' });
+    setOnline(true);
+    await tick(5000);
+    expect((serverDoc(P, 'p1')?.layout as { notes?: string }).notes).toBe('ほかの端末の図');
+    expect(serverDoc(P, 'p1')?.memo).toBe('');
+    expect(t.notices).toHaveLength(1);
+    expect(t.notices[0]).toContain('共有データに反映していません');
+    expect(t.notices[0]).not.toContain('送信待ちのまま残っていた変更');
+  });
+
+  it('圏外で、図だけを変えて、12 時間以上たってから送信されたときは、知らせない（図は、確かめてから書くので、ほかの端末の変更を上書きしない）', async () => {
+    const t = await openTab();
+    await ready(t);
+    setOnline(false);
+    t.session.updateProject('p1', (p) => ({ ...p, layout: { ...p.layout, notes: '圏外で変えた図' } }));
+    await tick(1000);
+    vi.setSystemTime(Date.now() + 13 * HOUR);
+    setOnline(true);
+    await tick(5000);
+    expect((serverDoc(P, 'p1')?.layout as { notes?: string }).notes).toBe('圏外で変えた図');
     expect(t.notices).toEqual([]);
   });
 });

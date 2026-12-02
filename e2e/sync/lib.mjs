@@ -242,6 +242,12 @@ export async function device(url, name = 'device', opts = {}) {
   // Firestore との通信だけを止める（アプリ自体は開けるが、サーバーにつながらない状態）。新しく張る通信に効く
   const FS = `${FS_HOST}/**`;
   d.block = async (v) => { if (v) await ctx.route(FS, (r) => r.abort()); else await ctx.unroute(FS); };
+  // Firestore へ送る通信を、ms ミリ秒ずつ遅らせる（0 で、元に戻す）。保存が、遅れてサーバーに届く状況を作る。
+  // 届く側（購読）は、開いたままの通信で届く分は、遅れない（通信を張り直すときには、同じだけ遅れることがある）
+  d.slow = async (ms) => {
+    await ctx.unroute(FS).catch(() => {});
+    if (ms > 0) await ctx.route(FS, async (r) => { await sleep(ms); await r.continue().catch(() => {}); });
+  };
   d.close = () => ctx.close();
   return d;
 }

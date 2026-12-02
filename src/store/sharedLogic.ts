@@ -136,12 +136,56 @@ export type RecoveryVerdict = 'gone' | 'same' | 'changed' | 'send';
  * safe は、その残り自身の履歴（変更を始めたときの印・その残りが送った印）。
  * 副作用は無い（トランザクションの中で、やり直しのたびに呼ばれる）。
  */
-export function judgeRecovery(patch: Body, safe: string[], server: Body | null): RecoveryVerdict {
+export function judgeRecovery(patch: Body, safe: string[], server: Body | null, fig?: (FigureTrail & { field: string }) | null): RecoveryVerdict {
   if (!server) return 'gone';
   const differs = Object.keys(patch).some((f) => !BOOKKEEPING_KEYS.includes(f) && !sameContent(server[f], patch[f]));
   if (!differs) return 'same';
   const rev = typeof server.rev === 'string' ? server.rev : '';
-  return safe.includes(rev) ? 'send' : 'changed';
+  if (!safe.includes(rev)) return 'changed';
+  // 図（全体で 1 つの項目）は、印だけでは決めない。この残りを書いた画面が、先に、端末内の送信待ちへ入れていた書き込み（図ではない項目）が、
+  // ほかの端末の図の保存より、あとに届くと、共有側の印は、この残りの印になるが、図は、ほかの端末のものになっている。
+  // 図の内容が、この残りのもとにした図（か、この残りが書こうとした図）のままのときだけ、送る（fig の無い残り＝古い版の控えは、印だけ）
+  if (fig && fig.field in patch && !figureIsMine(server[fig.field], patch[fig.field], fig)) return 'changed';
+  return 'send';
+}
+
+// ── 図（全体で 1 つの項目）を、確かめてから書く ─────────────────────────
+/**
+ * written  … 共有側の図が、この変更のもとにした図のまま（または、この画面が書こうとした図）＝書く
+ * same     … 送る内容が、既に、共有側に入っている（前の試みが、届いていた）＝何も書かない
+ * conflict … 共有側の図が、ほかの端末によって変わっていた＝図は書かない（一緒に送る、図ではない項目だけを書く）
+ * gone     … 共有側に無い（削除された）
+ */
+export type FigureVerdict = 'written' | 'same' | 'conflict' | 'gone';
+/** 書き込みのたびに付け替わる項目（更新時刻・印・最後に書いた人）。中身の変更には、数えない */
+export const STAMP_KEYS = ['updatedAt', 'rev', 'updatedBy'];
+/**
+ * 図の変更について、覚えておくもの（送る画面のメモリと、端末内の控えの両方に持つ）:
+ *   base  … その変更が、もとにした図（編集を始めたときに、共有側にあった図）
+ *   tried … その一連の変更で、書こうとした図（結果が分からないまま終わったものを含む）
+ */
+export interface FigureTrail { base: unknown; tried: unknown[] }
+/** 共有側の図（now）が、この変更のもとにした図のまま、または、この画面が書こうとした図（mine・tried）か＝ほかの端末は、図を変えていない */
+const figureIsMine = (now: unknown, mine: unknown, trail: FigureTrail): boolean =>
+  sameContent(now, trail.base) || sameContent(now, mine) || trail.tried.some((t) => sameContent(now, t));
+/**
+ * 図（field）を含む変更（patch）を、共有側のいまの内容（server）に対して、書いてよいかを決める。
+ *   base  … この変更が、もとにした図（編集を始めたときに、共有側にあった図）
+ *   tried … この一連の変更で、前に書こうとして、結果が分からないまま終わった図（時間切れのあとで、実は届いていた場合に、
+ *           自分の図を、ほかの端末の変更と取り違えないため）
+ * 図ではない項目は、判定に関係しない（別々の項目の同時編集は、互いを上書きしない＝これまでと同じ）。
+ * 副作用は無い（トランザクションの中で、やり直しのたびに呼ばれる）。
+ */
+export function judgeFigure(patch: Body, field: string, base: unknown, tried: unknown[], server: Body | null): FigureVerdict {
+  if (!server) return 'gone';
+  if (Object.keys(patch).every((k) => STAMP_KEYS.includes(k) || sameContent(server[k], patch[k]))) return 'same';
+  return figureIsMine(server[field], patch[field], { base, tried }) ? 'written' : 'conflict';
+}
+/** patch から、項目（いくつでも）を外したもの。中身の項目が残らなければ（更新時刻などだけなら）null */
+export function withoutField(patch: Body, ...fields: string[]): Body | null {
+  const rest: Body = { ...patch };
+  for (const f of fields) delete rest[f];
+  return Object.keys(rest).some((k) => !STAMP_KEYS.includes(k)) ? rest : null;
 }
 
 // ── メンバー名簿 ─────────────────────────────────────────────
