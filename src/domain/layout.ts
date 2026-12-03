@@ -447,6 +447,46 @@ export function sizeEnv(layout: Layout, id: string, size: { w?: number; h?: numb
 }
 
 /**
+ * 広い範囲を覆い、その上に備品を置くもの（会場区画・通路・区画）か（Version 6.4・Issue #107）。備品を置いている間（「パーツ配置」）は、図の上で選ばない
+ * （何もない所と同じに扱う。小さい椅子を押しそこねたとき・選択を外そうとして空いた所を押したときに、下の区画・会場区画が選ばれて、
+ *   次のなぞりで、区画が、中の備品ごと動いてしまうのを防ぐ）。
+ */
+export function isAreaEnv(kind: EnvKind): boolean {
+  return kind === 'booth' || kind === 'passage' || kind === 'zone';
+}
+
+/**
+ * 備品（パーツ）より上に描く周辺環境か（置いてはいけない場所・柱・電源・動線。パーツが重なっても、見えるようにする）。
+ * それ以外の周辺環境は、備品の下に描く。図の上で重なった所を押したときに、どちらが上にあるかの判定にも使う
+ */
+export function isOverEnv(kind: EnvKind): boolean {
+  return kind === 'nogo' || kind === 'pillar' || kind === 'power' || kind === 'flow';
+}
+
+/** 線として描くもの（壁・入口・動線）。細長い形（長い辺が、短い辺の 4 倍以上）のときは、つまみで、長さだけを変える */
+const LINE_KINDS: ReadonlySet<EnvKind> = new Set<EnvKind>(['wall', 'entrance', 'flow']);
+const THIN_RATIO = 4;
+
+/**
+ * 周辺環境の右下の角を、つまみで動かして、大きさを変える（Version 6.4・Issue #107。ドラッグでの大きさ変更）。
+ * dx・dy は、動かし始めてからの、角の移動量（cm）。左上の位置は変えない。角は、吸着の間隔にそろえる（移動と同じ）。
+ * 壁・入口・動線の、細長いものは、長い辺だけを変える（指のぶれで、壁の太さ・動線の幅が変わらないように。太さは、数値で決める）。
+ * 通路・区画・店舗などは、細長くても、幅・奥行の両方を変えられる（通路の幅は、よく直す寸法）。
+ * 小さくなりすぎず（5cm まで）、図面の外にも出ない。変わらないときは、同じレイアウトを返す（sizeEnv と同じ）。
+ */
+export function dragSizeEnv(layout: Layout, id: string, dx: number, dy: number, grid = 0): Layout {
+  const e = layout.env.find((x) => x.id === id);
+  if (!e) return layout;
+  const thin = LINE_KINDS.has(e.kind) && Math.max(e.w, e.h) >= Math.min(e.w, e.h) * THIN_RATIO;
+  // 動かしていない辺は、そのまま（吸着で、動かしていない辺の端数が、丸められないように）
+  const side = (pos: number, size: number, d: number) => (d === 0 ? size : Math.max(MIN_ENV_SIZE, snapTo(pos + size + d, grid) - pos));
+  const w = thin && e.h > e.w ? e.w : side(e.x, e.w, dx);
+  const h = thin && e.w >= e.h ? e.h : side(e.y, e.h, dy);
+  // 変えた辺だけを渡す（変えていない辺を、0.1cm にそろえ直す・図面の端で切る、ということをしない。図面の外へはみ出した壁の、長さだけを変えても、太さは変わらない）
+  return sizeEnv(layout, id, { ...(w !== e.w ? { w } : {}), ...(h !== e.h ? { h } : {}) });
+}
+
+/**
  * 足したもの（before に無くて、after にあるもの）。足した直後に、それを選ぶために使う（Version 6.3）。
  * パーツは、足した順（組み合わせ配置なら、その全部）。周辺環境は、1 つ。
  */

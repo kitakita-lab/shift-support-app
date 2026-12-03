@@ -41,6 +41,8 @@ interface Props {
   onAddVenue: (name: string) => Venue | null;
   /** この案件のレイアウトに、ほかの端末の変更が届いた回数（共有データのときだけ。LayoutEditor の foreign） */
   layoutForeign?: number;
+  /** 開いたときに、初めに見せるシート（最初の画面から、レイアウトを直に開くとき。Version 6.4）。指定しなければ、基本情報 */
+  initialSheet?: 'basic' | 'layout';
   onBack: () => void;
 }
 
@@ -56,8 +58,8 @@ function Field({ label, warn, children }: { label: string; warn?: string; childr
   );
 }
 
-export default function ProjectView({ project: p, data, space, current, onChange, onSaveVenueTemplate, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, onBack }: Props) {
-  const [sheet, setSheet] = useState<Sheet>('basic');
+export default function ProjectView({ project: p, data, space, current, onChange, onSaveVenueTemplate, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, initialSheet, onBack }: Props) {
+  const [sheet, setSheet] = useState<Sheet>(initialSheet ?? 'basic');
   const [showWarn, setShowWarn] = useState(false);
   const warnings = useMemo(() => projectWarnings(p, data), [p, data]);
   const est = useMemo(() => estimate(p, data), [p, data]);

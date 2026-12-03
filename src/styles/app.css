@@ -559,3 +559,74 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 @media (pointer: coarse), (max-width: 700px) {
   .numrow__cell input { height: 42px; }
 }
+
+/* ── Version 6.4（Issue #107・#109）: 図を中心にした操作と、レイアウトへの導線 ── */
+:root { --selbar-h: 56px; }
+
+/* 選んだものへの操作の帯（狭い画面）。画面の下に固定する（案件の画面では、下のシートタブのすぐ上）。
+   図の上・下に差し込まない（選ぶ・外すたびに、図が上下に動かないように）。置くのは、ボタンだけ（入力欄は、置かない） */
+.selbar {
+  position: fixed; z-index: 16; left: 0; right: 0; bottom: env(safe-area-inset-bottom, 0px);
+  display: flex; align-items: center; gap: 8px; height: var(--selbar-h);
+  padding-left: max(10px, env(safe-area-inset-left, 0px));
+  background: #fff; border-top: 1px solid #c6c9ce; box-shadow: 0 -2px 8px rgba(0, 0, 0, .14);
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.pv .selbar { bottom: calc(var(--tabs-h) + env(safe-area-inset-bottom, 0px)); }
+/* 選んでいるものの名前。2 行まで（ボタンの場所を、広く取る） */
+.selbar__name {
+  flex: 0 1 auto; max-width: 20%; min-width: 0; overflow: hidden; overflow-wrap: anywhere; font-size: 12px; line-height: 1.3; font-weight: 700; color: var(--sub);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+/* ボタンは、1 行。入りきらない分は、横に送る（右端をぼかして、続きがあることを示す。図のそばの「追加」の欄と同じ） */
+.selbar__btns {
+  display: flex; flex: 1 1 0; align-items: center; gap: 6px; min-width: 0; height: 100%;
+  overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; overscroll-behavior-x: contain;
+  padding-right: max(24px, env(safe-area-inset-right, 0px));
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+.selbar__btns::-webkit-scrollbar { display: none; }
+.selbar__btns button { flex: 0 0 auto; min-width: 44px; height: 44px; padding: 0 12px; font-size: 15px; }
+.selbar__sep { flex: 0 0 1px; align-self: stretch; margin: 12px 1px; background: #c6c9ce; }
+/* 「これを選ぶ」の帯（会場区画・通路・区画の上を押したとき）。名前を広く取り、ボタンは右に寄せる */
+.selbar--offer .selbar__name { max-width: none; flex: 1 1 0; font-size: 13px; color: var(--ink); }
+.selbar--offer .selbar__btns { flex: 0 0 auto; overflow: visible; padding-right: max(10px, env(safe-area-inset-right, 0px)); -webkit-mask-image: none; mask-image: none; }
+/* 帯を出している間は、固定の「元に戻す」・お知らせを、帯の上へ上げる。ページの下にも、帯の分の余白を足す（いちばん下の欄が、帯に隠れないように） */
+.editor--bar { padding-bottom: var(--selbar-h); }
+.editor--bar .undofab { bottom: calc(12px + var(--selbar-h) + env(safe-area-inset-bottom, 0px)); }
+.pv .editor--bar .undofab { bottom: calc(var(--tabs-h) + 12px + var(--selbar-h) + env(safe-area-inset-bottom, 0px)); }
+.editor--bar .foreignnote { bottom: calc(68px + var(--selbar-h) + env(safe-area-inset-bottom, 0px)); }
+.pv .editor--bar .foreignnote { bottom: calc(var(--tabs-h) + 68px + var(--selbar-h) + env(safe-area-inset-bottom, 0px)); }
+
+/* 最初の画面: レイアウトを作る・最近のレイアウト */
+.home { margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.home h3 { margin-top: 14px; }
+.home__new button { min-height: 40px; padding: 6px 18px; font-size: 14px; font-weight: 700; }
+.home__pick { max-width: 640px; }
+.home__venues { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.home__venues button { min-height: 40px; padding: 6px 14px; font-weight: 700; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.home__venues button.home__alt { font-weight: 400; border-style: dashed; color: var(--accent); }
+.lrecent { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; max-width: 900px; }
+.lcard {
+  display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 6px; text-align: left; white-space: normal;
+  border: 1px solid var(--line); border-radius: 8px; background: #fff; min-width: 0;
+}
+.lcard:hover:not(:disabled) { background: #f6f9fe; border-color: var(--accent); }
+.lcard__thumb { display: block; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; background: #faf9f6; aspect-ratio: 4 / 3; }
+/* 小さい図は、何も受け取らない（押すのは、外側のボタン。図は、指の操作を自分で受け取る設定なので、そのままだと、図の上からページを送れない） */
+.lcard__thumb .layout-svg { width: 100%; height: 100%; pointer-events: none; }
+.lcard__name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lcard__sub { color: var(--sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 会場の一覧（スマホの幅ではカード）: 会場名と、「レイアウトを作る」「雛形を編集」を、1 枚に */
+.vlist { display: flex; flex-direction: column; gap: 8px; }
+.vcard { border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 8px 10px; }
+.vcard.is-on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.vcard__name { display: block; width: 100%; height: 40px; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 8px; font-weight: 700; }
+.vcard__warn { margin-top: 4px; color: #7a5200; font-size: 12px; }
+.vcard__sub { margin-top: 4px; color: var(--sub); font-size: 12px; }
+.vcard__btns { display: flex; gap: 8px; margin-top: 8px; }
+.vcard__btns button { flex: 1 1 0; min-height: 44px; font-weight: 700; }
+.vdetail { margin-top: 12px; }
+.vdetail > summary { padding: 10px 2px; color: var(--accent); cursor: pointer; }
+.vdetail[open] > summary { margin-bottom: 6px; }

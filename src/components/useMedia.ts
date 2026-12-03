@@ -22,3 +22,15 @@ export function useMediaQuery(query: string): boolean {
   }, [query]);
   return on;
 }
+
+/**
+ * 画面の上に固定される見出しと帯（.app__head・.spacebar）の、固定されたときの下端（画面の上からの px）。ここより下が、見える範囲。
+ * 画面を送って、ある要素を「上端」に合わせるときの基準にする。いまの帯の位置ではなく、固定されたときの位置を使う
+ * （送る前は、帯が、まだ固定の位置まで上がっていないことがある。見出しが 2 行に折り返している、など）
+ */
+export function stickyBottom(): number {
+  const bar = document.querySelector<HTMLElement>('.spacebar');
+  if (!bar) return 44;
+  const top = parseFloat(getComputedStyle(bar).top);
+  return (Number.isFinite(top) ? top : 44) + bar.offsetHeight;
+}

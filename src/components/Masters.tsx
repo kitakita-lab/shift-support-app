@@ -1,5 +1,5 @@
 // マスタ画面（スタッフ／会場／コンテンツ／パーツ）。すべて表計算風グリッドで直接編集する。
-import { useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 import { unitMaterialCost } from '../domain/calc';
 import { FACT_BASES, FACT_BASIS_LABEL, mergeFacts } from '../domain/layoutFile';
 import { registeredElsewhere, venueKey, venueKeys } from '../domain/report';
@@ -9,12 +9,15 @@ import { genId, yen } from '../domain/util';
 import { AppData, Composite, CompositeMember, Content, FactBasis, Material, PartType, Staff, Venue, VenueFact } from '../types';
 import Grid, { Col, n0 } from './Grid';
 import LayoutEditor from './LayoutEditor';
+import { PHONE, stickyBottom, useMediaQuery } from './useMedia';
 
 interface Props {
   data: AppData;
   setMaster: <K extends Exclude<keyof AppData, 'projects'>>(key: K, items: AppData[K]) => void;
   /** 図（会場の雛形）に、ほかの端末の変更が届いた回数（共有データのときだけ。キーは「venues/{会場の ID}」。LayoutEditor の foreign） */
   foreign?: Record<string, number>;
+  /** その会場のレイアウトを、新しく作る（会場の一覧から。Version 6.4・Issue #109）。渡されたときだけ、ボタンを出す */
+  onCreateLayout?: (venue: Venue) => void;
 }
 
 /** 削除で行が減るとき、使用中なら警告して選ばせる（禁止はしない） */
@@ -47,9 +50,30 @@ export function StaffMaster({ data, setMaster }: Props) {
   );
 }
 
-export function VenueMaster({ data, setMaster, foreign }: Props) {
+/** 会場の表の入れ物。スマホの幅では、たたんでおく（開くと、会場費・別名・メモの編集と、会場の削除ができる） */
+function VenueTable({ phone, children }: { phone: boolean; children: ReactNode }) {
+  if (!phone) return <>{children}</>;
+  return (
+    <details className="vdetail" data-testid="venue-table">
+      <summary>会場費・日報での別名・メモの編集、会場の削除（表を開く）</summary>
+      {children}
+    </details>
+  );
+}
+
+export function VenueMaster({ data, setMaster, foreign, onCreateLayout }: Props) {
   const [editing, setEditing] = useState<string | null>(null);
   const venue = data.venues.find((v) => v.id === editing);
+  // スマホの幅では、会場をカードで並べる（会場名と「雛形を編集」「レイアウトを作る」を、1 枚に。表は、右端のボタンまで横に送る必要があった。Version 6.4・Issue #109）
+  const phone = useMediaQuery(PHONE);
+  // スマホの幅で「雛形を編集」を押したら、雛形の編集の見出しを、画面の上端に合わせる（編集の欄は、一覧の下に開く。開いたことが、分かるように）
+  const headRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!editing || typeof window.matchMedia !== 'function' || !window.matchMedia(PHONE).matches) return;
+    const el = headRef.current;
+    if (!el) return;
+    window.scrollTo(window.scrollX, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 6);
+  }, [editing]);
   // 同じ会場を、重複して登録していないか（日報の同期は、会場名か別名で照合するので、同じ名前の会場が 2 件あると、どちらの会場か決まらない）
   const nameWarn = (v: Venue): string | undefined => {
     if (!v.name.trim()) return '会場名が未入力です（案件の会場の欄に、名前の無い会場として出ます）';
@@ -103,16 +127,44 @@ export function VenueMaster({ data, setMaster, foreign }: Props) {
   return (
     <section>
       <h2>会場<small>会場費の既定値と、レイアウトの雛形（周辺店舗・入口・通路など）を管理します。日報にある会場は、案件一覧の「日報から案件を作成・更新」で自動で登録されます（ここで登録し直す必要はありません）。日報の同期は、会場名（または別名）と会期で照合します</small></h2>
-      <Grid
-        rows={data.venues} cols={cols} rowKey={(v) => v.id} deletable selectedKey={editing ?? undefined}
-        onChange={(rows) => { if (confirmRemoval(data.venues, rows, used, '会場')) setMaster('venues', rows); }}
-        onAdd={() => setMaster('venues', [...data.venues, newVenue()])}
-        addLabel="＋ 会場を追加"
-        rowActions={(v) => <button className="cellbtn cellbtn--wide" onClick={() => setEditing(editing === v.id ? null : v.id)}>{editing === v.id ? '閉じる' : '雛形を編集'}</button>}
-      />
+      {phone && (
+        <div className="vlist" data-testid="venue-cards">
+          {data.venues.length === 0 && <p className="hint">会場がありません。「＋ 会場を追加」で登録できます（日報にある会場は、案件一覧の「日報から案件を作成・更新」で自動で登録されます）</p>}
+          {data.venues.map((v, i) => (
+            <div key={v.id} className={`vcard${editing === v.id ? ' is-on' : ''}`} data-testid="venue-card">
+              <input
+                className="vcard__name" value={v.name} placeholder="会場名を入力" aria-label={`会場名（${i + 1} 件目）`}
+                onChange={(e) => setVenue(v.id, (x) => ({ ...x, name: e.target.value }))}
+              />
+              {nameWarn(v) && <div className="vcard__warn">⚠ {nameWarn(v)}</div>}
+              <div className="vcard__sub">雛形の要素 {v.template.env.length} 個{used(v.id) > 0 ? `・案件 ${used(v.id)} 件` : ''}</div>
+              <div className="vcard__btns">
+                {onCreateLayout && <button className="primary" onClick={() => onCreateLayout(v)} data-testid="venue-new-layout">レイアウトを作る</button>}
+                <button onClick={() => setEditing(editing === v.id ? null : v.id)} data-testid="venue-edit-template">{editing === v.id ? '雛形を閉じる' : '雛形を編集'}</button>
+              </div>
+            </div>
+          ))}
+          <button className="grid__add" onClick={() => setMaster('venues', [...data.venues, newVenue()])} data-testid="venue-add">＋ 会場を追加</button>
+        </div>
+      )}
+      {/* スマホの幅では、表（会場費・別名・メモ・削除）は、たたんでおく。PC の幅では、これまでどおり、表をそのまま出す */}
+      <VenueTable phone={phone}>
+        <Grid
+          rows={data.venues} cols={cols} rowKey={(v) => v.id} deletable selectedKey={editing ?? undefined}
+          onChange={(rows) => { if (confirmRemoval(data.venues, rows, used, '会場')) setMaster('venues', rows); }}
+          onAdd={() => setMaster('venues', [...data.venues, newVenue()])}
+          addLabel="＋ 会場を追加"
+          rowActions={(v) => (
+            <>
+              <button className="cellbtn cellbtn--wide" onClick={() => setEditing(editing === v.id ? null : v.id)}>{editing === v.id ? '閉じる' : '雛形を編集'}</button>
+              {onCreateLayout && !phone && <button className="cellbtn cellbtn--wide" title="この会場の雛形から、新しいレイアウト（案件）を作って、編集を開きます" onClick={() => onCreateLayout(v)} data-testid="venue-row-new-layout">図面を作る</button>}
+            </>
+          )}
+        />
+      </VenueTable>
       {venue && (
         <>
-          <h3>雛形の編集：{venue.name || '（名称未設定）'}<small>ここでの変更は、今後この会場で新しく作る案件に反映されます（既存案件は変わりません）</small></h3>
+          <h3 ref={headRef}>雛形の編集：{venue.name || '（名称未設定）'}<small>ここでの変更は、今後この会場で新しく作る案件に反映されます（既存案件は変わりません）</small></h3>
           {/* key を会場ごとに変える: 「元に戻す」の履歴を会場をまたいで持ち越さない（別の会場の雛形で上書きしてしまうため） */}
           <LayoutEditor
             key={venue.id}

@@ -7,6 +7,7 @@
 //   F … PDF・JSON の保存（保存用の URL が、すぐに破棄されない）
 //   Z … 図の拡大表示と、選んだものへの操作（Version 6.1）
 //   Q … 図のそばの「追加」の欄・数値での入力・スマホでの並び順・ボタンの文字の選択（Version 6.3・Issue #107）
+//   R … 図の上での直の操作（層をまたぐ選択・下の操作の帯・つまみでの大きさ変更）と、レイアウトへの導線（Version 6.4・Issue #107・#109）
 //
 // 使い方:
 //   node e2e/v4.mjs                                   … 開発サーバーを自分で起動して確認
@@ -145,6 +146,8 @@ add('P1', '案件一覧はカードで並び、カード全体を押すと開く
   const cards = page.locator('[data-testid="project-card"]');
   eq(await cards.count(), 2, 'カードの数');
   const card = cards.filter({ hasText: '11/13' });
+  // 最初の画面は、「レイアウト」の欄（新規作成・最近のレイアウト）が先（Version 6.4）。案件のカードは、その下にあるので、画面に出してから確かめる
+  await center(card);
   ok(await onScreen(page, card.locator('.pcard__open')), '案件のカードが、画面の幅に収まっていません');
   const text = (await card.innerText()).replace(/\s+/g, ' ');
   ok(text.includes('ikyu') && text.includes('ラソラ札幌') && text.includes('11/13(金)〜11/17(火)（5日）') && text.includes('利益 ¥66,850'), `カードの内容: ${text}`);
@@ -1065,17 +1068,23 @@ add('Z6', '周辺環境（区画）を選ぶと、図のそばの欄で、名称
   await page.locator('[data-testid="add-zone"]').click();
   const zoneLabel = page.locator('svg.layout-svg text', { hasText: /^区画名$/ });
   await zoneLabel.waitFor();
-  // 図の上で、区画の端（ほかのものが重なっていない所）を押して選ぶ
-  await center(zoneLabel);
-  const zb = await page.evaluate(() => {
+  // 図の上で、区画の端（ほかのものが重なっていない所）を押して選ぶ。
+  // Version 6.4 から、「周辺環境（雛形）」の層でも、備品が重なった所を押すと、備品のほうが選ばれて、「パーツ配置」に切り替わる（R1）。
+  // 「パーツ配置」の間は、区画は、押しても選ばれないので、備品に当たったら、層を戻してから、次の所を試す
+  const envLayer = page.getByRole('button', { name: '周辺環境（雛形）' });
+  const zoneBox = () => page.evaluate(() => {
     const r = [...document.querySelectorAll('svg.layout-svg rect')].find((x) => x.getAttribute('fill-opacity') === '0.62' || x.getAttribute('stroke-dasharray') === '14 8');
     const b = (r ?? document.querySelector('svg.layout-svg')).getBoundingClientRect();
     return { x: b.left, y: b.top, w: b.width, h: b.height, found: !!r };
   });
-  ok(zb.found, '前提: 図に区画の枠がある');
+  await center(zoneLabel);
+  ok((await zoneBox()).found, '前提: 図に区画の枠がある');
   const panel = selPanel(page);
   let picked = false;
   for (const [fx, fy] of [[0.5, 0.5], [0.12, 0.12], [0.88, 0.12], [0.12, 0.88], [0.88, 0.88], [0.5, 0.1], [0.5, 0.9]]) {
+    if ((await layerOn(page)) !== '周辺環境（雛形）') await envLayer.click();
+    await center(zoneLabel);
+    const zb = await zoneBox();
     await page.touchscreen.tap(zb.x + zb.w * fx, zb.y + zb.h * fy);
     await sleep(120);
     if ((await panel.innerText()).includes('区画（コンテンツ）')) { picked = true; break; }
@@ -1979,8 +1988,11 @@ add('Q10', '会場の雛形の編集で、数値を打ちかけたまま（「�
   const d0 = await until(() => appData(page), (d) => d.venues.length === 2);
   eq(d0.venues.length, 2, '前提: 会場が 2 つ');
   const firstVenue = JSON.stringify(d0.venues[0]);
+  // スマホの幅では、会場は、カードで並ぶ（Version 6.4。会場名と「雛形を編集」が、横スクロールで離れない）。
+  // 会場費・別名・削除の表は、たたんであるので、先に開いておく（数値を打ちかけてから開くと、開くために押した時点で、打った値が決まってしまう）
+  await page.locator('[data-testid="venue-table"] summary').click();
   const row = page.locator('.grid tbody tr').nth(1);
-  await row.getByRole('button', { name: '雛形を編集' }).click();
+  await page.locator('[data-testid="venue-card"]').nth(1).locator('[data-testid="venue-edit-template"]').click();
   await tapOn(page, page.locator('[data-testid="quick-env-passage"]'));
   await selPanel(page).locator('[data-testid="env-size"]').waitFor();
   const d1 = await until(() => appData(page), (d) => d.venues[1].template.env.length === 1);
@@ -2097,6 +2109,441 @@ add('Q12', 'スマホの幅で、パーツの表の「−」を押して、選�
   await sleep(250);
   ok(near(await scrollYOf(page), y0, 1), `表のボタンを押した直後に、図の上のパーツを選んだら、ページが送られた（${y0} → ${await scrollYOf(page)}）`);
 }, phone);
+
+// R. 図を中心にした操作と、レイアウトへの導線（Version 6.4・Issue #107・#109。iPhone 相当の幅・タッチ）
+//    本番での利用で見つかった課題: 備品と周辺環境の層を、何度も切り替える／選んだものへの操作が、図の下にあって、図と同時に見えない／
+//    大きさを、指で変えられない／レイアウトを開くまでに、案件の一覧・基本情報を経由する／会場名と「雛形を編集」が、横スクロールで離れる
+const bar = (page) => page.locator('[data-testid="selbar"]');
+/** 画面の下に固定した帯のボタンを、指で押す（帯の中で、横に送ってから。ページは、動かさない） */
+async function tapBar(page, id) {
+  const btn = bar(page).locator(`[data-testid="${id}"]`);
+  await btn.evaluate((el) => el.scrollIntoView({ inline: 'center', block: 'nearest' }));
+  await sleep(120);
+  const b = await btn.boundingBox();
+  await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  await sleep(150);
+}
+/** 図面上の点（cm）を、指で押す */
+async function tapCm(page, x, y) {
+  const q = await screenOf(page, x, y);
+  await page.touchscreen.tap(q.x, q.y);
+  await sleep(200);
+}
+/** 図面上の四角（cm）の中で、押すと、背景（何もない所）に当たる点（cm）。固定の見出し・下のタブに隠れていない所から探す */
+const freeCmIn = (page, box) => page.evaluate(([x, y, w, h]) => {
+  const svg = document.querySelector('svg.layout-svg');
+  const m = svg.getScreenCTM();
+  for (let j = 1; j < 12; j++) for (let i = 1; i < 12; i++) {
+    const cx = x + (w * i) / 12, cy = y + (h * j) / 12;
+    const q = new DOMPoint(cx, cy).matrixTransform(m);
+    if (q.y < 130 || q.y > window.innerHeight - 130) continue;
+    const el = document.elementFromPoint(q.x, q.y);
+    if (el && el.tagName === 'rect' && el.parentNode === svg && el.getAttribute('fill') === '#faf9f6') return { x: cx, y: cy };
+  }
+  return null;
+}, [box.x, box.y, box.w, box.h]);
+/** 開いているシート（下のタブ） */
+const sheetOn = (page) => page.locator('.sheettabs button.is-on').innerText();
+
+add('R1', '層を切り替えずに、図の上の備品も、周辺環境（店舗など）も、触れて選べる。会場区画・通路・区画は、「パーツ配置」の間は選ばれず（押しそこねても、動かない）、何も選んでいないときに押すと出る「これを選ぶ」か、「周辺環境」の層で選べる。「周辺環境」の層の備品は、押して離すと選ばれて「パーツ配置」に戻り、なぞっただけでは動かない。重なっている所は、いまの層のものが選ばれる', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  eq(await layerOn(page), 'パーツ配置', '前提: 初めは、パーツ配置の層');
+  const l = await openLayout(page);
+  const t = await touches(page);
+  const offer = page.locator('[data-testid="offerbar"]');
+  const envOf = async () => JSON.stringify((await openLayout(page)).env);
+  const itemsOf = async () => JSON.stringify((await openLayout(page)).items);
+  // (1) 「パーツ配置」のまま、周辺店舗に触れる → 選ばれる（層は、そのまま。大きさを変える ● が出る）
+  const shop = l.env.find((e) => e.kind === 'shop' && e.label.includes('DECO'));
+  ok(shop, '前提: サンプルの図に、周辺店舗（DECO HOME）がある');
+  await tapCm(page, shop.x + shop.w / 2, shop.y + shop.h * 0.7);
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  eq(await envBox(page), [shop.x, shop.y, shop.w, shop.h], '「パーツ配置」のまま、触れた店舗が選ばれる');
+  ok((await bar(page).locator('[data-testid="selbar-name"]').innerText()).includes('周辺店舗'), '下の帯に、選んだものの種類が出る');
+  eq(await layerOn(page), 'パーツ配置', '周辺環境を選んでも、層は、「パーツ配置」のまま');
+  eq(await page.locator('[data-testid="resize-handle"]').count(), 1, '選んだ周辺環境には、大きさを変える ● が出る');
+  // (2) 続けて、備品（商談席 1）に触れる → 備品が選ばれる（● は、出ない。大きさは、パーツマスタの寸法）
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  const labelAt = async () => { const b = await label.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  const tapLabel = async () => { const q = await labelAt(); await page.touchscreen.tap(q.x, q.y); await sleep(200); };
+  await tapLabel();
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  const seat = await posOf(page);
+  eq(await page.locator('[data-testid="resize-handle"]').count(), 0, '備品には、● は出ない');
+  // (3) 備品を選んだまま、会場区画の、何も置いていない所に触れる → 選択が外れるだけ（会場区画は、選ばれない。「これを選ぶ」も、まだ出ない）
+  const booth = l.env.find((e) => e.kind === 'booth');
+  const free = await freeCmIn(page, booth);
+  ok(free, '前提: 会場区画の中に、何も置いていない所がある（「パーツ配置」の間、会場区画は、何もない所と同じに当たる）');
+  await tapCm(page, free.x, free.y);
+  eq(await bar(page).count(), 0, '「パーツ配置」の間は、会場区画に触れても、選ばれない');
+  eq(await selPanel(page).locator('[data-testid="env-size"], [data-testid="nudge"]').count(), 0, '「選択中」の欄も、空のまま');
+  eq(await offer.count(), 0, '選択を外すために押した 1 回目では、「これを選ぶ」を出さない');
+  // (3') 何も選んでいないときに、もう一度、同じ所に触れる → まだ選ばれないが、画面の下に「これを選ぶ」が出る（どれのことかも出る）
+  await tapCm(page, free.x, free.y);
+  await offer.waitFor();
+  eq(await offer.locator('[data-testid="offerbar-name"]').innerText(), '会場区画', '「これを選ぶ」の帯に出る名前');
+  eq([await bar(page).count(), await selPanel(page).locator('[data-testid="env-size"]').count(), await layerOn(page)], [0, 0, 'パーツ配置'], '「これを選ぶ」が出ただけでは、選ばれない（層も、そのまま）');
+  const ob = await offer.boundingBox(), tabs = await page.locator('.sheettabs').boundingBox();
+  ok(near(ob.y + ob.height, tabs.y, 1.5) && (await offer.locator('[data-testid="offer-select"]').boundingBox()).height >= 44, '「これを選ぶ」の帯は、下のタブのすぐ上にあり、ボタンは、指で押せる大きさ');
+  //      そのまま、同じ所から上へなぞる → ページが送られるだけ（会場区画は、動かない）。図に触れたら、「これを選ぶ」は消える
+  const y0 = await scrollYOf(page);
+  await t.drag(await screenOf(page, free.x, free.y), 0, -80);
+  ok((await scrollYOf(page)) > y0 + 40, `会場区画の上をなぞっても、ページが送られない（${y0} → ${await scrollYOf(page)}）`);
+  eq([await envOf(), await offer.count(), await bar(page).count()], [JSON.stringify(l.env), 0, 0], 'なぞっても、周辺環境は動かない・何も選ばれない・「これを選ぶ」は消える');
+  //      ✕ で、選ばずに閉じられる
+  await showFigure(page);
+  await tapCm(page, free.x, free.y);
+  await offer.waitFor();
+  await tapOn(page, offer.locator('[data-testid="offer-close"]'));
+  eq(await until(() => offer.count(), (c) => c === 0), 0, '✕ を押すと、「これを選ぶ」が消える');
+  //      「これを選ぶ」を押す → 「周辺環境（雛形）」に切り替わって、会場区画が選ばれる（層のボタンまで、戻らなくてよい）
+  await tapCm(page, free.x, free.y);
+  await offer.waitFor();
+  await tapOn(page, offer.locator('[data-testid="offer-select"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  eq([await envBox(page), await layerOn(page)], [[booth.x, booth.y, booth.w, booth.h], '周辺環境（雛形）'], '「これを選ぶ」を押すと、会場区画が選ばれて、「周辺環境」の層になる');
+  ok((await bar(page).locator('[data-testid="selbar-name"]').innerText()).includes('会場区画') && (await page.locator('[data-testid="resize-handle"]').count()) === 1, '選んだあとは、ふつうの帯と、大きさを変える ● が出る');
+  // (4) 「周辺環境」の層では、会場区画も、押して離すだけで選べる
+  await tapBar(page, 'bar-close');
+  eq(await until(() => bar(page).count(), (c) => c === 0), 0, '前提: ✕ で、選択を外した');
+  await tapCm(page, free.x, free.y);
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  eq(await envBox(page), [booth.x, booth.y, booth.w, booth.h], '「周辺環境」の層では、会場区画を、直に選べる');
+  // (5) 「周辺環境」の層で、何も選んでいないときに、備品の上からなぞる → ページが送られるだけ。備品は動かず、選ばれず、層も変わらない
+  //     （周辺環境を直している間に、ページを送ろうとして、備品の並んだ所をなぞっても、配置が崩れない）
+  await tapBar(page, 'bar-close');
+  eq(await until(() => bar(page).count(), (c) => c === 0), 0, '前提: ✕ で、選択を外した（層は、「周辺環境」のまま）');
+  await showFigure(page);
+  const y1 = await scrollYOf(page);
+  await t.drag(await labelAt(), 0, -80);
+  ok((await scrollYOf(page)) > y1 + 40, `「周辺環境」の層で、備品の上をなぞっても、ページが送られない（${y1} → ${await scrollYOf(page)}）`);
+  eq([await itemsOf(), await layerOn(page), await bar(page).count()], [JSON.stringify(l.items), '周辺環境（雛形）', 0], '「周辺環境」の層で、備品の上をなぞっても、備品は動かない・層は変わらない・何も選ばれない');
+  //     備品を、押して離す → 備品が選ばれ、「パーツ配置」に戻る（層のボタンを押さなくてよい）
+  await showFigure(page);
+  await tapLabel();
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  eq(await until(() => layerOn(page), (x) => x === 'パーツ配置'), 'パーツ配置', '備品に触れたあとの層');
+  eq(await posOf(page), seat, '選ばれたのは、触れた備品（動いていない）');
+  eq(await envOf(), JSON.stringify(l.env), '周辺環境は、動いていない');
+  // (5') 区画（案件ごとのもの）も、「パーツ配置」の間は、選ばれない。区画の中の、空いた所を押しても、なぞっても、区画は（中の備品ごと）動かない。
+  //      何も選んでいないときに押すと、「これを選ぶ」に、区画（会場区画ではなく、上に見えているほう）が出る
+  await tapOn(page, page.locator('[data-testid="quick-env-zone"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  const zone = await until(async () => (await openLayout(page)).env.find((e) => e.kind === 'zone'));
+  ok(zone, '前提: 区画を足した');
+  const withZone = await envOf();
+  await page.getByRole('button', { name: 'パーツ配置' }).click();                    // 選択が外れて、「パーツ配置」の層
+  await showFigure(page);
+  const inZone = await freeCmIn(page, zone);
+  ok(inZone, '前提: 区画の中に、何も置いていない所がある（「パーツ配置」の間、区画は、何もない所と同じに当たる）');
+  await tapCm(page, inZone.x, inZone.y);
+  await offer.waitFor();
+  ok((await offer.locator('[data-testid="offerbar-name"]').innerText()).startsWith('区画'), `区画の中を押したときの「これを選ぶ」は、区画のはずです（${await offer.locator('[data-testid="offerbar-name"]').innerText()}）`);
+  eq([await bar(page).count(), await selPanel(page).locator('[data-testid="env-size"]').count()], [0, 0], '「パーツ配置」の間は、区画の中の空いた所を押しても、区画は選ばれない');
+  await t.drag(await screenOf(page, inZone.x, inZone.y), 0, -80);
+  eq([await envOf(), await itemsOf(), await bar(page).count()], [withZone, JSON.stringify(l.items), 0], '続けて、区画の上をなぞっても、区画も、中の備品も、動かない');
+  await showFigure(page);
+  await tapCm(page, inZone.x, inZone.y);
+  await offer.waitFor();
+  await tapOn(page, offer.locator('[data-testid="offer-select"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  eq([await envBox(page), await layerOn(page)], [[zone.x, zone.y, zone.w, zone.h], '周辺環境（雛形）'], '「これを選ぶ」で、区画が選ばれる');
+  // (6) 備品の上に、柱（備品より上に描く）を重ねる。「パーツ配置」では、重なった所に触れると、備品が選ばれる。「周辺環境」では、上に見えている柱が選ばれる
+  await tapOn(page, page.locator('[data-testid="quick-env-pillar"]'));
+  await until(() => selPanel(page).innerText(), (x) => x.includes('柱'));
+  const px = Math.round(seat[0] + seat[2] / 2 - 30), py = Math.round(seat[1] + seat[3] / 2 - 30);   // 柱は 60×60
+  await typeNum(page, 'x', String(px));
+  await typeNum(page, 'y', String(py));
+  eq(await until(() => envBox(page), (b) => b[0] === px && b[1] === py), [px, py, 60, 60], '前提: 柱を、商談席 1 の真ん中に重ねた');
+  await page.getByRole('button', { name: 'パーツ配置' }).click();                    // 選択が外れて、「パーツ配置」の層
+  await showFigure(page);
+  await tapCm(page, px + 30, py + 30);
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  eq(await posOf(page), seat, '「パーツ配置」では、柱の下の備品が選ばれる');
+  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await showFigure(page);
+  await tapCm(page, px + 30, py + 30);
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  eq(await envBox(page), [px, py, 60, 60], '「周辺環境」では、上に見えている柱が選ばれる');
+  eq(await itemsOf(), JSON.stringify(l.items), 'ここまでの操作で、備品は、1 つも動いていない');
+}, phone);
+
+add('R2', '何かを選ぶと、画面の下（下のタブのすぐ上）に、操作の帯が出る。図を見たまま、回転・微調整・複製・削除ができる。帯は、図を動かさず、「元に戻す」とも重ならない。「数値・名前」で、「選択中」の欄へ送る。✕ で、選択を外す', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const tables = (await openLayout(page)).items.filter((i) => i.partTypeId === 'pt-table').length;
+  const tableCount = async () => (await openLayout(page)).items.filter((i) => i.partTypeId === 'pt-table').length;
+  eq(await bar(page).count(), 0, '何も選んでいないときは、帯を出さない');
+  // テーブルを足す（足したテーブルが、選ばれる）→ 帯が出る
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-table"]'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  await showFigure(page);
+  await sleep(300);
+  const vw = page.viewportSize().width;
+  const bb = await bar(page).boundingBox(), tabs = await page.locator('.sheettabs').boundingBox();
+  ok(near(bb.y + bb.height, tabs.y, 1.5), `帯は、下のタブのすぐ上にあるはずです（帯の下端 ${Math.round(bb.y + bb.height)} ／ タブの上端 ${Math.round(tabs.y)}）`);
+  ok(bb.x >= -0.5 && bb.x + bb.width <= vw + 0.5, '帯は、画面の幅に収まるはずです');
+  eq(await overflowX(page), 0, '帯を出しても、ページは横にはみ出さない');
+  ok((await bar(page).locator('[data-testid="selbar-name"]').innerText()).includes('テーブル 150×60'), '帯に、選んでいるものの名前が出る');
+  for (const id of ['bar-rotate', 'bar-duplicate', 'bar-delete']) {
+    const b = await bar(page).locator(`[data-testid="${id}"]`).boundingBox();
+    ok(b.height >= 44 && b.width >= 44, `帯のボタン（${id}）が、指で押すには小さすぎます（${Math.round(b.width)}×${Math.round(b.height)}）`);
+    ok(b.x >= 0 && b.x + b.width <= vw, `帯のボタン（${id}）は、横に送らなくても、画面の中にあるはずです`);
+  }
+  eq(await bar(page).locator('input, select, textarea').count(), 0, '帯には、入力欄を置かない（iPhone では、画面に固定した入力欄が、キーボードに隠れる）');
+  const fab = await page.locator('[data-testid="undo-fab"] button').boundingBox();
+  ok(fab, '前提: 図の近くの「元に戻す」が出ている（上部のツールバーが、画面の外）');
+  ok(fab.y + fab.height <= bb.y + 0.5, `「元に戻す」が、帯に重なっています（下端 ${Math.round(fab.y + fab.height)} ／ 帯の上端 ${Math.round(bb.y)}）`);
+  // 回転・微調整: 図を見たまま（ページも、図も、動かない）
+  const y0 = await scrollYOf(page), f0 = (await figure(page).boundingBox()).y;
+  eq((await posOf(page)).slice(2), [150, 60], '前提: 足したテーブルの向き');
+  await tapBar(page, 'bar-rotate');
+  eq((await until(() => posOf(page), (q) => q && q[2] === 60)).slice(2), [60, 150], '帯の「回転」を押したあとの向き');
+  const p1 = await posOf(page);
+  await tapBar(page, 'bar-right');
+  await tapBar(page, 'bar-right');
+  await tapBar(page, 'bar-down');
+  eq((await until(() => posOf(page), (q) => q && q[0] === p1[0] + 10 && q[1] === p1[1] + 5)).slice(0, 2), [p1[0] + 10, p1[1] + 5], '帯の矢印で、5cm ずつ動く');
+  ok(near(await scrollYOf(page), y0, 1) && near((await figure(page).boundingBox()).y, f0, 1), '帯のボタンを押しても、図は、画面の中で動かない（ページが、送られない）');
+  // 複製: 1 つ増えて、複製したほうが選ばれる。削除: 選んでいるもの（複製）が消えて、帯も消える。「元に戻す」で、削除が戻る
+  const p2 = await posOf(page);
+  await tapBar(page, 'bar-duplicate');
+  eq(await until(tableCount, (c) => c === tables + 2), tables + 2, '帯の「複製」を押したあとの、テーブルの数');
+  const p3 = await until(() => posOf(page), (q) => q && (q[0] !== p2[0] || q[1] !== p2[1]));
+  ok(p3 && (p3[0] !== p2[0] || p3[1] !== p2[1]) && p3[2] === 60 && p3[3] === 150, `複製したほうが、選ばれていない（${p3}）`);
+  await tapBar(page, 'bar-delete');
+  eq(await until(tableCount, (c) => c === tables + 1), tables + 1, '帯の「削除」を押したあとの、テーブルの数');
+  eq(await until(() => bar(page).count(), (c) => c === 0), 0, '選んでいたものが消えたら、帯も消える');
+  await undoTap(page);
+  eq(await until(tableCount, (c) => c === tables + 2), tables + 2, '「元に戻す」で、削除が戻る');
+  // 「数値・名前」: 図の下の「選択中」の欄を、画面に出す。✕: 選択を外す
+  await showFigure(page);
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  const lb = await label.boundingBox();
+  await page.touchscreen.tap(lb.x + lb.width / 2, lb.y + lb.height / 2);
+  await bar(page).waitFor();
+  await tapBar(page, 'bar-detail');
+  await sleep(300);
+  const sp = await selPanel(page).boundingBox();
+  ok(sp.y >= 0 && sp.y < page.viewportSize().height / 2, `「数値・名前」を押しても、「選択中」の欄が、画面の上のほうに来ない（上端 ${Math.round(sp.y)}）`);
+  ok(await onScreen(page, selNum(page, 'x')), '位置の数値の欄が、画面の中にある');
+  await tapBar(page, 'bar-close');
+  eq(await until(() => bar(page).count(), (c) => c === 0), 0, '✕ を押すと、帯が消える');
+  eq(await selPanel(page).locator('[data-testid="nudge"]').count(), 0, '✕ を押すと、選択が外れる');
+}, phone);
+
+add('R3', '選んだ周辺環境の、右下の ● を指でなぞると、大きさが変わる（左上は、動かない。角は、吸着の 5cm にそろう）。横にだけなぞれば、幅だけが変わる。1 回のなぞりは、「元に戻す」1 回で戻る。壁は、長さだけが変わる（太さは、変わらない）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const t = await touches(page);
+  const lastEnv = async (kind) => { const e = (await openLayout(page)).env.filter((x) => x.kind === kind).slice(-1)[0]; return e ? [e.x, e.y, e.w, e.h] : null; };
+  /** ● の中心（画面上の位置）。ほかのもの（右下の「元に戻す」など）に隠れていないことも確かめる */
+  const handleAt = async () => {
+    const b = await page.locator('[data-testid="resize-handle"] circle').last().boundingBox();
+    const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+    ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('[data-testid="resize-handle"]'), [at.x, at.y]), '前提: ● が、ほかのものに隠れていない');
+    ok(b.width >= 16, `● が、小さすぎます（見た目の直径 ${Math.round(b.width)}px）`);
+    return at;
+  };
+  const cmPerPx = async () => (await vbOf(page))[2] / (await figure(page).boundingBox()).width;
+  // 区画を足して、図の中ほどに置く
+  await tapOn(page, page.locator('[data-testid="quick-env-zone"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  await typeNum(page, 'x', '300');
+  await typeNum(page, 'y', '300');
+  eq(await until(() => envBox(page), (s) => s[0] === 300 && s[1] === 300), [300, 300, 360, 300], '前提: 足した区画の位置と大きさ');
+  // ● を、ほぼ横にだけなぞる（右へ 40px。指のぶれで、下へ 5px）: 幅だけが変わる。奥行は、そのまま（指のぶれが入らない。吸着の 5cm に、そろえ直されもしない）
+  await typeNum(page, 'h', '303');
+  const a0 = await until(() => envBox(page), (s) => s[3] === 303);
+  eq(a0, [300, 300, 360, 303], '前提: 奥行を、吸着の線に乗らない値（303）にした');
+  await showFigure(page);
+  await sleep(250);
+  const k = await cmPerPx();
+  await t.drag(await handleAt(), 40, 5);
+  const a1 = await until(() => envBox(page), (s) => s[2] !== a0[2]);
+  ok(near(a1[2] - a0[2], 40 * k, 6) && (a1[0] + a1[2]) % 5 === 0, `横になぞったときの幅が、指の動きと合わない（${a0} → ${a1} ／ 期待 +${Math.round(40 * k)}）`);
+  eq([a1[0], a1[1], a1[3]], [300, 300, 303], '横にだけなぞったときは、奥行は変わらない（指のぶれ・吸着が入らない。左上も、動かない）');
+  await typeNum(page, 'w', '360');
+  await typeNum(page, 'h', '300');
+  const s0 = await until(() => envBox(page), (s) => s[2] === 360 && s[3] === 300);
+  eq(s0, [300, 300, 360, 300], '前提: 区画の大きさを、元に戻した');
+  await showFigure(page);
+  await sleep(250);
+  // ● を、右へ 40px・下へ 24px なぞる
+  await t.drag(await handleAt(), 40, 24);
+  const s1 = await until(() => envBox(page), (s) => s[2] !== s0[2] && s[3] !== s0[3]);
+  eq(s1.slice(0, 2), [300, 300], '左上の位置は、動かない');
+  ok(near(s1[2] - s0[2], 40 * k, 6) && near(s1[3] - s0[3], 24 * k, 6), `大きさの変わった量が、指の動きと合わない（${s1[2] - s0[2]}, ${s1[3] - s0[3]} ／ 期待 ${Math.round(40 * k)}, ${Math.round(24 * k)}）`);
+  ok((s1[0] + s1[2]) % 5 === 0 && (s1[1] + s1[3]) % 5 === 0, `動かした角が、吸着の 5cm にそろっていない（${s1}）`);
+  eq(await until(() => lastEnv('zone'), (z) => z && z[2] === s1[2]), s1, '保存してある図にも、入っている');
+  eq(await layerOn(page), '周辺環境（雛形）', '大きさを変えても、層は、そのまま');
+  // 小さくなぞる（左上へ）と、小さくなる
+  await t.drag(await handleAt(), -20, -12);
+  const s2 = await until(() => envBox(page), (s) => s[2] < s1[2]);
+  ok(s2[2] < s1[2] && s2[3] < s1[3] && s2[0] === 300 && s2[1] === 300, `● を左上へなぞっても、小さくならない（${s2}）`);
+  // 「元に戻す」は、1 回のなぞりごとに、1 回
+  await undoTap(page);
+  eq(await until(() => lastEnv('zone'), (z) => z && z[2] === s1[2]), s1, '「元に戻す」1 回で、2 回目のなぞりの前に戻る');
+  await undoTap(page);
+  eq(await until(() => lastEnv('zone'), (z) => z && z[2] === s0[2]), s0, '「元に戻す」もう 1 回で、1 回目のなぞりの前に戻る');
+  // 壁（細長いもの）: 長さだけが変わる。太さは、指がぶれても、変わらない
+  await tapOn(page, page.locator('[data-testid="quick-env-wall"]'));
+  await until(() => selPanel(page).innerText(), (x) => x.includes('壁'));
+  await typeNum(page, 'x', '300');
+  await typeNum(page, 'y', '700');
+  const w0 = await until(() => envBox(page), (s) => s[0] === 300 && s[1] === 700);
+  eq(w0.slice(2), [600, 8], '前提: 足した壁の大きさ');
+  await showFigure(page);
+  await sleep(250);
+  await t.drag(await handleAt(), 30, 30);
+  const w1 = await until(() => envBox(page), (s) => s[2] !== w0[2]);
+  ok(w1[2] > w0[2] && w1[3] === 8 && w1[0] === 300 && w1[1] === 700, `壁は、長さだけが変わるはずです（${w0} → ${w1}）`);
+}, phone);
+
+add('R4', '最初の画面から、レイアウトを、直に開ける・作れる（案件の一覧 → 基本情報 → 「レイアウト」のタブ、を経由しない）。開くと、図が、すぐに見える', async ({ page }) => {
+  await loadSample(page);
+  const home = page.locator('[data-testid="home-layouts"]');
+  ok((await home.boundingBox()).y < (await page.locator('[data-testid="project-cards"]').boundingBox()).y, '「レイアウト」の欄は、案件一覧より上');
+  eq(await overflowX(page), 0, '最初の画面は、横にはみ出さない');
+  // 最近のレイアウト: 押すと、その案件の「レイアウト」のシートが開く。図は、送らなくても、画面に入っている
+  const recent = page.locator('[data-testid="recent-layout"]');
+  eq(await recent.count(), 2, '最近のレイアウト（サンプルの 2 件）');
+  await recent.filter({ has: page.locator('.lcard__name', { hasText: /^ikyu$/ }) }).click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq(await sheetOn(page), 'レイアウト', '開いたシート');
+  eq(await page.locator('.pv__head h2').innerText().then((x) => x.split('\n')[0]), 'ikyu', '開いた案件');
+  await sleep(300);
+  const fb = await figure(page).boundingBox(), vh = page.viewportSize().height;
+  ok(fb.y > 0 && fb.y < vh * 0.5, `レイアウトを開いた直後に、図が、画面の上半分から始まっていない（図の上端 ${Math.round(fb.y)}）`);
+  // 図の欄（「追加」の欄から）は、上に固定している見出し・帯の、すぐ下から始まる（隠れない・離れすぎない）
+  const headBottom = await page.evaluate(() => Math.max(...[...document.querySelectorAll('.app__head, .spacebar')].map((x) => x.getBoundingClientRect().bottom)));
+  const canvasTop = await page.locator('.editor__canvas').evaluate((el) => el.getBoundingClientRect().top);
+  ok(canvasTop >= headBottom - 0.5 && canvasTop <= headBottom + 12, `図の欄の上端（${Math.round(canvasTop)}）が、固定の帯の下端（${Math.round(headBottom)}）のすぐ下になっていない`);
+  ok(await onScreen(page, page.locator('[data-testid="quickadd"]')), '図のそばの「追加」の欄も、画面の中にある');
+  // 基本情報から開く、これまでの道も、そのまま（カード全体 → 基本情報）
+  await back(page);
+  await openProject(page);
+  eq(await sheetOn(page), '基本情報', 'カード全体を押したときに開くシート（これまでどおり）');
+  await back(page);
+  // 案件のカードの「レイアウト」でも、直に開ける
+  await page.locator('[data-testid="project-card"]', { hasText: '11/13' }).locator('[data-testid="pcard-layout"]').click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq(await sheetOn(page), 'レイアウト', 'カードの「レイアウト」を押したときに開くシート');
+  await back(page);
+  // 新しいレイアウト: 会場を選ぶ → その会場の雛形が入った図（新しい案件）が、レイアウトのシートから開く
+  const d0 = await appData(page);
+  await page.locator('[data-testid="new-layout"]').click();
+  const pick = page.locator('[data-testid="new-layout-pick"]');
+  await pick.waitFor();
+  eq(await pick.locator('[data-testid="new-layout-venue"]').allInnerTexts(), d0.venues.map((v) => v.name), '選べる会場（会場マスタのとおり）');
+  await pick.locator('[data-testid="new-layout-venue"]').first().click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq(await sheetOn(page), 'レイアウト', '新しいレイアウトを作ったときに開くシート');
+  const d1 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 1);
+  eq(d1.projects.length, d0.projects.length + 1, '案件が、1 件増える');
+  const made = d1.projects.find((x) => !d0.projects.some((y) => y.id === x.id));
+  eq([made.venueId, made.layout.env.length, made.layout.items.length], [d0.venues[0].id, d0.venues[0].template.env.length, 0], '新しい案件: 選んだ会場・雛形の周辺環境が入っている・備品は、まだ無い');
+  eq(JSON.stringify(d1.venues), JSON.stringify(d0.venues), '会場マスタは、変わらない');
+  // 足したものは、そのまま保存される（ふつうの案件と同じ）。一覧に戻ると、いちばん新しいレイアウトとして、先頭に出る
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-table"]'));
+  await until(() => appData(page), (d) => d.projects.find((x) => x.id === made.id)?.layout.items.length === 1);
+  await back(page);
+  eq(await recent.count(), 3, '最近のレイアウトの数');
+  ok((await recent.first().innerText()).includes('備品 1 点'), `作ったばかりのレイアウトが、先頭に出ていない（${(await recent.first().innerText()).replace(/\s+/g, ' ')}）`);
+  // 会場を決めずに作る（白紙）
+  await page.locator('[data-testid="new-layout"]').click();
+  await page.locator('[data-testid="new-layout-blank"]').click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d2 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 2);
+  const blank = d2.projects.find((x) => !d1.projects.some((y) => y.id === x.id));
+  eq([blank.venueId, blank.layout.env.length, await sheetOn(page)], ['', 0, 'レイアウト'], '白紙のレイアウト: 会場なし・周辺環境なし・レイアウトのシート');
+  // 「基本情報」を、下まで送ってから、下のタブで「レイアウト」に切り替えても、図が、画面の上から始まる
+  // （送った位置が、そのまま残ると、図は、画面の上に隠れる。合わせる処理を、「図が、いまの位置より下にあるときだけ」にすると、図の上端が −429px になって、不合格になる）
+  await back(page);
+  await openProject(page);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await sleep(150);
+  const s0 = await page.evaluate(() => window.scrollY);
+  await page.locator('.sheettabs button', { hasText: 'レイアウト' }).click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  await sleep(300);
+  const docY = await page.locator('.editor__canvas').evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+  ok(s0 > docY, `前提: 基本情報を送った位置（${Math.round(s0)}）が、図の位置（${Math.round(docY)}）より下になっていない（この確認が、意味を持たない）`);
+  const fb2 = await figure(page).boundingBox();
+  ok(fb2.y > 0 && fb2.y < vh * 0.5, `基本情報を下まで送ってから、レイアウトに切り替えると、図が、画面の上半分から始まっていない（図の上端 ${Math.round(fb2.y)}）`);
+  ok(await onScreen(page, page.locator('[data-testid="quickadd"]')), '（下まで送ってから切り替えた場合も）「追加」の欄が、画面の中にある');
+}, phone);
+
+add('R5', '会場の一覧（スマホの幅）は、カードで並ぶ。会場名と「レイアウトを作る」「雛形を編集」が、横スクロールなしで、同じカードに収まる。「雛形を編集」で、編集の欄が開く。「レイアウトを作る」で、その会場の新しいレイアウトが開く', async ({ page }) => {
+  await loadSample(page);
+  await tab(page, '会場');
+  const d0 = await appData(page);
+  const card = page.locator('[data-testid="venue-card"]').first();
+  eq(await page.locator('[data-testid="venue-card"]').count(), d0.venues.length, '会場のカードの数');
+  eq(await overflowX(page), 0, '会場の一覧は、横にはみ出さない');
+  eq(await card.locator('.vcard__name').inputValue(), d0.venues[0].name, 'カードの会場名');
+  for (const sel of ['.vcard__name', '[data-testid="venue-new-layout"]', '[data-testid="venue-edit-template"]']) {
+    ok(await onScreen(page, card.locator(sel)), `カードの中のもの（${sel}）が、画面の中に収まっていません（横に送らないと、押せない）`);
+    ok((await card.locator(sel).boundingBox()).height >= 40, `カードの中のもの（${sel}）が、指で押すには小さすぎます`);
+  }
+  eq(await page.locator('[data-testid="venue-table"]').evaluate((el) => el.open), false, '横に長い表（会場費・別名・メモ・削除）は、初めは、たたんである');
+  // 「雛形を編集」: 編集の欄が開き、その見出しが、画面に入る。もう一度押すと、閉じる
+  await card.locator('[data-testid="venue-edit-template"]').click();
+  await page.waitForSelector('[data-testid="quickadd"]');
+  await sleep(300);
+  ok(await onScreen(page, page.locator('h3', { hasText: '雛形の編集' })), '「雛形を編集」を押しても、編集の欄の見出しが、画面に入らない');
+  eq(await card.locator('[data-testid="venue-edit-template"]').innerText(), '雛形を閉じる', '開いている間の、ボタンの文字');
+  await card.locator('[data-testid="venue-edit-template"]').evaluate((b) => b.click());
+  eq(await until(() => page.locator('[data-testid="quickadd"]').count(), (c) => c === 0), 0, 'もう一度押すと、編集の欄が閉じる');
+  // たたんである表を開くと、これまでの表（会場費・削除など）が使える
+  await page.locator('[data-testid="venue-table"] summary').click();
+  ok(await page.locator('[data-testid="venue-table"] .grid tbody tr').first().isVisible(), '表を開いても、会場の行が出ない');
+  // 「レイアウトを作る」: その会場の、新しい案件が作られ、レイアウトのシートが開く
+  await card.locator('[data-testid="venue-new-layout"]').evaluate((b) => b.scrollIntoView({ block: 'center' }));
+  await card.locator('[data-testid="venue-new-layout"]').click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq(await sheetOn(page), 'レイアウト', '「レイアウトを作る」で開くシート');
+  const d1 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 1);
+  const made = d1.projects.find((x) => !d0.projects.some((y) => y.id === x.id));
+  eq([made?.venueId, made?.layout.env.length], [d0.venues[0].id, d0.venues[0].template.env.length], '新しい案件: その会場・雛形の周辺環境が入っている');
+  eq(JSON.stringify(d1.venues), JSON.stringify(d0.venues), '会場マスタは、変わらない');
+}, phone);
+
+add('R6', 'PC（マウス）でも、「パーツ配置」の間は、会場区画は選ばれず、「選択中」の欄に「…を選ぶ」が出る（画面の下の帯は、出さない）。押すと、「周辺環境」に切り替わって選ばれる。「周辺環境」の層でも、マウスは、備品を、押してそのまま動かせる（「パーツ配置」に戻る）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const l = await openLayout(page);
+  const booth = l.env.find((e) => e.kind === 'booth');
+  const free = await freeCmIn(page, booth);
+  ok(free, '前提: 会場区画の中に、何も置いていない所がある');
+  const q = await screenOf(page, free.x, free.y);
+  await page.mouse.click(q.x, q.y);
+  const pick = selPanel(page).locator('[data-testid="offer-select"]');
+  await pick.waitFor();
+  eq([await pick.innerText(), await selPanel(page).locator('[data-testid="env-size"]').count(), await page.locator('[data-testid="selbar"], [data-testid="offerbar"]').count(), await layerOn(page)],
+    ['会場区画を選ぶ', 0, 0, 'パーツ配置'], '会場区画を押したとき: 選ばれない・「選択中」の欄に「会場区画を選ぶ」が出る・画面の下の帯は出ない・層は、そのまま');
+  await pick.click();
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  eq([await envBox(page), await layerOn(page)], [[booth.x, booth.y, booth.w, booth.h], '周辺環境（雛形）'], '「会場区画を選ぶ」を押したあと');
+  // 「周辺環境」の層で、何も選んでいないときに、マウスで、備品を押して、そのまま動かす
+  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();              // 選択が外れる（層は、「周辺環境」のまま）
+  await showFigure(page);
+  const lb = await page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ }).boundingBox();
+  const from = { x: lb.x + lb.width / 2, y: lb.y + lb.height / 2 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 20, from.y + 10, { steps: 4 });
+  await page.mouse.move(from.x + 40, from.y + 20, { steps: 4 });
+  await page.mouse.up();
+  eq(await until(() => layerOn(page), (x) => x === 'パーツ配置'), 'パーツ配置', 'マウスで備品を動かしたあとの層');
+  const after = await until(() => openLayout(page), (x) => JSON.stringify(x.items) !== JSON.stringify(l.items));
+  ok(JSON.stringify(after.items) !== JSON.stringify(l.items), '「周辺環境」の層でも、マウスでは、備品を、押してそのまま動かせるはずです');
+  eq(JSON.stringify(after.env), JSON.stringify(l.env), '周辺環境は、動いていない');
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+});
 
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
