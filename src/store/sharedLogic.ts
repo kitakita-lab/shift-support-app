@@ -346,6 +346,14 @@ export function planProjectCopy(
     if (toAdd.length) (add as Record<string, unknown>)[key] = toAdd;
   };
   need('venues', [p.venueId]);
+  // 会場図（背景の画像。Version 6.5）は、会場の行にある。コピー先に、同じ会場が登録済みなら、コピー先の行を、そのまま使う（上のとおり）。
+  // この案件の図が、会場図を敷いていて、コピー先の会場の会場図が、元と違う（無い）ときは、見え方が変わるので、知らせる
+  if (p.layout.bg) {
+    const src = source.venues.find((v) => v.id === p.venueId), dst = target.venues.find((v) => v.id === p.venueId);
+    if (dst && src?.map && src.map.id !== dst.map?.id) {
+      notes.push(`この案件の図の会場図（背景の画像）は、コピー先の会場「${dst.name}」のもので表示されます${dst.map ? '' : '（コピー先の会場には、会場図がありません。会場図を取り込むと、表示されます）'}。`);
+    }
+  }
   need('contents', p.contents.map((c) => c.contentId));
   need('staff', p.assignments.map((a) => a.staffId));
   need('partTypes', p.layout.items.map((i) => i.partTypeId));

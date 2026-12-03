@@ -9,30 +9,48 @@
 //   指では、周辺環境は、選んであるものだけを動かす（通路・会場区画は、図のほとんどを覆う。なぞるたびに動くと、ページを送れず、雛形もずれる）
 // - 図のそばの「追加」の欄（Version 6.3・Issue #107）: 備品（パーツ）と、会場のもの・区画・動線を、層を切り替えずに、どちらからでも足せる。
 //   足したものは、選ばれた状態になる（層は、足したものに合わせて、自動で切り替わる）。選んだものの位置・大きさは、「選択中」の欄で、数値で決められる
+// - 層を切り替えずに、図の上のものを直に選ぶ（Version 6.4・Issue #107）: 重なっていない所では、どちらの層でも、押せば選べる。
+//   「パーツ配置」: 備品は、押せば選べて、そのまま動かせる（これまでどおり）。周辺環境（動線・柱・壁・店舗など）は、押して離すと選べる（選んでから動かす）。
+//     広い範囲を覆うもの（会場区画・通路・区画。isAreaEnv）だけは、何もない所と同じに扱う（その上に備品を置くので。押しそこねた指で、選ばれて、動いてしまわないように）。
+//     何も選んでいないときに、その上を押すと、「これを選ぶ」を出す（押せば、「周辺環境（雛形）」に切り替わって、選ばれる。層のボタンまで戻らなくてよい）。
+//   「周辺環境（雛形）」: 会場区画・通路・区画も含めて、押して離すと選べる（指では、選んでから動かす。マウスは、これまでどおり、押してそのまま動かせる）。
+//     備品も、指では、押して離すと選べる（選ぶと、「パーツ配置」に戻る）。なぞっただけでは、動かない（ページを送るつもりのなぞりで、備品が動かないように）。
+//   重なった所は、いまの層を優先する: 「パーツ配置」では、備品（上に柱・動線・設置不可が描かれていても）。「周辺環境（雛形）」では、図で上に見えているもの。
+//   ただし、選んである周辺環境（区画など）のすぐ上の備品を押してなぞったときは、その周辺環境を動かす（区画を、中身ごと動かす操作。なぞらずに離せば、備品を選ぶ）。
+//   選んだ周辺環境は、右下の ● をドラッグして、大きさを変えられる。狭い画面では、選んだものへの操作（回転・複製・削除・微調整）を、画面の下に固定して出す
+//   （作業ログ D-126〜D-128）
+// - 傾き（Version 6.5）: 選んだ備品・周辺環境を、45° ずつ、または、数値で、斜めに置ける（90° の回転は、これまでどおり）。
+// - 会場図（背景の画像。Version 6.5）: 施設のフロアマップなどの画像を、図の下に敷く。画像は、会場マスタの行に持ち（1 会場に 1 枚）、
+//   レイアウトは、置き方（位置・大きさ・傾き・濃さ・表示・出力に入れるか）だけを持つ。
+//   会場図は、ふだんは固定（図の上で押しても、選ばれない・動かない）。動かせるのは、「位置を直す」を選んでいる間だけ（sel が bg の間。画面の状態）。
+//   その間は、図の上の備品・周辺環境は、押せない（会場図だけを動かす）。「固定する」・図の何もない所を押す、で終える
 // - 版の表示と PDF 出力は、図の内容の指紋（domain/figure.ts）で決める。出力後に、エディタの外（案件名・会場名・会期・
 //   パーツマスタ）で図が変わった場合は、次の版（未出力）として表示し、次に出力した時点でその版として記録する（作業ログ D-21）
 import { ChangeEvent, KeyboardEvent, MutableRefObject, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { countParts } from '../domain/calc';
-import { FigureContext, Fingerprint, SECTION_LABEL, figureModel, figureState, fingerprint, issue, pdfFileName, pngFileName } from '../domain/figure';
+import { FigureContext, Fingerprint, SECTION_LABEL, figureBg, figureModel, figureState, fingerprint, issue, pdfFileName, pngFileName } from '../domain/figure';
 import {
-  DEFAULT_CAPTION, DIMENSION_LABEL, DIMENSION_STATUSES,
-  addComposite, addEnv, addPart, addedIn, applyTemplate, bbox, bumpIfIssued, defaultFinish, dragSet, duplicateEnv, duplicateItems, emptyLayout, isEventEnv, itemSize,
-  moveEnv, moveItems, moveZoneWithContents, nextVersion, removeEnv, removeItems, removeLastPart, resizeEnv, rotateItem, rotateItems, sizeEnv, undoTo, ungroup, updateEnv,
-  updateItem, venueEnv, zoneContents,
+  BG_MIN_OPACITY, DEFAULT_CAPTION, DIMENSION_LABEL, DIMENSION_STATUSES,
+  addComposite, addEnv, addPart, addedIn, applyTemplate, bbox, boundsOf, bumpIfIssued, calibrateBg, defaultFinish, dragSet, dragSizeBg, dragSizeEnv, duplicateEnv, duplicateItems, emptyLayout,
+  fitBg, isAreaEnv, isEventEnv, isOverEnv, itemSize, matchBg, moveBg, moveEnv, moveItems, moveZoneWithContents, nextVersion, normAngle, onlyScreenBgChanged, pointInBox, removeEnv, removeItems,
+  removeLastPart, resizeEnv, rotateItem, rotateItems, sameBg, scaleBg, setEnvAngle, setItemsAngle, sizeEnv, turnBg, turnEnv, turnItems, undoTo, ungroup, updateBg, updateEnv,
+  updateItem, venueEnv, withAngle, zoneContents,
 } from '../domain/layout';
 import type { ZoneContents } from '../domain/layout';
 import {
-  applyLayoutImport, buildLayoutFile, buildTemplateFile, differentVenueName, factsFromFile, fileSummary, layoutFileName, mergeFacts, parseLayoutFile,
+  applyLayoutImport, buildLayoutFile, buildTemplateFile, differentVenueName, factsFromFile, fileSummary, layoutFileName, mapFromFile, mergeFacts, parseLayoutFile,
   planLayoutImport, templateFromFile,
 } from '../domain/layoutFile';
 import { localDate } from '../domain/util';
 import { MAX_ZOOM, View, fitTo, panBy, pinch, viewBoxOf, zoomBy, zoomPercent } from '../domain/view';
 import { canShareFile, downloadBlob, readTextFile, shareFile } from '../export/download';
+import { fileToMap } from '../export/image';
 import { downloadSvgAsPdf, downloadSvgAsPng } from '../export/pdf';
-import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, PartType, VenueFact, Warning } from '../types';
+import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, LayoutBg, PartType, VenueFact, VenueMap, Warning } from '../types';
 import Grid, { Col, n0 } from './Grid';
-import LayoutSvg, { figureBox } from './LayoutSvg';
+import LayoutSvg, { BG_HANDLE, figureBox } from './LayoutSvg';
 import NumInput from './NumInput';
+import { PHONE, stickyBottom, useMediaQuery } from './useMedia';
 
 /** 会場のもの（雛形に保存される） */
 const VENUE_KINDS: { kind: EnvKind; label: string }[] = [
@@ -55,13 +73,21 @@ const EVENT_KINDS: { kind: EnvKind; label: string }[] = [
 const KIND_LABEL = Object.fromEntries([...VENUE_KINDS, { kind: 'zone', label: '区画（コンテンツ）' }, { kind: 'flow', label: '動線' }].map((k) => [k.kind, k.label]));
 /** 図のそばの「追加」の欄での名前（区画は、短く） */
 const QUICK_LABEL = Object.fromEntries([...VENUE_KINDS, ...EVENT_KINDS].map((k) => [k.kind, k.label])) as Record<EnvKind, string>;
-/** 読み込めるレイアウトファイルの大きさ（これより大きいものは、読む前に断る。ふつうのファイルは数十 KB） */
+/** 読み込めるレイアウトファイルの大きさ（これより大きいものは、読む前に断る。ふつうのファイルは数十 KB。会場図の画像が入ると、数百 KB） */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+/** 会場図の大きさを、ボタン 1 回で変える倍率・濃さを変える幅 */
+const BG_ZOOM = 1.1;
+const BG_FADE = 0.1;
 
 /** レイアウトの変更と一緒に、同じ 1 回の更新で入れるもの */
 export interface LayoutChangeExtra {
   /** 雛形のファイルにあった会場情報（template モード）。受け取った側が、いまの会場情報に足す */
   addFacts?: VenueFact[];
+  /**
+   * 会場図の画像（template モード。雛形と同じ、会場マスタの行にある）。入れる・置き換える（画像）・消す（null）。
+   * 項目が無ければ、会場図は、そのまま
+   */
+  map?: VenueMap | null;
 }
 const TONE_OPTIONS = [{ value: 'gray', label: 'グレー' }, { value: 'purple', label: '紫' }, { value: 'green', label: '緑' }, { value: 'orange', label: '橙/茶' },
   { value: 'blue', label: '青' }, { value: 'pink', label: 'ピンク' }, { value: 'yellow', label: '黄' }];
@@ -79,6 +105,15 @@ const ZOOM_STEP = 1.5;
 const TOUCH_SLOP = 8;
 /** マウスで、表示の移動を始めるまでの遊び（px） */
 const MOUSE_SLOP = 4;
+/**
+ * 大きさを変えるつまみ: 幅（奥行）を変え始めるのは、指が、その向きに、遊びの分だけ動き、かつ、もう一方の向きの動きの、この割合以上になってから。
+ * ほぼ横（縦）にだけなぞったときは、幅（奥行）だけが変わる（指のぶれで、もう一方が変わらない。吸着で、そろえ直されもしない）。斜めになぞれば、両方が変わる
+ */
+const AXIS_RATIO = 0.25;
+/** 図を縦に並べる幅（狭い画面）。この幅では、選んだものへの操作を、画面の下に固定して出す（app.css の並び替えと同じ幅） */
+const COMPACT = '(max-width: 900px)';
+/** 指で触れる端末か（大きさを変えるつまみの、触れる範囲を広げる） */
+const COARSE = '(pointer: coarse)';
 /** マウスの左ボタン・指・ペン（右クリックなどでは、図の操作を始めない。離した合図が届かずに、操作が残るのを避ける） */
 const primaryButton = (ev: PointerEvent) => ev.pointerType !== 'mouse' || ev.button === 0;
 
@@ -180,17 +215,36 @@ interface Props {
    * 図は、全体で 1 つの項目として保存されるので、前の図に戻す・前の図をもとにした移動を確定すると、届いた変更が丸ごと消える。
    */
   foreign?: number;
+  /** 会場図（背景の画像）。会場マスタの行にある（1 会場に 1 枚）。無ければ、会場図なし */
+  map?: VenueMap;
+  /**
+   * 会場図の画像を、会場マスタの行に入れる・置き換える・消す（null）。project モードで、会場が選ばれているときに渡す。
+   * template モードでは、使わない（雛形と同じ行なので、onChange の extra.map で、1 回の更新にまとめる）。
+   * project モードで未指定なら、会場図を取り込めない（会場の無い案件。画像の置き場所が無い）。
+   */
+  onSetMap?: (map: VenueMap | null) => void;
+  /** 会場の雛形の、図面サイズと、会場図の置き方（project モード）。この図の置き方を、雛形にも保存できるか・保存してあるかを見るのに使う */
+  venueTemplate?: Pick<Layout, 'width' | 'height' | 'bg'>;
+  /** この図での会場図の置き方を、会場の雛形にも保存する（project モード。次にこの会場で作る図に、同じ置き方で敷かれる） */
+  onSaveBgToTemplate?: (bg: LayoutBg) => void;
+  /** 会場の無い案件で、会場を登録する（project モード。会場図は、会場ごとに保存するため） */
+  onNeedVenue?: () => void;
 }
 
-type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id: string } | null;
+/** 選んでいるもの。bg は、会場図（位置を直している間だけ） */
+type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id: string } | { type: 'bg' } | null;
 
 export default function LayoutEditor({
   mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', venueAliases, startDate = '', endDate = '', warnings = [],
-  onReloadTemplate, onSaveAsTemplate, onIssue, onAddPartTypes, facts, foreign = 0,
+  onReloadTemplate, onSaveAsTemplate, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, venueTemplate, onSaveBgToTemplate, onNeedVenue,
 }: Props) {
   const [layer, setLayer] = useState<'parts' | 'env'>(mode === 'template' ? 'env' : 'parts');
   const [grid, setGrid] = useState(5);
   const [sel, setSel] = useState<Sel>(null);
+  // 「パーツ配置」で、会場区画・通路・区画の上を押したときに出す、「これを選ぶ」の案内（その要素の ID。Version 6.4）。
+  // 選択・層が変わったら、消す（選び直した・層を切り替えたあとに、前の案内が、また出ないように）
+  const [offer, setOffer] = useState<string | null>(null);
+  useEffect(() => { setOffer(null); }, [sel, layer]);
   const [draft, setDraft] = useState<Layout | null>(null);
   const [busy, setBusy] = useState(false);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -221,6 +275,12 @@ export default function LayoutEditor({
     coarse: boolean;
     /** 押す前の選択。2 本目の指が来て、拡大・縮小に切り替えたときに、戻す */
     prevSel: Sel;
+    /** 動かす（move）か、右下のつまみで大きさを変える（resize。周辺環境だけ）か */
+    kind: 'move' | 'resize';
+    /** つまみで、幅・奥行を、変え始めたか（resize だけ。指が、その向きに動いてから変える。AXIS_RATIO） */
+    ax: boolean; ay: boolean;
+    /** 動かさずに離したとき（タップ）に、選ぶもの（選んである周辺環境の上の備品に触れたとき。なければ null） */
+    tap: Sel;
   } | null>(null);
   const history = useRef<Layout[]>([]);
 
@@ -229,13 +289,28 @@ export default function LayoutEditor({
 
   // ── 図に描く内容と、版の状態 ──
   // 版の状態は、確定している内容（ドラッグ中の仮の位置ではなく）の指紋で決める
+  const mapId = map?.id, mapW = map?.w, mapH = map?.h;
+  /** 図に渡す、会場図の画像（要約値と、画素数。画像そのものは、渡さない） */
+  const figMap = useMemo(() => (mapId && mapW && mapH ? { id: mapId, w: mapW, h: mapH } : undefined), [mapId, mapW, mapH]);
   const ctx: FigureContext = useMemo(
-    () => ({ mode, projectName, venueName, startDate, endDate }), [mode, projectName, venueName, startDate, endDate],
+    () => ({ mode, projectName, venueName, startDate, endDate, map: figMap }), [mode, projectName, venueName, startDate, endDate, figMap],
   );
   const committed = useMemo(() => figureModel(layout, partTypes, ctx), [layout, partTypes, ctx]);
   const model = useMemo(() => (draft ? figureModel(draft, partTypes, ctx) : committed), [draft, committed, partTypes, ctx]);
   const fp = useMemo(() => fingerprint(committed), [committed]);
   const state = useMemo(() => figureState(layout, fp), [layout, fp]);
+  // ── 会場図（背景の画像） ──
+  /** 会場図を取り込めるか（雛形の編集・会場が選ばれている案件）。画像は、会場マスタの行に入れるので、会場の無い案件では、取り込めない */
+  const canMap = mode === 'template' || !!onSetMap;
+  /** 画面にだけ出す会場図（出力に入れない設定のとき）。図のモデル（出力・指紋）には入れずに、編集用の表示として描く */
+  const backdrop = useMemo(() => (shown.bg?.noPrint ? figureBg(shown.bg, figMap) : undefined), [shown.bg, figMap]);
+  /** 会場図の位置を直している（この間だけ、図の上で、会場図を動かせる。備品・周辺環境は、押せない） */
+  const adjusting = sel?.type === 'bg';
+  /** 縮尺合わせで、図の上に指した点（null は、縮尺合わせをしていない。位置を直している間だけ） */
+  const [calib, setCalib] = useState<{ x: number; y: number }[] | null>(null);
+  useEffect(() => { if (!adjusting) setCalib(null); }, [adjusting]);
+  const [importing, setImporting] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
   // 図の全体の枠と、いま見えている範囲。拡大していなければ、見えている範囲＝全体
   const full = useMemo(() => figureBox(model), [model]);
   const vb = useMemo(() => viewBoxOf(full, view), [full, view]);
@@ -245,6 +320,29 @@ export default function LayoutEditor({
   const applyView = (v: View | null) => { viewRef.current = v; setView(v); };
   /** 新しく置くものの位置。拡大している間は、見えている範囲の中心（置いたものが、画面の外に出ないように） */
   const spawnAt = view ? { x: vb.x + vb.w / 2, y: vb.y + vb.h / 2, spread: Math.min(vb.w, vb.h) / 4 } : undefined;
+  // ── 狭い画面・指で触れる端末（Version 6.4・Issue #107） ──
+  const compact = useMediaQuery(COMPACT);
+  const coarse = useMediaQuery(COARSE);
+  // 大きさを変えるつまみの大きさ（cm）。画面上で、いつも同じ大きさ（指: 見た目 18px・触れる範囲 44px。マウス: 12px・24px）になるよう、いまの表示の倍率から決める。
+  // 図の幅は、描いたあとで分かるので、初めの描画では出さない（つまみは、何かを選んだとき＝描いたあとにだけ出る）
+  const svgWidth = svgRef.current?.getBoundingClientRect().width ?? 0;
+  const handle = useMemo(() => {
+    if (svgWidth <= 0) return undefined;
+    const px = vb.w / svgWidth;                                       // 画面の 1px が、図面の何 cm か
+    const hit = (coarse ? 22 : 12) * px;
+    return { r: (coarse ? 9 : 6) * px, hit, off: hit / Math.SQRT2 };
+  }, [vb.w, svgWidth, coarse]);
+  // スマホの幅で、案件のレイアウトを開いたら、図（の上の「追加」の欄）を、画面の上端に合わせる（図を、すぐに見える所に。
+  // それまでは、案件の見出し・ツールバーの下にあって、開くたびに、図まで送る必要があった）。上に固定している見出し・帯の下に合わせる。
+  // 開く前の画面（案件の一覧・基本情報）を、下まで送っていた場合も、同じ位置に合わせる（送った位置が残って、図が、画面の上に隠れないように）
+  useEffect(() => {
+    if (mode !== 'project' || typeof window.matchMedia !== 'function' || !window.matchMedia(PHONE).matches) return;
+    const el = canvasRef.current;
+    if (!el) return;
+    window.scrollTo(window.scrollX, Math.max(0, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 4));
+    // 開いたときに、1 回だけ
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // 図に入れる作成日。開いたまま日付が変わっても追従する（図に描いた日付と、出力の記録の日付を、必ず同じ値にする）
   const [today, setToday] = useState(() => localDate());
   useEffect(() => {
@@ -256,8 +354,8 @@ export default function LayoutEditor({
 
   // 待ったあと（ファイルを読む間など）で使う値・関数は、いちばん新しい描画のものを使う。
   // 古い描画の関数は、その時点の一覧（会場・パーツマスタ）から次の一覧を作るので、待つ間に届いた変更（共有データ）を、古い一覧で上書きしてしまう
-  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes });
-  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes };
+  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap });
+  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap };
 
   /**
    * 確定した変更。発行済みの版なら次の版へ繰り上げ、Undo 履歴に積む。
@@ -276,7 +374,8 @@ export default function LayoutEditor({
   const commit = (next: Layout, extra?: LayoutChangeExtra, base: Layout = layout, keepZone = false) => {
     // PDF 出力の処理中は編集を受け付けない（出力した図と「出力済み」の記録がずれないようにする）
     if (busy || next === base) return;
-    const out = mode === 'project' ? bumpIfIssued(next) : next;
+    // 出力済みの版は、図が変わるので、次の版にする。画面にだけ出す会場図（出力に入れない・表示しない）の置き方だけの変更では、版を進めない
+    const out = mode === 'project' && !onlyScreenBgChanged(base, next) ? bumpIfIssued(next) : next;
     if (!keepZone) zoneKeep.current = null;
     history.current = [...history.current.slice(-49), base];
     live.current.onChange(out, extra);
@@ -288,7 +387,8 @@ export default function LayoutEditor({
     zoneKeep.current = null;
     // 図面の内容だけを戻す。出力の記録は消さず、版番号は undoTo が決める（同じ版番号で違う図を出さないため）
     onChange(mode === 'project' ? undoTo(layout, prev) : prev);
-    setSel(null);
+    // 会場図の位置合わせの途中は、戻したあとも、そのまま続けられるようにする（会場図が、図から消えたときは、下の「消えたら外す」で外れる）
+    if (sel?.type !== 'bg') setSel(null);
   };
 
   // ── 打ちかけの数値（「選択中」の欄の、位置・大きさ）の確定（Version 6.3・Issue #107） ──
@@ -366,19 +466,29 @@ export default function LayoutEditor({
     if (hadHistory || moving) setForeignNote((n) => ({ history: hadHistory || !!n?.history, drag: moving || !!n?.drag }));
   }, [foreign]);
 
+  /**
+   * 会場図の位置を直せる状態か: 図に出ていて（画像がある・置き方がある・表示している）、置き方が、いまの画像のもの
+   * （画像を置き換えたあとの、前の画像のための置き方は、合わせ直してから直す。startAdjust）
+   */
+  const bgAdjustable = !!(figMap && layout.bg && !layout.bg.hidden && matchBg(layout.bg, figMap) === layout.bg);
   // 選択中のものが消えたら選択を外す
   useEffect(() => {
     if (sel?.type === 'item' && !layout.items.some((i) => i.id === sel.primary)) setSel(null);
     if (sel?.type === 'env' && !layout.env.some((e) => e.id === sel.id)) setSel(null);
-  }, [layout, sel]);
+    // 会場図の位置合わせは、直せる状態の間だけ（画像が消えた・表示しない設定にした・ほかの端末で外された・
+    // ほかの端末で、画像が置き換わった・「元に戻す」で、合わせ直す前に戻った、ときは、やめる）
+    if (sel?.type === 'bg' && !bgAdjustable) setSel(null);
+  }, [layout, sel, bgAdjustable]);
   // 複製したものに、選択を移す。複製がレイアウトに入ってから選ぶ（入る前に選ぶと、すぐ上の「消えたら外す」で外れてしまう）
   const wantSel = useRef<Sel>(null);
   useEffect(() => {
     const w = wantSel.current;
     if (!w) return;
-    const there = w.type === 'item' ? layout.items.some((i) => i.id === w.primary) : layout.env.some((e) => e.id === w.id);
+    const there = w.type === 'item' ? layout.items.some((i) => i.id === w.primary)
+      : w.type === 'env' ? layout.env.some((e) => e.id === w.id)
+      : bgAdjustable;                                        // 置き方と、画像が、そろってから（画像の置き換えでは、どちらかが、先に届くことがある）
     if (there) { wantSel.current = null; setSel(w); }
-  }, [layout]);
+  }, [layout, bgAdjustable]);
 
   // 区画を動かすときに、中のパーツ・動線も一緒に動かすか（寸法が分かって、区画の位置を直すときのため）。画面の表示だけの設定で、保存しない
   const [withContents, setWithContents] = useState(true);
@@ -429,8 +539,8 @@ export default function LayoutEditor({
   /** 図の上で押した瞬間（パーツ・周辺環境・背景の、どの処理よりも先に呼ばれる） */
   const onCanvasDown = (ev: PointerEvent) => {
     if (!(ev.target instanceof Element) || !svgRef.current?.contains(ev.target) || !primaryButton(ev)) return;
-    // 1 本目の指（マウス）なら、前の操作の残りは無いはず。離した合図を取りこぼしていても、ここで仕切り直す
-    if (ev.isPrimary) { pointers.current.clear(); pinchRef.current = null; endGesture(); }
+    // 1 本目の指（マウス）なら、前の操作の残りは無いはず。離した合図を取りこぼしていても、ここで仕切り直す。「これを選ぶ」の案内も、図に触れたら消す
+    if (ev.isPrimary) { pointers.current.clear(); pinchRef.current = null; endGesture(); setOffer(null); }
     // 3 本目からは、数えない（拡大・縮小は、初めの 2 本だけで行う。途中で指が入れ替わって、表示が飛ばないように）
     if (pointers.current.size >= 2) return;
     pointers.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
@@ -438,16 +548,18 @@ export default function LayoutEditor({
     ev.target.setPointerCapture?.(ev.pointerId);
     if (pointers.current.size === 2) {
       // 2 本目の指: パーツの移動・表示の移動をやめて、拡大・縮小に切り替える（動かしかけたパーツは、元の位置に戻る）。
-      // 1 本目の指がパーツに乗って、選択が変わっていたら、それも戻す（拡大のために置いた指で、選択を変えない）
+      // 1 本目の指がパーツに乗って、選択が変わっていたら、それも戻す（拡大のために置いた指で、選択を変えない。
+      // 指で押した時点で選択が変わるのは、「パーツ配置」の備品だけ。層は、変わらない）
       if (drag.current) setSel(drag.current.prevSel);
       endGesture();
       pinchRef.current = { view: viewRef.current, ...twoFingers() };
     }
   };
-  const startDrag = (ev: PointerEvent, s: Sel) => {
+  /** 始めたら true（2 本目の指・右クリックなどで、始めなかったら false） */
+  const startDrag = (ev: PointerEvent, s: Sel, kind: 'move' | 'resize' = 'move', tap: Sel = null): boolean => {
     ev.stopPropagation();
     // 2 本目の指がパーツの上に乗っただけ（拡大・縮小の途中）・右クリックなどでは、始めない
-    if (!primaryButton(ev) || pointers.current.size >= 2 || pinchRef.current) return;
+    if (!primaryButton(ev) || pointers.current.size >= 2 || pinchRef.current) return false;
     (ev.currentTarget as Element).setPointerCapture?.(ev.pointerId);
     // 数値を打ちかけていたら、先に確定する（このあと、選択が変わる・動かし始める。打った値は、打ち始めたときに選んでいたものに入れる）
     flushTyped();
@@ -455,8 +567,9 @@ export default function LayoutEditor({
     // 押した瞬間に決めてしまうと、押したことで起きる変化を取りこぼす:
     //   - 狭い画面では、パーツを選ぶと図の上の「選択中のパーツ」欄が伸びて図が下へ押され、その分だけパーツが飛ぶ
     //   - 図面サイズを打ちかけのまま図を押すと、その入力が確定する前のレイアウトを動かしてしまい、サイズの変更が消える
-    drag.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, origin: null, base: null, moved: false, coarse: ev.pointerType !== 'mouse', prevSel: sel };
+    drag.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, origin: null, base: null, moved: false, coarse: ev.pointerType !== 'mouse', prevSel: sel, kind, ax: false, ay: false, tap };
     setSel(s);
+    return true;
   };
   /**
    * 動かせるもの以外を押した: 動かせば、表示の移動（指では、残りをページのスクロールに回す）。動かさずに離せば、tap を選ぶ（null は、選択の解除）。
@@ -465,24 +578,82 @@ export default function LayoutEditor({
   const startPan = (ev: PointerEvent, tap: Sel) => {
     if (!primaryButton(ev) || pointers.current.size >= 2 || pinchRef.current) return;
     const coarse = ev.pointerType !== 'mouse';
-    if (!coarse && !viewRef.current) { flushTyped(); setSel(tap); return; }
+    if (!coarse && !viewRef.current) { tapSelect(ev, tap); return; }
     panRef.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, view: viewRef.current, scrollY: window.scrollY, moved: false, scrolled: false, coarse, tap };
   };
+  /**
+   * 動かさずに離した（タップ）・マウスで押した: tap を選ぶ（null は、選択を外す）。備品を選んだら、「パーツ配置」に戻す。
+   * 「パーツ配置」で、何も選んでいないときに、会場区画・通路・区画の上（何もない所として扱っている）を押したら、その場では選ばずに、「これを選ぶ」を出す
+   * （何かを選んでいるときの 1 回目は、選択を外すだけ。押しそこねた指・選択を外すための指で、区画が選ばれて、次のなぞりで動いてしまわないように）
+   */
+  const tapSelect = (at: { clientX: number; clientY: number }, tap: Sel) => {
+    flushTyped();
+    // 縮尺合わせの間は、押した所を、点として覚える（選択は、変えない）
+    if (calib) { addCalibPoint(at); return; }
+    setSel(tap);
+    if (tap?.type === 'item') setLayer('parts');
+    setOffer(!tap && !sel && layer === 'parts' ? areaAt(at) : null);
+  };
+  // ── 図の上のものを、層を切り替えずに、直に選ぶ（Version 6.4・Issue #107） ──
+  // 重なっていない所では、どちらの層でも、触れたものを選べる。重なっている所は、いまの層のものを優先する:
+  //   「パーツ配置」… 備品が優先（上に、柱・動線・設置不可が描かれていても、備品をつかめる。これまで、この層でできた備品の操作は、すべて、そのままできる）
+  //   「周辺環境」  … 上に見えているものが優先。ただし、選んである周辺環境は、上に備品があっても、なぞれば動く（これまでどおり。区画を、中の備品ごと動かす）
+  // 傾けてあるものは、傾けた形で見る
+  const inBox = (p: { x: number; y: number }, b: { x: number; y: number; w: number; h: number; angle?: number }) => pointInBox(p, b, b.angle);
+  /** 押した所にある備品（いちばん上に描かれているもの） */
+  const itemAt = (ev: PointerEvent): string | null => {
+    const p = toSvg(ev.clientX, ev.clientY);
+    for (let i = model.items.length - 1; i >= 0; i--) if (inBox(p, model.items[i])) return model.items[i].id;
+    return null;
+  };
+  /** 押した所の、備品のすぐ下に描かれている周辺環境（重なっているうち、いちばん上のもの）。備品より上に描くもの（柱・電源・動線・設置不可）は、数えない */
+  const envBelowItems = (ev: PointerEvent): string | null => {
+    const p = toSvg(ev.clientX, ev.clientY);
+    for (let i = model.env.length - 1; i >= 0; i--) if (!isOverEnv(model.env[i].kind) && inBox(p, model.env[i])) return model.env[i].id;
+    return null;
+  };
+  /** 押した所にある、会場区画・通路・区画（重なっているうち、いちばん上に描かれているもの） */
+  const areaAt = (at: { clientX: number; clientY: number }): string | null => {
+    const p = toSvg(at.clientX, at.clientY);
+    for (let i = model.env.length - 1; i >= 0; i--) if (isAreaEnv(model.env[i].kind) && inBox(p, model.env[i])) return model.env[i].id;
+    return null;
+  };
+  /**
+   * 備品（パーツ）を押した。「パーツ配置」では、押した時点で選び、そのまま動かせる（これまでどおり）。
+   * 「周辺環境」の層では、指・ペンは、押して離すと選ぶ（選ぶと、「パーツ配置」に戻る。会場区画・通路・区画を、また触れなくする）。
+   * なぞっただけでは、動かさない（周辺環境を直している間に、ページを送るつもりで、備品の並んだ所をなぞっても、備品が動かない・層も変わらない）。
+   * マウスは、押した時点で選び、そのまま動かせる（「パーツ配置」に戻る）
+   */
   const onItemDown = (ev: PointerEvent, id: string) => {
-    if (layer !== 'parts') return;
-    startDrag(ev, { type: 'item', ids: dragSet(layout, id), primary: id });
+    const item: Sel = { type: 'item', ids: dragSet(layout, id), primary: id };
+    if (layer === 'env') {
+      // 選んである周辺環境の、すぐ上にある備品に触れた: なぞれば、これまでどおり、選んである周辺環境が動く
+      // （区画を、中の備品ごと動かす。足した直後の通路を、備品の上を通って運ぶ）。動かさずに離せば（タップ）、触れた備品を選ぶ
+      if (sel?.type === 'env' && envBelowItems(ev) === sel.id) { startDrag(ev, sel, 'move', item); return; }
+      if (ev.pointerType !== 'mouse') { ev.stopPropagation(); startPan(ev, item); return; }
+    }
+    if (startDrag(ev, item) && layer !== 'parts') setLayer('parts');
   };
   const onEnvDown = (ev: PointerEvent, id: string) => {
-    if (layer !== 'env') return;
-    // 指・ペンでは、選んである要素だけを動かす。選んでいない要素の上は、何もない所と同じに扱い（表示の移動・ページのスクロール）、
-    // 動かさずに離したときに、その要素を選ぶ。通路・会場区画は、図のほとんどを覆うので、なぞるたびに動くと、ページを送れず、雛形もずれる
-    if (ev.pointerType !== 'mouse' && !(sel?.type === 'env' && sel.id === id)) {
-      ev.stopPropagation();
-      startPan(ev, { type: 'env', id });
-      return;
+    if (!(sel?.type === 'env' && sel.id === id)) {
+      // 「パーツ配置」の層では、選んでいない周辺環境の下（上に描かれる柱・動線・設置不可の下）に備品があれば、備品を優先する
+      const under = layer === 'parts' ? itemAt(ev) : null;
+      if (under) { onItemDown(ev, under); return; }
+      // 選んでいない周辺環境は、何もない所と同じに扱い（表示の移動・ページのスクロール）、動かさずに離したときに、その要素を選ぶ。
+      // 指・ペンでは、いつも（区画・通路は、広い。なぞるたびに動くと、ページを送れず、図もずれる）。
+      // マウスでも、「パーツ配置」の層では、同じ（備品を置いている間に、区画を、うっかり引きずらないように）。「周辺環境」の層のマウスは、これまでどおり、押してすぐ動かせる
+      if (ev.pointerType !== 'mouse' || layer !== 'env') {
+        ev.stopPropagation();
+        startPan(ev, { type: 'env', id });
+        return;
+      }
     }
     startDrag(ev, { type: 'env', id });
   };
+  /** 選んだ周辺環境・会場図の、右下のつまみを押した: 大きさを変える（離したときに、1 回で確定する。「元に戻す」も 1 回） */
+  const onHandleDown = (ev: PointerEvent, id: string) => { startDrag(ev, id === BG_HANDLE ? { type: 'bg' } : { type: 'env', id }, 'resize'); };
+  /** 位置を直している会場図を押した: 動かす */
+  const onBgDown = (ev: PointerEvent) => { startDrag(ev, { type: 'bg' }); };
   /** 図の、動かせるもの以外の所を押した（背景・タイトル・凡例・未確認事項など。図の中で、ほかの処理が受け取らなかったもの） */
   const onBackgroundDown = (ev: PointerEvent) => startPan(ev, null);
   const onMove = (ev: PointerEvent) => {
@@ -532,8 +703,22 @@ export default function LayoutEditor({
     if (!d.moved && Math.hypot(dx, dy) < 3) return;
     if (!d.moved) { d.moved = true; d.base = layout; }
     const base = d.base ?? layout;
+    if (d.kind === 'resize') {
+      // 幅・奥行は、それぞれ、指が、その向きに動いてから、変え始める（いちど変え始めたら、離すまで、指に付いてくる）
+      const px = Math.abs(ev.clientX - d.cx), py = Math.abs(ev.clientY - d.cy), slop = d.coarse ? TOUCH_SLOP : MOUSE_SLOP;
+      d.ax ||= px >= slop && px >= py * AXIS_RATIO;
+      d.ay ||= py >= slop && py >= px * AXIS_RATIO;
+    }
+    if (sel.type === 'bg') {
+      // 会場図: 吸着しない（下絵に合わせて、細かく置く）。大きさは、縦横比を保つ
+      setDraft(d.kind === 'resize' ? dragSizeBg(base, dx, dy) : moveBg(base, dx, dy));
+      return;
+    }
+    // 傾けた周辺環境の大きさは、指の動きを、その傾きに合わせて読む（幅・奥行の向きが、画面の縦横と違うので、向きごとの遊びは、使わない）
+    const turned = sel.type === 'env' && normAngle(base.env.find((e) => e.id === sel.id)?.angle) !== 0;
     setDraft(sel.type === 'item'
       ? moveItems(base, sel.ids, dx, dy, partTypes, grid)
+      : d.kind === 'resize' ? dragSizeEnv(base, sel.id, turned || d.ax ? dx : 0, turned || d.ay ? dy : 0, grid)
       : moveEnvSel(base, sel.id, dx, dy, grid));
   };
   const onUp = (ev: PointerEvent) => {
@@ -549,10 +734,14 @@ export default function LayoutEditor({
     if (pan) {
       panRef.current = null;
       // 動かさずに離した（タップ）: 選ぶ・選択を外す。途中で取り消された（pointercancel）ときは、何もしない
-      if (!pan.moved && ev.type !== 'pointercancel') { flushTyped(); setSel(pan.tap); }
+      if (!pan.moved && ev.type !== 'pointercancel') tapSelect(ev, pan.tap);
       return;
     }
-    if (drag.current?.moved && draft) commit(draft, undefined, layout, sel?.type === 'env');
+    // 区画の中身の控えを残すのは、区画を動かしたときだけ（大きさを変えたら、中身が変わるので、決め直す）
+    const d = drag.current;
+    if (d?.moved && draft) commit(draft, undefined, layout, sel?.type === 'env' && d.kind === 'move');
+    // 選んである周辺環境の上の備品を、動かさずに離した（タップ）: 触れた備品を選ぶ。途中で取り消された（pointercancel）ときは、何もしない
+    else if (d && !d.moved && d.tap && ev.type !== 'pointercancel') { setSel(d.tap); if (d.tap.type === 'item') setLayer('parts'); }
     drag.current = null;
     setDraft(null);
   };
@@ -604,9 +793,12 @@ export default function LayoutEditor({
       e.preventDefault();
       const [dx, dy] = delta[e.key];
       if (sel.type === 'item') commit(moveItems(layout, sel.ids, dx, dy, partTypes, 0));
+      else if (sel.type === 'bg') commit(moveBg(layout, dx, dy));
       else commit(moveEnvSel(layout, sel.id, dx, dy, 0), undefined, layout, true);
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
+      // 会場図は、キーでは消さない（消すのは、「会場図」の欄から。この会場の、ほかのレイアウトにも関わるので）
+      if (sel.type === 'bg') return;
       // 選択枠のとおりに消す（グループを選んでいれば、グループごと）
       commit(sel.type === 'item' ? removeItems(layout, sel.ids) : removeEnv(layout, sel.id));
     }
@@ -656,8 +848,8 @@ export default function LayoutEditor({
   const fileRef = useRef<HTMLInputElement>(null);
   const exportFile = () => {
     const file = mode === 'template'
-      ? buildTemplateFile({ name: venueName, template: layout, facts })
-      : buildLayoutFile(venueName, layout, partTypes);
+      ? buildTemplateFile({ name: venueName, template: layout, facts, map })
+      : buildLayoutFile(venueName, layout, partTypes, map);
     downloadBlob(new Blob([JSON.stringify(file, null, 1)], { type: 'application/json' }), layoutFileName(file.kind, mode === 'template' ? venueName : [projectName, venueName].filter(Boolean).join('_')));
   };
   const importFile = async (ev: ChangeEvent<HTMLInputElement>) => {
@@ -677,6 +869,14 @@ export default function LayoutEditor({
     // ファイルの会場名が、読み込み先の会場（の名前・別名）と違うときは、先頭で知らせる（別の会場のファイルを、取り違えて読み込まないように）
     const from = `${differentVenueName(res.file.name, { name: venueName, reportNames: venueAliases })
       ? `⚠ ファイルの会場名は「${res.file.name}」で、読み込み先の会場「${venueName}」と違います。別の会場のファイルではないか、確かめてください。\n\n` : ''}${res.file.name ? `「${res.file.name}」の` : ''}`;
+    // ファイルの会場図（背景の画像）: 会場マスタの行に入れる（会場の無い案件には、入れられない）。同じ画像が、もう入っていれば、置き方だけを写す
+    const fileMap = mapFromFile(res.file);
+    const takeMap = !!fileMap && (mode === 'template' || !!now.onSetMap);
+    const newMap = takeMap && fileMap.id !== now.map?.id ? fileMap : null;
+    const mapNote = !fileMap ? ''
+      : !takeMap ? '\n\nファイルの会場図（背景の画像）は、取り込みません（この案件に、会場が選ばれていないため。会場図は、会場ごとに保存します）。'
+      : !newMap ? ''
+      : `\n\nファイルの会場図（背景の画像）を、会場「${venueName || '（名称未設定）'}」の会場図として保存します${now.map ? '（いまの会場図は、置き換わります）' : ''}。この会場の、ほかのレイアウトの背景も、この画像になります。画像は「元に戻す」では戻りません。`;
     if (mode === 'template') {
       // 会場情報は、いまの行に足す（同じ内容の行は足さない。いまの行は、消さない）
       const incoming = now.facts ? factsFromFile(res.file) : [];
@@ -684,30 +884,166 @@ export default function LayoutEditor({
       const extra = [n.zones + n.items > 0 ? `ファイルにある区画・動線・パーツ（${n.zones + n.items} 個）は、雛形には入れません。` : '',
         added > 0 ? `ファイルの会場情報 ${added} 件を、いまの会場情報に足します（いまの行は消しません）。足した会場情報は「元に戻す」では戻りません。不要なら、下の「会場情報」の表で消してください。` : '',
       ].filter(Boolean).join('\n');
-      if (!window.confirm(`${from}ファイルを、会場「${venueName || '（名称未設定）'}」の雛形として読み込みます。\nいまの雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）は、ファイルの内容に置き換わります。会場名・会場費・別名は変わりません。${extra ? `\n\n${extra}` : ''}\n\nよろしいですか？（雛形は「元に戻す」で戻せます）`)) return;
-      // 雛形と会場情報を、1 回の更新で入れる
-      commit(templateFromFile(res.file, cur), added > 0 ? { addFacts: incoming } : undefined, cur);
+      if (!window.confirm(`${from}ファイルを、会場「${venueName || '（名称未設定）'}」の雛形として読み込みます。\nいまの雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）は、ファイルの内容に置き換わります。会場名・会場費・別名は変わりません。${extra ? `\n\n${extra}` : ''}${mapNote}\n\nよろしいですか？（雛形は「元に戻す」で戻せます）`)) return;
+      // 雛形と会場情報（と、会場図の画像）を、1 回の更新で入れる
+      const more: LayoutChangeExtra = { ...(added > 0 ? { addFacts: incoming } : {}), ...(newMap ? { map: newMap } : {}) };
+      commit(templateFromFile(res.file, cur, takeMap), Object.keys(more).length > 0 ? more : undefined, cur);
       setSel(null);
       return;
     }
     if (res.file.kind === 'venue-template') {
       // 会場の雛形のファイルを、案件に読み込む:「会場雛形を読み込み直す」と同じ扱いにする
       // （会場のものだけを置き換える。パーツ・区画・動線・未確認事項は残す。レイアウトとして読み込むと、パーツがすべて消えてしまう）
-      const tpl = templateFromFile(res.file, emptyLayout());
-      if (!window.confirm(`${from}会場の雛形のファイルを、この案件に読み込みます。\n周辺環境のうち会場のもの（いま ${venueEnv(cur.env).length} 個）・図面サイズ・寸法の確認状況が、ファイルの内容（周辺環境 ${n.venueEnv} 個）に置き換わります。\nパーツ（${cur.items.length} 個）と、この案件の区画・動線（${cur.env.filter((e) => isEventEnv(e.kind)).length} 個）は、そのまま残ります。未確認事項は、ファイルにあって、この案件に無い行だけを足します。\n\nよろしいですか？（「元に戻す」で戻せます）`)) return;
+      const tpl = templateFromFile(res.file, emptyLayout(), takeMap);
+      if (!window.confirm(`${from}会場の雛形のファイルを、この案件に読み込みます。\n周辺環境のうち会場のもの（いま ${venueEnv(cur.env).length} 個）・図面サイズ・寸法の確認状況が、ファイルの内容（周辺環境 ${n.venueEnv} 個）に置き換わります。\nパーツ（${cur.items.length} 個）と、この案件の区画・動線（${cur.env.filter((e) => isEventEnv(e.kind)).length} 個）は、そのまま残ります。未確認事項は、ファイルにあって、この案件に無い行だけを足します。${mapNote}\n\nよろしいですか？（「元に戻す」で戻せます）`)) return;
+      if (newMap) now.onSetMap?.(newMap);
       commit(applyTemplate(cur, tpl), undefined, cur);
       setSel(null);
       return;
     }
-    const plan = planLayoutImport(res.file, now.partTypes);
+    const plan = planLayoutImport(res.file, now.partTypes, takeMap);
     const parts = plan.newParts.length > 0
       ? `\n\nパーツマスタに無いパーツ ${plan.newParts.length} 種類（${plan.newParts.slice(0, 4).map((x) => x.name).join('、')}${plan.newParts.length > 4 ? ' ほか' : ''}）を、単価 0 円で足します（名称は、表示名と寸法から付けます。パーツマスタで直せます）。`
       : '';
-    if (!window.confirm(`${from}ファイルを、この案件のレイアウトとして読み込みます。\nいまの配置（周辺環境 ${cur.env.length} 個・パーツ ${cur.items.length} 個）は、ファイルの内容（周辺環境 ${n.venueEnv + n.zones} 個・パーツ ${n.items} 個）に置き換わります。\n図面サイズ・タイトル下の注記・未確認事項・提出用の体裁（寸法の確認状況を含む）も、ファイルの内容になります。${parts}\n\nよろしいですか？（配置は「元に戻す」で戻せます。足したパーツは、パーツマスタに残ります）`)) return;
+    if (!window.confirm(`${from}ファイルを、この案件のレイアウトとして読み込みます。\nいまの配置（周辺環境 ${cur.env.length} 個・パーツ ${cur.items.length} 個）は、ファイルの内容（周辺環境 ${n.venueEnv + n.zones} 個・パーツ ${n.items} 個）に置き換わります。\n図面サイズ・タイトル下の注記・未確認事項・提出用の体裁（寸法の確認状況を含む）も、ファイルの内容になります。${parts}${mapNote}\n\nよろしいですか？（配置は「元に戻す」で戻せます。足したパーツは、パーツマスタに残ります）`)) return;
+    if (newMap) now.onSetMap?.(newMap);
     if (plan.newParts.length > 0) now.onAddPartTypes?.(plan.newParts);
     commit(applyLayoutImport(cur, plan), undefined, cur);
     setSel(null);
   };
+
+  // ── 会場図（背景の画像）の取り込み・置き方（Version 6.5） ──
+  const mapFileRef = useRef<HTMLInputElement>(null);
+  const venueLabel = `会場「${venueName || '（名称未設定）'}」`;
+  /**
+   * 会場図の画像を、会場マスタの行に入れる・消す（null）。置き方（next）と、同じ 1 回の操作で入れる。
+   * 雛形の編集では、雛形と画像が同じ行にあるので、1 回の更新にまとめる（別々に更新すると、「この端末だけのデータ」では、後の更新が、前の更新を消す）
+   */
+  const putMap = (m: VenueMap | null, next: Layout, base: Layout) => {
+    const now = live.current;
+    if (now.busy) return;
+    if (mode === 'template') {
+      if (next === base) now.onChange(base, { map: m });
+      else commit(next, { map: m }, base);
+      return;
+    }
+    now.onSetMap?.(m);
+    commit(next, undefined, base);
+  };
+  const pickMap = () => { if (!busy && !importing) mapFileRef.current?.click(); };
+  /**
+   * 狭い画面で、会場図の位置合わせを始めるときに、図を、画面に出す（図が、半分も見えていないときだけ。図の上端を、固定の見出しの下に合わせる）。
+   * 「会場図」の欄は、図の下にある。そこから始めると、敷いた会場図も、位置合わせの案内も、画面の外で、何が起きたかが分からない。
+   * 図のそばの「追加」の欄から始めたときは、図が見えているので、送らない（押した所が、指の下から動かないように）
+   */
+  const toFigure = () => {
+    const el = canvasRef.current, svg = svgRef.current;
+    if (!compact || !el || !svg) return;
+    const r = svg.getBoundingClientRect(), top = stickyBottom();
+    const seen = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, top);
+    if (r.height > 0 && seen >= r.height / 2) return;
+    tapAnchor.current = null;                                // 押した所を指の下に保つ処理（noteTap）とは、取り合わない
+    window.scrollTo(window.scrollX, Math.max(0, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 4));
+  };
+  /** 写真・画像を選んだ: 保存できる大きさの画像にして、会場図として取り込む。図面の中に、いっぱいに置き、位置を直せる状態にする */
+  const importMap = async (ev: ChangeEvent<HTMLInputElement>) => {
+    const picked = ev.target.files?.[0];
+    ev.target.value = '';                                   // 同じファイルを続けて選べるようにする
+    if (!picked || busy || importing) return;
+    setImporting(true);
+    let m: VenueMap;
+    try { m = await fileToMap(picked); } catch (err) { alert(err instanceof Error ? err.message : '画像を取り込めませんでした。'); return; } finally { setImporting(false); }
+    // ここから下は、画像を読み終えた時点の最新の内容に対して行う（読む間に届いた変更を、消さない）
+    const now = live.current;
+    if (now.busy || !(mode === 'template' || now.onSetMap)) return;
+    const cur = now.layout;
+    if (now.map && now.map.id !== m.id
+      && !window.confirm(`${venueLabel}の会場図を、選んだ画像に置き換えます。\nこの会場の、ほかのレイアウトの背景も、この画像になります（位置・大きさは、それぞれのレイアウトで、合わせ直してください）。置き換えた画像は「元に戻す」では戻りません。\n\nよろしいですか？`)) return;
+    // 画像を読む間に、図の上で始めた操作（なぞっている途中のもの）は、やめる（離したときに、読む前の内容で確定して、いま敷く会場図を、消さないように）
+    endGesture();
+    wantSel.current = { type: 'bg' };
+    setSel(null);
+    setMapOpen(true);
+    putMap(m, { ...cur, bg: fitBg(cur, m, cur.bg) }, cur);
+    toFigure();
+  };
+  /** 会場にある会場図を、この図に敷く（図面の中に、いっぱいに置く） */
+  const placeMap = () => {
+    if (!map || busy) return;
+    wantSel.current = { type: 'bg' };
+    commit({ ...layout, bg: fitBg(layout, map, layout.bg) });
+    toFigure();
+  };
+  /** 会場図を、会場から消す（この図の置き方も、外す） */
+  const removeMap = () => {
+    if (!map || busy) return;
+    if (!window.confirm(`${venueLabel}の会場図（画像）を削除します。\nこの会場の、ほかのレイアウトの背景からも、消えます。削除した画像は「元に戻す」では戻りません。\n\nよろしいですか？`)) return;
+    const cur = live.current.layout;
+    const { bg: _bg, ...rest } = cur;
+    setSel(null);
+    putMap(null, cur.bg ? rest : cur, cur);
+  };
+  const bg = layout.bg;
+  /**
+   * いまの画像のものに直した置き方。画像を置き換えたあとの、同じ会場の、ほかのレイアウトでは、保存してある置き方が、前の画像のもののまま
+   * （枠の縦横比・縮尺を合わせた印）。図には、直した形で出る（domain/layout.ts の matchBg）。この図の置き方を変えるときは、先に、その形に直してから変える
+   */
+  const bgFit = bg && map ? matchBg(bg, map) : bg;
+  /** 保存してある置き方が、前の画像のもののままか（合わせ直すように、案内する） */
+  const mapStale = !!bg && bgFit !== bg;
+  const fitted = (l: Layout): Layout => (l.bg && bgFit && l.bg === bg && bgFit !== bg ? { ...l, bg: bgFit } : l);
+  const setBg = (patch: Partial<LayoutBg>) => commit(updateBg(fitted(layout), patch));
+  /** 会場図の位置を直す（図に出ていなければ、先に、出す） */
+  const startAdjust = () => {
+    if (!map || !bg || busy) return;
+    setMapOpen(true);
+    toFigure();
+    // 置き方が、前の画像のもののままのとき（画像を置き換えたあとの、ほかのレイアウト）は、いまの画像のものに直してから、位置を合わせる
+    if (bg.hidden || bgFit !== bg) { wantSel.current = { type: 'bg' }; commit(updateBg(fitted(layout), { hidden: false })); return; }
+    setSel({ type: 'bg' });
+  };
+  /** この図の置き方を、会場の雛形にも保存できるか（案件。図面サイズが、雛形と同じ・置き方が、雛形のものと違う） */
+  const sameSizeAsTemplate = !!venueTemplate && venueTemplate.width === layout.width && venueTemplate.height === layout.height;
+  const canSaveBg = mode === 'project' && !!onSaveBgToTemplate && !!map && !!bg && sameSizeAsTemplate && !sameBg(bg, venueTemplate?.bg);
+  /** 位置合わせを終える（固定する）。案件では、置き方が、会場の雛形のものと違えば、雛形にも保存するかを聞く（次にこの会場で作る図に、同じ置き方で敷けるように） */
+  const lockBg = () => {
+    setSel(null);
+    if (canSaveBg && bg && window.confirm(`会場図を固定しました。\n\nこの置き方（位置・大きさ・濃さ）を、${venueLabel}の雛形にも保存しますか？\n「OK」: 次にこの会場で作る図にも、同じ置き方で敷かれます。\n「キャンセル」: この図だけに使います（あとで、「会場図」の欄から保存できます）。`)) onSaveBgToTemplate?.(bg);
+  };
+  /** 会場図の位置・幅・傾きを、数値で決める（確定は、いちばん新しい図に対して行う。typePos と同じ） */
+  const typeBg = (key: 'x' | 'y' | 'w' | 'angle', v: string) => {
+    const n = typedNum(v);
+    const cur = live.current.layout;
+    if (n === null || !cur.bg) return;
+    const next = key === 'x' ? moveBg(cur, n - cur.bg.x, 0)
+      : key === 'y' ? moveBg(cur, 0, n - cur.bg.y)
+      : key === 'w' ? (n > 0 ? scaleBg(cur, n / cur.bg.w, 'corner') : cur)
+      : updateBg(cur, { angle: normAngle(n, 360) });
+    commit(next, undefined, cur);
+  };
+  // ── 縮尺合わせ: 図の上で、実際の長さが分かる 2 点を指して、その長さを入れる ──
+  const addCalibPoint = (at: { clientX: number; clientY: number }) => {
+    const p = toSvg(at.clientX, at.clientY);
+    if (!calib || calib.length !== 1) { setCalib([p]); return; }
+    const pts = [calib[0], p];
+    setCalib(pts);
+    // 2 点目の印を描いてから、長さを聞く
+    window.setTimeout(() => askCalibLength(pts), 80);
+  };
+  const askCalibLength = (pts: { x: number; y: number }[]) => {
+    const again = (message: string) => { alert(message); setCalib([]); };
+    const shown = Math.round(Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+    const v = window.prompt(`指した 2 点の間の、実際の長さを、cm で入力してください（例: 5m なら 500）。\nいまの図では、${shown}cm です。`);
+    if (v === null) { setCalib([]); return; }             // 取りやめ: もう一度、指せる
+    const real = Number(v.normalize('NFKC').replace(/[,\s]/g, '').replace(/cm$/i, ''));
+    if (!Number.isFinite(real) || real <= 0) { again('長さを、数字で入力してください（cm）。もう一度、2 点を指してください。'); return; }
+    const cur = live.current.layout;
+    const next = map ? calibrateBg(cur, pts[0], pts[1], real, map.id) : cur;
+    if (next === cur) { again('縮尺を合わせられませんでした（2 点が近すぎるか、会場図が、極端な大きさになります）。離れた 2 点を指して、もう一度お試しください。'); return; }
+    commit(next, undefined, cur);
+    setCalib(null);
+  };
+
   /** 版の状態の説明（ツールバー） */
   const versionNote = (): string => {
     if (state.status === 'issued') return `（出力済み・編集すると V${nextVersion(layout)} になります）`;
@@ -732,11 +1068,22 @@ export default function LayoutEditor({
 
   // ── 選択中のもの（パーツ・周辺環境）への操作: 微調整・回転・複製・大きさ（スマホで、数値を打たずに済むように） ──
   const selEnv = sel?.type === 'env' ? layout.env.find((e) => e.id === sel.id) : undefined;
+  /** 周辺環境の呼び名（種別と、表示名） */
+  const envName = (e: EnvElement) => `${KIND_LABEL[e.kind]}${e.label ? `「${e.label.replace(/\n/g, ' ')}」` : ''}`;
+  /** 「これを選ぶ」の案内を出す相手（「パーツ配置」で、何も選んでいない間だけ。消えた要素・区画などでなくなった要素には、出さない） */
+  const offerEnv = offer && !sel && layer === 'parts' ? layout.env.find((e) => e.id === offer && isAreaEnv(e.kind)) : undefined;
+  /** 「これを選ぶ」: 「周辺環境（雛形）」に切り替えて、選ぶ（そのまま、動かす・● で大きさを変える・帯で複製や削除ができる） */
+  const takeOffer = () => {
+    if (!offerEnv || busy) return;
+    setLayer('env');
+    setSel({ type: 'env', id: offerEnv.id });
+  };
   /** 1 回で動かす量（cm）＝吸着の設定。吸着なしのときは 1cm */
   const step = Math.max(grid, 1);
   const nudge = (dx: number, dy: number) => {
     if (!sel) return;
     if (sel.type === 'item') commit(moveItems(layout, sel.ids, dx * step, dy * step, partTypes, 0));
+    else if (sel.type === 'bg') commit(moveBg(layout, dx * step, dy * step));
     else commit(moveEnvSel(layout, sel.id, dx * step, dy * step, 0), undefined, layout, true);
   };
   // ── 位置・大きさを、数値で決める（Version 6.3・Issue #107。「＋」を連打せずに済むように） ──
@@ -774,6 +1121,19 @@ export default function LayoutEditor({
     const cur = live.current.layout;
     commit(sizeEnv(cur, id, side === 'w' ? { w: n } : { h: n }), undefined, cur);
   };
+  // ── 傾き（Version 6.5）: 45° ずつ・数値で。枠の中心が軸。パーツは、選択枠のとおり（グループを選んでいれば、並びを保って、まとめて回す） ──
+  const turn45 = () => {
+    if (!sel || sel.type === 'bg') return;
+    commit(sel.type === 'item' ? turnItems(layout, sel.ids, 45, partTypes) : turnEnv(layout, sel.id, 45));
+  };
+  /** 傾きを、数値で決める（度。0 以上 180 未満にそろえる）。相手・確定の決まりは、typePos と同じ */
+  const typeAngle = (target: { type: 'item' | 'env'; id: string }, v: string) => {
+    const n = typedNum(v);
+    if (n === null) return;
+    const cur = live.current.layout;
+    if (target.type === 'item') commit(setItemsAngle(cur, dragSet(cur, target.id), target.id, n, live.current.partTypes), undefined, cur);
+    else commit(setEnvAngle(cur, target.id, n), undefined, cur);
+  };
 
   // ── 図のそばの「追加」の欄（Version 6.3・Issue #107） ──
   /**
@@ -791,6 +1151,20 @@ export default function LayoutEditor({
   /** 拡大の説明（PC では、拡大縮小の欄の中。スマホの幅では、図の下） */
   const zoomHint = view ? '何もない所をなぞると、表示が動きます（2 本の指でも動かせます）' : '2 本の指でも拡大できます';
   const quickKinds = mode === 'project' ? [...QUICK_EVENT, ...QUICK_VENUE] : QUICK_VENUE;
+  /** 「会場図」の欄へ送る（開いて、画面の上に合わせる） */
+  const toMapPanel = () => {
+    setMapOpen(true);
+    const el = canvasRef.current?.parentElement?.querySelector('.panel--map');
+    if (el) window.scrollTo(window.scrollX, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 6);
+  };
+  const quickMapLabel = importing ? '取り込み中…' : !canMap || !map ? '会場図を取り込む' : !bg ? '会場図を敷く' : adjusting ? '会場図を固定' : '会場図を直す';
+  const quickMap = () => {
+    if (!canMap) toMapPanel();
+    else if (!map) pickMap();
+    else if (!bg) placeMap();
+    else if (adjusting) lockBg();
+    else startAdjust();
+  };
   const quickAdd = (
     <div className="quickadd" data-testid="quickadd">
       {mode === 'project' && (
@@ -816,6 +1190,8 @@ export default function LayoutEditor({
               className={[isEventEnv(kind) ? 'quickadd__event' : '', mode === 'project' && kind === QUICK_VENUE[0] ? 'quickadd__sep' : ''].join(' ').trim() || undefined}
             >{QUICK_LABEL[kind]}</button>
           ))}
+          {/* 会場図（背景の画像）: 無ければ取り込む・あれば、位置を直す（位置を直している間は、固定する）。会場の無い案件では、「会場図」の欄で、わけを伝える */}
+          <button onClick={quickMap} disabled={importing} className="quickadd__map quickadd__sep" data-testid="quick-map" aria-label={quickMapLabel}>{quickMapLabel}</button>
         </div>
       </div>
     </div>
@@ -825,7 +1201,7 @@ export default function LayoutEditor({
   const inZone = selEnv?.kind === 'zone'
     ? (zoneKeep.current?.id === selEnv.id ? zoneKeep.current.contents : zoneContents(layout, selEnv.id, partTypes)) : null;
   const duplicate = () => {
-    if (!sel || busy) return;
+    if (!sel || busy || sel.type === 'bg') return;
     if (sel.type === 'item') {
       const r = duplicateItems(layout, sel.ids, partTypes);
       if (r.ids.length === 0) return;
@@ -843,7 +1219,8 @@ export default function LayoutEditor({
   /** 選択中のものの範囲（「選択を拡大」に使う） */
   const selBox = sel?.type === 'item'
     ? (() => { const its = layout.items.filter((i) => sel.ids.includes(i.id)); return its.length > 0 ? bbox(its, partTypes) : null; })()
-    : selEnv ? { x: selEnv.x, y: selEnv.y, w: selEnv.w, h: selEnv.h } : null;
+    : selEnv ? boundsOf(selEnv, selEnv.angle)
+    : adjusting && bg ? boundsOf(bg, bg.angle, 360) : null;
   /** グループを回せるか（回した形が、図面に入らないときは、回さない＝同じレイアウトが返る） */
   const canRotateGroup = !!selGroup && sel?.type === 'item' && rotateItems(layout, sel.ids, partTypes) !== layout;
   const nudgePad = (
@@ -855,16 +1232,128 @@ export default function LayoutEditor({
       <button onClick={() => nudge(1, 0)} aria-label="右へ動かす">→</button>
     </div>
   );
+  // ── 会場図の位置合わせ（「選択中」の欄に出す。図のすぐ下） ──
+  const bgAdjust = adjusting && bg ? (calib ? (
+    <>
+      <div className="panel__hint panel__hint--strong" data-testid="calib-hint">
+        縮尺合わせ: 図の上で、実際の長さが分かる 2 点（区画の端から端・柱から柱 など）を、順に押してください（{Math.min(calib.length, 2)}/2）。図を拡大してから押すと、正確に指せます。
+      </div>
+      <div className="panel__btns"><button onClick={() => setCalib(null)} data-testid="calib-cancel">縮尺合わせをやめる</button></div>
+    </>
+  ) : (
+    <>
+      <div className="panel__row">会場図（背景の画像）
+        <span className="panel__dim" data-testid="bg-size">位置 X {Math.round(bg.x)} / Y {Math.round(bg.y)}・{Math.round(bg.w)}×{Math.round(bg.h)}cm{bg.angle ? `・傾き ${bg.angle}°` : ''}</span>
+      </div>
+      <div className="numrow" data-testid="bg-pos">
+        <span className="numrow__label">位置(cm)</span>
+        <SelNum key="bg:x" label="X" name="会場図の位置 X（cm）" value={bg.x} pending={pendingNum} testid="bg-x" zeroBlank onCommit={(v) => typeBg('x', v)} />
+        <SelNum key="bg:y" label="Y" name="会場図の位置 Y（cm）" value={bg.y} pending={pendingNum} testid="bg-y" zeroBlank onCommit={(v) => typeBg('y', v)} />
+      </div>
+      <div className="numrow" data-testid="bg-dim">
+        <span className="numrow__label">幅(cm)・傾き(°)</span>
+        <SelNum key="bg:w" label="幅" name="会場図の幅（cm）" value={bg.w} pending={pendingNum} testid="bg-w" onCommit={(v) => typeBg('w', v)} />
+        <SelNum key="bg:a" label="傾き" name="会場図の傾き（度）" value={bg.angle ?? 0} pending={pendingNum} testid="bg-angle" zeroBlank onCommit={(v) => typeBg('angle', v)} />
+      </div>
+      {nudgePad}
+      <div className="nudge" data-testid="bg-sizer">
+        <span className="nudge__label">大きさ・向き</span>
+        <button onClick={() => commit(scaleBg(layout, 1 / BG_ZOOM))} aria-label="会場図を小さくする">縮小</button>
+        <button onClick={() => commit(scaleBg(layout, BG_ZOOM))} aria-label="会場図を大きくする">拡大</button>
+        <button onClick={() => commit(turnBg(layout, 90))} aria-label="会場図を 90° 回す">⟳ 90°</button>
+      </div>
+      <div className="panel__btns">
+        <button className="primary" onClick={lockBg} data-testid="bg-lock">固定する</button>
+        <button onClick={() => setCalib([])} data-testid="bg-calibrate">縮尺を合わせる（2 点を指す）</button>
+        {map && <button onClick={() => commit({ ...layout, bg: fitBg(layout, map, bg) })} data-testid="bg-fit">図面に合わせる</button>}
+      </div>
+      <div className="panel__hint" data-testid="bg-adjust-hint">図の上で、会場図をドラッグすると動きます。右下の ● で、大きさを変えられます（縦横比は、そのまま）。位置を直している間は、備品・周辺環境は、動きません。合わせ終えたら、「固定する」を押してください。</div>
+    </>
+  )) : null;
+  // ── 「会場図（背景の画像）」の欄 ──
+  const mapStatus = !canMap ? '会場が未選択' : !map ? '未設定' : !bg ? 'この図には未使用' : adjusting ? '位置合わせ中' : bg.hidden ? '非表示' : '固定中';
+  const fade = (d: number) => { if (bg) setBg({ opacity: Math.round(Math.min(1, Math.max(BG_MIN_OPACITY, bg.opacity + d)) * 10) / 10 }); };
+  const mapPanel = (
+    <details className={`panel panel--map${bg ? ' is-laid' : ''}`} data-testid="map-panel" open={mapOpen || adjusting} onToggle={(e) => setMapOpen(e.currentTarget.open)}>
+      <summary className="panel__title">会場図（背景の画像）<span className="tag" data-testid="map-status">{mapStatus}</span></summary>
+      {!canMap ? (
+        <>
+          <div className="panel__hint" data-testid="map-need-venue-hint">会場図は、会場ごとに保存して、その会場のレイアウトで、くり返し使います。先に、「基本情報」で会場を選ぶか、会場を登録してください。</div>
+          {onNeedVenue && <div className="panel__btns"><button onClick={onNeedVenue} data-testid="map-need-venue">会場を登録する</button></div>}
+        </>
+      ) : !map ? (
+        <>
+          <div className="panel__btns"><button className="primary" onClick={pickMap} disabled={busy || importing} data-testid="map-import">{importing ? '取り込み中…' : '写真・画像を取り込む'}</button></div>
+          <div className="panel__hint">施設のフロアマップ・会場図の画像を、図の下に敷いて、その上に、ブースを作れます。画像は、{venueLabel}に保存され、この会場のレイアウトで、くり返し使えます。PDF は、画面に表示して、スクリーンショット（画像）にしてから、取り込んでください。</div>
+        </>
+      ) : !bg ? (
+        <>
+          <div className="panel__hint">{venueLabel}には、会場図があります（この図には、まだ敷いていません）。</div>
+          <div className="panel__btns">
+            <button className="primary" onClick={placeMap} disabled={busy} data-testid="map-place">この図に敷く</button>
+            <button onClick={pickMap} disabled={busy || importing} data-testid="map-replace">{importing ? '取り込み中…' : '画像を置き換える'}</button>
+            <button onClick={removeMap} disabled={busy} data-testid="map-remove">会場図を削除</button>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="panel__btns">
+            {adjusting
+              ? <button className="primary" onClick={lockBg} data-testid="map-lock">固定する</button>
+              : <button onClick={startAdjust} disabled={busy} data-testid="map-adjust">位置・大きさを直す</button>}
+          </div>
+          {mapStale && !adjusting && <div className="panel__hint" data-testid="map-stale">会場の画像が、置き換わっています。この図での位置・大きさは、前の画像に合わせたままです。「位置・大きさを直す」で、合わせ直してください。</div>}
+          <label className="panel__row panel__row--check">
+            <input type="checkbox" checked={!bg.hidden} data-testid="map-show" onChange={(e) => setBg({ hidden: !e.target.checked })} />図に表示する
+          </label>
+          <div className="nudge" data-testid="map-fade">
+            <span className="nudge__label">濃さ <b data-testid="map-opacity">{Math.round(bg.opacity * 100)}%</b></span>
+            <button onClick={() => fade(-BG_FADE)} disabled={bg.opacity <= BG_MIN_OPACITY} aria-label="会場図を薄くする">薄く</button>
+            <button onClick={() => fade(BG_FADE)} disabled={bg.opacity >= 1} aria-label="会場図を濃くする">濃く</button>
+          </div>
+          <label className="panel__row panel__row--check">
+            <input type="checkbox" checked={!bg.noPrint} data-testid="map-print" onChange={(e) => setBg({ noPrint: !e.target.checked })} />PDF・画像の出力に入れる
+          </label>
+          <label className="panel__row panel__row--check">
+            <input type="checkbox" checked={!!bgFit?.scaled} data-testid="map-scaled" onChange={(e) => setBg({ scaled: e.target.checked ? map?.id : undefined })} />縮尺は、合っている（実際の寸法どおり）
+          </label>
+          <div className="panel__hint" data-testid="map-scale-hint">
+            {bgFit?.scaled
+              ? '縮尺を合わせた会場図として扱います（大きさを変えると、この印は外れます）。'
+              : `縮尺を合わせていない会場図は、配置イメージとして扱います${bg.noPrint ? '' : '（出力する図に「背景の会場図は参考です（縮尺は未確認）」と入ります）'}。実際の長さが分かる所があれば、「位置・大きさを直す」→「縮尺を合わせる」で、合わせられます。`}
+          </div>
+          {mode === 'project' && (
+            canSaveBg
+              ? <div className="panel__btns"><button onClick={() => bgFit && onSaveBgToTemplate?.(bgFit)} data-testid="map-save-template">この置き方を、会場の雛形にも保存</button></div>
+              : onSaveBgToTemplate && (
+                <div className="panel__hint" data-testid="map-template-hint">
+                  {sameSizeAsTemplate
+                    ? '会場の雛形にも、同じ置き方で保存してあります（次にこの会場で作る図にも、同じ置き方で敷かれます）。'
+                    : '図面サイズが、会場の雛形と違います。この置き方を雛形にも保存するには、「周辺環境（雛形）」の「この周辺環境を会場雛形として保存」を使ってください。'}
+                </div>
+              )
+          )}
+          <div className="panel__btns">
+            <button onClick={pickMap} disabled={busy || importing} data-testid="map-replace">{importing ? '取り込み中…' : '画像を置き換える'}</button>
+            <button onClick={removeMap} disabled={busy} data-testid="map-remove">会場図を削除</button>
+          </div>
+          <div className="panel__hint">画像は、{venueLabel}に保存しています（1 会場に 1 枚。置き換え・削除は、この会場の、ほかのレイアウトにも反映されます）。置き方・濃さ・表示は、レイアウトごとです。</div>
+        </>
+      )}
+      <input ref={mapFileRef} type="file" accept="image/*,application/pdf,.pdf" style={{ display: 'none' }} onChange={importMap} data-testid="map-input" />
+    </details>
+  );
   const selPanel = (
     <div className="panel panel--sel">
-      <div className="panel__title">{layer === 'parts' ? '選択中のパーツ' : '選択中の周辺環境'}</div>
-      {selItem && sel?.type === 'item' ? (
+      <div className="panel__title">{selItem ? '選択中のパーツ' : selEnv ? '選択中の周辺環境' : adjusting ? '会場図の位置合わせ' : layer === 'parts' ? '選択中のパーツ' : '選択中の周辺環境'}</div>
+      {adjusting && bg ? bgAdjust : selItem && sel?.type === 'item' ? (
         <>
           <div className="panel__row">{partTypes.find((t) => t.id === selItem.partTypeId)?.name ?? '（削除済みの種別）'}
             {selGroup && <span className="tag">グループ: {selGroup.name}</span>}
             <span className="panel__dim">
               位置 X {Math.round(selItem.x)} / Y {Math.round(selItem.y)}・
               {(() => { const s = itemSize(selItem, partTypes.find((t) => t.id === selItem.partTypeId)); return `${s.w}×${s.h}cm`; })()}
+              {selItem.angle ? `・傾き ${selItem.angle}°` : ''}
             </span>
           </div>
           <label className="panel__row">表示名
@@ -878,9 +1367,14 @@ export default function LayoutEditor({
             <SelNum key={`x:${selItem.id}`} label="X" name="位置 X（cm）" value={selItem.x} pending={pendingNum} testid="sel-x" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'x', v)} />
             <SelNum key={`y:${selItem.id}`} label="Y" name="位置 Y（cm）" value={selItem.y} pending={pendingNum} testid="sel-y" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'y', v)} />
           </div>
+          <div className="numrow numrow--one" data-testid="sel-angle-row">
+            <span className="numrow__label">傾き(°)</span>
+            <SelNum key={`a:${selItem.id}`} label="角度" name="傾き（度）" value={selItem.angle ?? 0} pending={pendingNum} testid="sel-angle" zeroBlank onCommit={(v) => typeAngle({ type: 'item', id: selItem.id }, v)} />
+          </div>
           {nudgePad}
           <div className="panel__btns">
             <button onClick={() => commit(rotateItem(layout, selItem.id, partTypes))}>⟳ 90°回転</button>
+            <button onClick={turn45} data-testid="turn-45" aria-label={selGroup ? '選んだグループを 45° 傾ける' : '選んだパーツを 45° 傾ける'}>⟳ 45°</button>
             {selGroup && <button onClick={() => commit(rotateItems(layout, sel.ids, partTypes))} disabled={!canRotateGroup} data-testid="rotate-group">⟳ グループを回転</button>}
             <button onClick={duplicate} data-testid="duplicate">{selGroup ? 'グループを複製' : '複製'}</button>
             {selGroup && <button onClick={() => { commit(ungroup(layout, selGroup.id)); setSel(null); }}>グループ解除</button>}
@@ -890,12 +1384,12 @@ export default function LayoutEditor({
           </div>
           {selGroup && !canRotateGroup && <div className="panel__hint" data-testid="rotate-group-hint">グループを回した形が、図面に入らないため、回転できません。</div>}
           {selGroup && <div className="panel__hint">Delete キーは、選択枠のとおりグループごと削除します（Ctrl+Z で戻せます）。</div>}
-          <div className="panel__hint" data-testid="item-size-hint">位置（左上の角）は、「完了」（Enter）か、欄の外を押すと決まります。大きさは、パーツマスタの寸法です（1 台ごとには、変えられません）。</div>
+          <div className="panel__hint" data-testid="item-size-hint">位置（左上の角）・傾きは、「完了」（Enter）か、欄の外を押すと決まります。傾きは、枠の中心を軸に、時計回りの角度です（0〜179°。0 で、まっすぐ）。大きさは、パーツマスタの寸法です（1 台ごとには、変えられません）。</div>
         </>
       ) : selEnv ? (
         <>
           <div className="panel__row">{KIND_LABEL[selEnv.kind]}
-            <span className="panel__dim" data-testid="env-size">位置 X {Math.round(selEnv.x)} / Y {Math.round(selEnv.y)}・{selEnv.w}×{selEnv.h}cm</span>
+            <span className="panel__dim" data-testid="env-size">位置 X {Math.round(selEnv.x)} / Y {Math.round(selEnv.y)}・{selEnv.w}×{selEnv.h}cm{selEnv.angle ? `・傾き ${selEnv.angle}°` : ''}</span>
           </div>
           <label className="panel__row">表示名
             <input
@@ -913,7 +1407,11 @@ export default function LayoutEditor({
             <SelNum key={`w:${selEnv.id}`} label="幅" name="幅（cm）" value={selEnv.w} pending={pendingNum} testid="sel-w" onCommit={(v) => typeSize(selEnv.id, 'w', v)} />
             <SelNum key={`h:${selEnv.id}`} label="奥行" name="奥行（cm）" value={selEnv.h} pending={pendingNum} testid="sel-h" onCommit={(v) => typeSize(selEnv.id, 'h', v)} />
           </div>
-          <div className="panel__hint" data-testid="sel-num-hint">数値は、「完了」（Enter）か、欄の外を押すと決まります。位置は、左上の角です（図面 {layout.width}×{layout.height}cm の中に収めます）。</div>
+          <div className="numrow numrow--one" data-testid="sel-angle-row">
+            <span className="numrow__label">傾き(°)</span>
+            <SelNum key={`a:${selEnv.id}`} label="角度" name="傾き（度）" value={selEnv.angle ?? 0} pending={pendingNum} testid="sel-angle" zeroBlank onCommit={(v) => typeAngle({ type: 'env', id: selEnv.id }, v)} />
+          </div>
+          <div className="panel__hint" data-testid="sel-num-hint">数値は、「完了」（Enter）か、欄の外を押すと決まります。位置は、左上の角です（図面 {layout.width}×{layout.height}cm の中に収めます）。傾きは、枠の中心を軸に、時計回りの角度です（0〜179°）。図の上では、右下の ● をドラッグしても、大きさを変えられます。</div>
           {inZone && (
             <label className="panel__row panel__row--check">
               <input type="checkbox" checked={withContents} data-testid="zone-with-contents" onChange={(e) => { zoneKeep.current = null; setWithContents(e.target.checked); }} />
@@ -929,6 +1427,7 @@ export default function LayoutEditor({
             <button onClick={() => commit(resizeEnv(layout, selEnv.id, 0, step))} aria-label="奥行を長くする">奥行 ＋</button>
           </div>
           <div className="panel__btns">
+            <button onClick={turn45} data-testid="turn-45" aria-label="選んだ周辺環境を 45° 傾ける">⟳ 45°</button>
             <button onClick={duplicate} data-testid="duplicate">複製</button>
             <button onClick={() => commit(removeEnv(layout, selEnv.id))}>削除</button>
             <button onClick={() => setSel(null)} data-testid="deselect">選択を外す</button>
@@ -962,14 +1461,94 @@ export default function LayoutEditor({
           )}
         </>
       ) : (
-        <div className="panel__hint">
-          {layer === 'parts'
-            ? '図面上のパーツをクリックすると選択、ドラッグで移動できます。表示名の改行は「｜」。'
-            : '図面上の周辺環境をクリックすると選択、ドラッグで移動できます（指では、選んでから動かします）。名称・色・大きさを、ここで変えられます。'}
-        </div>
+        <>
+          {/* 広い画面では、「これを選ぶ」を、この欄に出す（狭い画面では、画面の下の帯に出す） */}
+          {offerEnv && !compact && (
+            <div className="panel__btns"><button onClick={takeOffer} data-testid="offer-select">{envName(offerEnv)}を選ぶ</button></div>
+          )}
+          <div className="panel__hint">
+            {mode === 'template'
+              ? '図の上のものを押すと選べます（指では、選んでから動かします）。右下の ● をドラッグすると、大きさを変えられます。'
+              : layer === 'parts'
+                ? '図の上のものを押すと選べます（備品は、そのままドラッグで移動）。会場区画・通路・区画は、何も選んでいないときに押すと、「選ぶ」ボタンが出ます（「周辺環境（雛形）」でも選べます）。表示名の改行は「｜」。'
+                : '図の上のものを押すと選べます（会場区画・通路・区画・備品も）。指では、選んでから動かします。右下の ● で、大きさを変えられます。'}
+          </div>
+        </>
       )}
     </div>
   );
+
+  // ── 選んだものへの操作を、画面の下に固定して出す（狭い画面。Version 6.4・Issue #107） ──
+  // 図を見たまま、回転・複製・削除・微調整ができるように（「選択中」の欄は、図の下にあり、iPhone では、図と同時に見えない）。
+  // 置くのは、ボタンだけ（入力欄は、置かない。iPhone では、画面に固定した入力欄は、キーボードに隠れる）。数値・名前は、「数値・名前」で、図の下の「選択中」の欄へ送る
+  const barName = selItem
+    ? (selGroup ? `グループ: ${selGroup.name}` : partTypes.find((t) => t.id === selItem.partTypeId)?.name ?? '（削除済みの種別）')
+    : selEnv ? envName(selEnv) : '';
+  const toSelPanel = () => {
+    const el = canvasRef.current?.parentElement?.querySelector('.panel--sel');
+    if (!el) return;
+    window.scrollTo(window.scrollX, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 6);
+  };
+  const selBar = compact && sel && (selItem || selEnv) ? (
+    <div className="selbar" data-testid="selbar" role="toolbar" aria-label="選んだものへの操作">
+      <span className="selbar__name" data-testid="selbar-name">{barName}</span>
+      <div className="selbar__btns">
+        {selItem && sel.type === 'item' && (
+          selGroup
+            ? <button onClick={() => commit(rotateItems(layout, sel.ids, partTypes))} disabled={!canRotateGroup} data-testid="bar-rotate" aria-label="選んだグループを 90° 回す">⟳ 回転</button>
+            : <button onClick={() => commit(rotateItem(layout, selItem.id, partTypes))} data-testid="bar-rotate" aria-label="選んだパーツを 90° 回す">⟳ 回転</button>
+        )}
+        <button onClick={turn45} data-testid="bar-turn45" aria-label="選んだものを 45° 傾ける">45°</button>
+        <button onClick={duplicate} data-testid="bar-duplicate" aria-label="選んだものを、もう 1 つ作る">複製</button>
+        {/* 選択枠のとおりに消す（グループを選んでいれば、グループごと。Delete キーと同じ。1 台だけ消すのは、「選択中」の欄の「この 1 台を削除」） */}
+        <button onClick={() => { if (sel.type !== 'bg') commit(sel.type === 'item' ? removeItems(layout, sel.ids) : removeEnv(layout, sel.id)); }} data-testid="bar-delete" aria-label={selGroup ? '選んだグループを消す' : '選んだものを消す'}>{selGroup ? 'グループ削除' : '削除'}</button>
+        <span className="selbar__sep" aria-hidden="true" />
+        <button onClick={() => nudge(-1, 0)} data-testid="bar-left" aria-label={`${step}cm 左へ`}>←</button>
+        <button onClick={() => nudge(0, -1)} data-testid="bar-up" aria-label={`${step}cm 上へ`}>↑</button>
+        <button onClick={() => nudge(0, 1)} data-testid="bar-down" aria-label={`${step}cm 下へ`}>↓</button>
+        <button onClick={() => nudge(1, 0)} data-testid="bar-right" aria-label={`${step}cm 右へ`}>→</button>
+        <span className="selbar__sep" aria-hidden="true" />
+        <button onClick={toSelPanel} data-testid="bar-detail" aria-label="数値・名前の欄へ">数値・名前</button>
+        <button onClick={() => setSel(null)} data-testid="bar-close" aria-label="選ぶのをやめる">✕</button>
+      </div>
+    </div>
+  ) : null;
+  // 会場図の位置合わせの帯（狭い画面）。図を見たまま、固定する・大きさ・向き・微調整ができるように。縮尺合わせの間は、次に押すものを伝える
+  const bgBar = compact && adjusting && bg ? (calib ? (
+    <div className="selbar selbar--offer" data-testid="bgbar" role="group" aria-label="会場図の縮尺合わせ">
+      <span className="selbar__name" data-testid="bgbar-name">{calib.length === 0 ? '縮尺合わせ: 1 点目を押す' : calib.length === 1 ? '縮尺合わせ: 2 点目を押す' : '縮尺合わせ: 長さを入力'}</span>
+      <div className="selbar__btns">
+        <button onClick={() => setCalib(null)} data-testid="bar-calib-cancel" aria-label="縮尺合わせをやめる">やめる</button>
+      </div>
+    </div>
+  ) : (
+    <div className="selbar" data-testid="bgbar" role="toolbar" aria-label="会場図の位置合わせ">
+      <span className="selbar__name" data-testid="bgbar-name">会場図</span>
+      <div className="selbar__btns">
+        <button className="primary" onClick={lockBg} data-testid="bar-bg-lock" aria-label="会場図を固定する（位置合わせを終える）">固定する</button>
+        <button onClick={() => commit(scaleBg(layout, 1 / BG_ZOOM))} data-testid="bar-bg-smaller" aria-label="会場図を小さくする">縮小</button>
+        <button onClick={() => commit(scaleBg(layout, BG_ZOOM))} data-testid="bar-bg-larger" aria-label="会場図を大きくする">拡大</button>
+        <button onClick={() => commit(turnBg(layout, 90))} data-testid="bar-bg-turn" aria-label="会場図を 90° 回す">⟳ 90°</button>
+        <span className="selbar__sep" aria-hidden="true" />
+        <button onClick={() => nudge(-1, 0)} data-testid="bar-left" aria-label={`${step}cm 左へ`}>←</button>
+        <button onClick={() => nudge(0, -1)} data-testid="bar-up" aria-label={`${step}cm 上へ`}>↑</button>
+        <button onClick={() => nudge(0, 1)} data-testid="bar-down" aria-label={`${step}cm 下へ`}>↓</button>
+        <button onClick={() => nudge(1, 0)} data-testid="bar-right" aria-label={`${step}cm 右へ`}>→</button>
+        <span className="selbar__sep" aria-hidden="true" />
+        <button onClick={toSelPanel} data-testid="bar-bg-detail" aria-label="数値・縮尺合わせの欄へ">数値・縮尺</button>
+      </div>
+    </div>
+  )) : null;
+  // 「これを選ぶ」の帯（狭い画面。何も選んでいないときに、会場区画・通路・区画の上を押した）。選んだものへの操作の帯と、同じ場所に出す
+  const offerBar = compact && !selBar && !bgBar && offerEnv ? (
+    <div className="selbar selbar--offer" data-testid="offerbar" role="group" aria-label="押した所にあるもの">
+      <span className="selbar__name" data-testid="offerbar-name">{envName(offerEnv)}</span>
+      <div className="selbar__btns">
+        <button className="primary" onClick={takeOffer} data-testid="offer-select" aria-label={`${envName(offerEnv)}を選ぶ（動かす・大きさを変える）`}>これを選ぶ</button>
+        <button onClick={() => setOffer(null)} data-testid="offer-close" aria-label="選ばずに閉じる">✕</button>
+      </div>
+    </div>
+  ) : null;
 
   const envCols: Col<EnvElement>[] = [
     { key: 'kind', title: '種別', width: 80, get: (e) => KIND_LABEL[e.kind] },
@@ -979,6 +1558,7 @@ export default function LayoutEditor({
     { key: 'y', title: 'Y', width: 64, type: 'number', get: (e) => e.y, set: (e, v) => ({ ...e, y: n0(v) }) },
     { key: 'w', title: '幅', width: 64, type: 'number', get: (e) => e.w, set: (e, v) => ({ ...e, w: n0(v) }), warn: (e) => (e.w <= 0 ? '幅が 0 以下です' : undefined) },
     { key: 'h', title: '奥行', width: 64, type: 'number', get: (e) => e.h, set: (e, v) => ({ ...e, h: n0(v) }), warn: (e) => (e.h <= 0 ? '奥行が 0 以下です' : undefined) },
+    { key: 'angle', title: '傾き°', width: 56, type: 'number', get: (e) => e.angle ?? 0, set: (e, v) => withAngle(e, n0(v)) },
     {
       key: 'tone', title: '色', width: 76, type: 'select', get: (e) => e.tone ?? '',
       options: [{ value: 'gray', label: 'グレー' }, { value: 'purple', label: '紫' }, { value: 'green', label: '緑' }, { value: 'orange', label: '橙/茶' },
@@ -993,7 +1573,7 @@ export default function LayoutEditor({
   ];
 
   return (
-    <div className="editor" tabIndex={0} onKeyDown={onKey}>
+    <div className={`editor${selBar || bgBar || offerBar ? ' editor--bar' : ''}`} tabIndex={0} onKeyDown={onKey}>
       <div className="toolbar" ref={barRef}>
         {mode === 'project' && (
           <div className="seg">
@@ -1067,6 +1647,7 @@ export default function LayoutEditor({
               </table>
 
               {selPanel}
+              {mapPanel}
             </>
           ) : (
             <>
@@ -1100,6 +1681,7 @@ export default function LayoutEditor({
               <div className="panel__hint">下の表で名称・位置・サイズを編集できます。図面上でドラッグしても動かせます。上にある行ほど奥に描かれます。</div>
             </div>
             {selPanel}
+            {mapPanel}
             </>
           )}
 
@@ -1167,8 +1749,8 @@ export default function LayoutEditor({
             </div>
             <div className="panel__hint" data-testid="file-hint">
               {mode === 'project'
-                ? 'ファイルには、図に出るもの（配置・表示名・注記・未確認事項・体裁）と、パーツの寸法・区分だけが入ります。パーツマスタの名称・単価・保有数、案件名・会期、会場費・会場のメモ・別名は入りません。'
-                : 'ファイルには、雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）と、下の「会場情報」（項目・内容・根拠・出典・確認日）が入ります。会場費・会場のメモ・別名は入りません。会場情報の「出典・メモ」も入るので、人に渡すときは、内容を確かめてください。'}
+                ? 'ファイルには、図に出るもの（配置・表示名・注記・未確認事項・体裁）と、パーツの寸法・区分だけが入ります。この図に会場図（背景の画像）を敷いているときは、その画像と置き方も入ります。パーツマスタの名称・単価・保有数、案件名・会期、会場費・会場のメモ・別名は入りません。'
+                : 'ファイルには、雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）と、下の「会場情報」（項目・内容・根拠・出典・確認日）、会場図（背景の画像。あれば）が入ります。会場費・会場のメモ・別名は入りません。会場情報の「出典・メモ」も入るので、人に渡すときは、内容を確かめてください。'}
             </div>
             {mode === 'project' && layout.issued.length > 0 && (
               <div className="panel__hint">出力履歴: {layout.issued.map((v) => `V${v.version}（${v.issuedAt}）`).join('、')}</div>
@@ -1194,7 +1776,10 @@ export default function LayoutEditor({
             stamp={mode === 'project' ? `作成日 ${stampDate}` : undefined}
             selectedItemIds={sel?.type === 'item' ? sel.ids : []}
             selectedEnvId={sel?.type === 'env' ? sel.id : null}
-            onItemDown={layer === 'parts' ? onItemDown : undefined} onEnvDown={layer === 'env' ? onEnvDown : undefined} onBackgroundDown={onBackgroundDown}
+            // 会場図の位置を直している間は、備品・周辺環境を、押せなくする（会場図だけを動かす。縮尺合わせの間は、会場図も押せなくして、押した所を、点として受ける）
+            onItemDown={adjusting ? undefined : onItemDown} onEnvDown={adjusting ? undefined : onEnvDown} onBackgroundDown={onBackgroundDown}
+            areaLocked={layer === 'parts'} handle={handle} onHandleDown={onHandleDown}
+            bgSrc={map?.src} backdrop={backdrop} bgSelected={adjusting && !calib} onBgDown={adjusting && !calib ? onBgDown : undefined} marks={calib ?? undefined}
             gridCm={grid >= 50 ? grid : 0}
             view={view ? vb : undefined}
           />
@@ -1213,6 +1798,10 @@ export default function LayoutEditor({
           <button onClick={() => setForeignNote(null)} data-testid="foreign-note-close">閉じる</button>
         </div>
       )}
+
+      {selBar}
+      {bgBar}
+      {offerBar}
 
       {!barVisible && (
         <div className="undofab" data-testid="undo-fab">

@@ -7,7 +7,7 @@ import { applyTemplate } from '../domain/layout';
 import { shownStatus } from '../domain/report';
 import { genId, listDates, localDate, num, shortDate, toMinutes, yen } from '../domain/util';
 import { checkNewAssignment, projectWarnings } from '../domain/warnings';
-import { AppData, Assignment, JcosTerms, OtherCost, PartType, Project, ProjectContent, ProjectStatus, Venue, Warning } from '../types';
+import { AppData, Assignment, JcosTerms, LayoutBg, OtherCost, PartType, Project, ProjectContent, ProjectStatus, Venue, VenueMap, Warning } from '../types';
 import Grid, { Col, n0, nNull } from './Grid';
 import JcosView from './JcosView';
 import LayoutEditor from './LayoutEditor';
@@ -33,6 +33,10 @@ interface Props {
   current: () => Project | undefined;
   onChange: (fn: (p: Project) => Project) => void;
   onSaveVenueTemplate: (venueId: string, project: Project) => void;
+  /** 会場図（背景の画像）を、会場の行に入れる・置き換える・消す（null）。Version 6.5 */
+  onSetVenueMap: (venueId: string, map: VenueMap | null) => void;
+  /** 会場図の置き方を、会場の雛形に保存する（次にこの会場で作る図に、同じ置き方で敷かれる） */
+  onSaveVenueBg: (venueId: string, bg: LayoutBg) => void;
   /** パーツマスタに、パーツを足す（レイアウトのファイルを読み込んだとき） */
   onAddPartTypes: (parts: PartType[]) => void;
   /** 会場に「日報での会場名（別名）」を足す */
@@ -41,6 +45,8 @@ interface Props {
   onAddVenue: (name: string) => Venue | null;
   /** この案件のレイアウトに、ほかの端末の変更が届いた回数（共有データのときだけ。LayoutEditor の foreign） */
   layoutForeign?: number;
+  /** 開いたときに、初めに見せるシート（最初の画面から、レイアウトを直に開くとき。Version 6.4）。指定しなければ、基本情報 */
+  initialSheet?: 'basic' | 'layout';
   onBack: () => void;
 }
 
@@ -56,8 +62,10 @@ function Field({ label, warn, children }: { label: string; warn?: string; childr
   );
 }
 
-export default function ProjectView({ project: p, data, space, current, onChange, onSaveVenueTemplate, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, onBack }: Props) {
-  const [sheet, setSheet] = useState<Sheet>('basic');
+export default function ProjectView({
+  project: p, data, space, current, onChange, onSaveVenueTemplate, onSetVenueMap, onSaveVenueBg, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, initialSheet, onBack,
+}: Props) {
+  const [sheet, setSheet] = useState<Sheet>(initialSheet ?? 'basic');
   const [showWarn, setShowWarn] = useState(false);
   const warnings = useMemo(() => projectWarnings(p, data), [p, data]);
   const est = useMemo(() => estimate(p, data), [p, data]);
@@ -375,8 +383,14 @@ export default function ProjectView({ project: p, data, space, current, onChange
               onChange((x) => ({ ...x, layout: applyTemplate(x.layout, venue.template) }));
             } : undefined}
             onSaveAsTemplate={venue ? () => {
-              if (window.confirm(`この周辺環境を会場「${venue.name}」の雛形として保存します。今後この会場で作る案件の初期状態になります（区画・動線・パーツは、雛形には入りません）。よろしいですか？`)) onSaveVenueTemplate(venue.id, p);
+              if (window.confirm(`この周辺環境を会場「${venue.name}」の雛形として保存します。今後この会場で作る案件の初期状態になります（区画・動線・パーツは、雛形には入りません。会場図の置き方は、入ります）。よろしいですか？`)) onSaveVenueTemplate(venue.id, p);
             } : undefined}
+            // 会場図（背景の画像）は、会場の行にある（1 会場に 1 枚）。会場の無い案件では、取り込めない（会場を登録してもらう）
+            map={venue?.map}
+            onSetMap={venue ? (m) => onSetVenueMap(venue.id, m) : undefined}
+            venueTemplate={venue?.template}
+            onSaveBgToTemplate={venue ? (bg) => onSaveVenueBg(venue.id, bg) : undefined}
+            onNeedVenue={venue ? undefined : addVenue}
           />
         )}
 

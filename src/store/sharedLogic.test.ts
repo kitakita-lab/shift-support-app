@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { makeMap } from '../domain/figure';
 import { defaultComposites, defaultPartTypes, emptyData, newProject, newVenue, sampleData } from '../domain/seed';
 import { AppData } from '../types';
 import { BACKUP_COLL, MASTER_COLL, PROJECT_COLL } from './paths';
@@ -296,6 +297,57 @@ describe('置き場所をまたぐ案件のコピー', () => {
     const copy = planProjectCopy(src, pid, emptyData(), 'x')!;
     expect(copy.add.staff).toBeUndefined();
     expect(copy.project.assignments.length).toBe(source.projects[1].assignments.length);
+  });
+
+  // ── 会場図（背景の画像。Version 6.5）: 画像は、会場の行にある。置き方は、案件の図にある ──
+  describe('会場図を敷いた案件', () => {
+    const MAP = makeMap('data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==', 1200, 800);
+    const OTHER = makeMap('data:image/png;base64,iVBORw0KGgo=', 800, 600);
+    const BG = { x: 0, y: 95, w: 1440, h: 960, opacity: 0.6 };
+    /** 会場に会場図があり、案件の図に敷いてある、コピー元 */
+    const laid = (bg: typeof BG | null = BG): AppData => {
+      const s = clone(source) as AppData;
+      s.venues = s.venues.map((v) => (v.id === s.projects[1].venueId ? { ...v, map: MAP } : v));
+      if (bg) s.projects[1] = { ...s.projects[1], layout: { ...s.projects[1].layout, bg } };
+      return freeze(s);
+    };
+    /** コピー先（パーツは、元と同じ。会場は、渡したもの） */
+    const targetWith = (venues: AppData['venues']): AppData => freeze({ ...emptyData(), partTypes: clone(source.partTypes) as AppData['partTypes'], venues });
+    const aboutMap = (notes: string[]) => notes.filter((n) => n.includes('会場図'));
+
+    it('コピー先に、その会場が無い: 会場の行ごと（画像も）足す。置き方は、案件と一緒に行く。知らせることは、無い', () => {
+      const src = laid();
+      const copy = planProjectCopy(src, pid, targetWith([]), 'new-id')!;
+      expect(copy.add.venues).toHaveLength(1);
+      expect(copy.add.venues![0].map).toEqual(MAP);
+      expect(copy.project.layout.bg).toEqual(BG);
+      expect(copy.notes).toEqual([]);
+    });
+    it('コピー先の会場に、会場図が無い: コピー先の行を使い（画像は、足さない・上書きしない）、会場図が出ないことを知らせる', () => {
+      const src = laid();
+      const copy = planProjectCopy(src, pid, targetWith(clone(source.venues) as AppData['venues']), 'new-id')!;
+      expect(copy.add.venues).toBeUndefined();
+      expect(copy.project.layout.bg).toEqual(BG);                    // 置き方は、残す（コピー先で会場図を取り込めば、同じ置き方で出る）
+      expect(aboutMap(copy.notes)).toHaveLength(1);
+      expect(aboutMap(copy.notes)[0]).toContain(`コピー先の会場「${source.venues[0].name}」`);
+      expect(aboutMap(copy.notes)[0]).toContain('会場図がありません');
+    });
+    it('コピー先の会場の会場図が、別の画像: コピー先の画像で表示されることを知らせる', () => {
+      const src = laid();
+      const other = (clone(source.venues) as AppData['venues']).map((v) => ({ ...v, map: OTHER }));
+      const notes = aboutMap(planProjectCopy(src, pid, targetWith(other), 'new-id')!.notes);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]).toContain('のもので表示されます');
+      expect(notes[0]).not.toContain('会場図がありません');
+    });
+    it('コピー先の会場図が、同じ画像なら、知らせない。会場図を敷いていない案件も、知らせない（会場の行の内容が違うことだけを、これまでどおり知らせる）', () => {
+      const same = planProjectCopy(laid(), pid, targetWith(clone(laid().venues) as AppData['venues']), 'new-id')!;
+      expect(same.notes).toEqual([]);
+      const notLaid = planProjectCopy(laid(null), pid, targetWith(clone(source.venues) as AppData['venues']), 'new-id')!;
+      expect(aboutMap(notLaid.notes)).toEqual([]);
+      expect(notLaid.notes).toHaveLength(1);
+      expect(notLaid.notes[0]).toContain('上書きしていません');
+    });
   });
 });
 

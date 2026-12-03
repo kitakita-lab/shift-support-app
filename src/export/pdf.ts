@@ -90,6 +90,9 @@ export function exportBox(svg: SVGSVGElement): { x: number; y: number; w: number
   return { x: vb.x, y: vb.y, w: vb.width, h: vb.height };
 }
 
+/** 図の地の色（LayoutSvg の背景と同じ）。画像の余白を、図と同じ色にする */
+const FIGURE_BG = '#faf9f6';
+
 interface DrawOptions {
   type: 'image/jpeg' | 'image/png';
   pixelWidth: number;
@@ -98,6 +101,28 @@ interface DrawOptions {
   /** 余白と、透明な部分の色 */
   background: string;
 }
+
+/** 出力に入れる会場図（背景の画像）の置き方。図（SVG）の画像の要素が、data-bg に持っている（components/LayoutSvg.tsx） */
+interface BgPlacement { x: number; y: number; w: number; h: number; angle: number; opacity: number; clip: [number, number, number, number] }
+export function parseBgPlacement(raw: string | null): BgPlacement | null {
+  try {
+    const v = JSON.parse(raw ?? '') as Record<string, unknown>;
+    const n = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+    const c = v.clip;
+    if (!n(v.x) || !n(v.y) || !n(v.w) || !n(v.h) || !n(v.angle) || !n(v.opacity) || v.w <= 0 || v.h <= 0) return null;
+    if (!Array.isArray(c) || c.length !== 4 || !c.every(n)) return null;
+    return { x: v.x, y: v.y, w: v.w, h: v.h, angle: v.angle, opacity: v.opacity, clip: [c[0], c[1], c[2], c[3]] };
+  } catch {
+    return null;
+  }
+}
+
+const loadImage = (src: string, message: string): Promise<HTMLImageElement> => new Promise((res, rej) => {
+  const img = new Image();
+  img.onload = () => res(img);
+  img.onerror = () => rej(new Error(message));
+  img.src = src;
+});
 
 /** SVG 要素を画像にする（ブラウザ専用）。画面と同じ SVG から、編集用の表示を除いて描く */
 async function drawSvg(svg: SVGSVGElement, o: DrawOptions): Promise<{ blob: Blob; w: number; h: number }> {
@@ -112,24 +137,51 @@ async function drawSvg(svg: SVGSVGElement, o: DrawOptions): Promise<{ blob: Blob
   const clone = svg.cloneNode(true) as SVGSVGElement;
   // 選択枠・補助グリッドなど編集用の表示は出力しない
   clone.querySelectorAll('[data-noexport]').forEach((n) => n.remove());
+  // 画面にだけ出す会場図（出力に入れない設定）のために、透かしていた塗りを、元に戻す
+  clone.querySelectorAll('[data-solid]').forEach((n) => n.removeAttribute('fill-opacity'));
+  // 出力に入れる会場図（背景の画像）は、図（SVG）とは別に、先にキャンバスへ描く。
+  // 画像を埋め込んだ SVG を、そのまま画像にすると、ブラウザによっては、埋め込んだ画像が描かれる前に、図だけが出てしまう（iPhone の Safari）。
+  // そのため、SVG からは、会場図と、図の地の色を外し、キャンバスに「地の色 → 会場図 → 図」の順に重ねる
+  const bgEl = clone.querySelector('image[data-bg]');
+  const place = bgEl ? parseBgPlacement(bgEl.getAttribute('data-bg')) : null;
+  const bgSrc = bgEl?.getAttribute('href') ?? '';
+  const bitmap = bgEl && place && bgSrc.startsWith('data:image/') ? await loadImage(bgSrc, '会場図（背景の画像）を読み込めませんでした。「会場図」の欄で、画像を置き換えるか、「PDF・画像の出力に入れる」を外してから、もう一度お試しください。') : null;
+  if (bitmap) {
+    bgEl!.remove();
+    clone.querySelectorAll('[data-paper]').forEach((n) => n.remove());
+  }
   clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   clone.setAttribute('viewBox', `${box.x} ${box.y} ${box.w} ${box.h}`);
   clone.setAttribute('width', String(w));
   clone.setAttribute('height', String(h));
   const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml' }));
   try {
-    const img = new Image();
-    await new Promise<void>((res, rej) => {
-      img.onload = () => res();
-      img.onerror = () => rej(new Error('配置図の画像化に失敗しました'));
-      img.src = url;
-    });
+    const img = await loadImage(url, '配置図の画像化に失敗しました');
     const canvas = document.createElement('canvas');
     canvas.width = total.w;
     canvas.height = total.h;
     const ctx = canvas.getContext('2d')!;
     ctx.fillStyle = o.background;
     ctx.fillRect(0, 0, total.w, total.h);
+    if (bitmap && place) {
+      // 図の地の色（SVG から外した分）
+      ctx.fillStyle = FIGURE_BG;
+      ctx.fillRect(pad, pad, w, h);
+      // 会場図: 図面の座標のまま描けるように、キャンバスを、図の枠に合わせる。図面の中だけに描き（clip）、濃さ・傾きを反映する
+      ctx.save();
+      ctx.translate(pad, pad);
+      ctx.scale(w / box.w, h / box.h);
+      ctx.translate(-box.x, -box.y);
+      ctx.beginPath();
+      ctx.rect(place.clip[0], place.clip[1], place.clip[2], place.clip[3]);
+      ctx.clip();
+      ctx.globalAlpha = Math.min(1, Math.max(0, place.opacity));
+      ctx.translate(place.x + place.w / 2, place.y + place.h / 2);
+      ctx.rotate((place.angle * Math.PI) / 180);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, -place.w / 2, -place.h / 2, place.w, place.h);
+      ctx.restore();
+    }
     ctx.drawImage(img, pad, pad, w, h);
     const blob = await new Promise<Blob>((res, rej) =>
       canvas.toBlob((b) => (b ? res(b) : rej(new Error('画像への変換に失敗しました'))), o.type, o.type === 'image/jpeg' ? 0.93 : undefined));
@@ -144,9 +196,6 @@ export async function svgToJpeg(svg: SVGSVGElement, pixelWidth = 3000): Promise<
   const { blob, w, h } = await drawSvg(svg, { type: 'image/jpeg', pixelWidth, padRatio: 0, background: '#ffffff' });
   return { bytes: new Uint8Array(await blob.arrayBuffer()), w, h };
 }
-
-/** 図の地の色（LayoutSvg の背景と同じ）。画像の余白を、図と同じ色にする */
-const FIGURE_BG = '#faf9f6';
 
 /** SVG 要素を PNG にする（ブラウザ専用）。図のまわりに、図の幅の 2% の余白を足す（資料に貼ったときに、端が詰まって見えないように） */
 export async function svgToPng(svg: SVGSVGElement, pixelWidth = 3000): Promise<{ blob: Blob; w: number; h: number }> {

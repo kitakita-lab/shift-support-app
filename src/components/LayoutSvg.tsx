@@ -7,9 +7,15 @@
 //
 // 提出用の体裁（Version 6）: モデルに finish があるときだけ、凡例・制作表記・寸法の確認状況を足し、文字を図面の大きさに合わせる。
 // finish の無いモデル（それまでに作った案件）は、従来とまったく同じ図を描く（描画結果の文字列まで同じ。LayoutSvg.test.ts で固定）。
+//
+// 傾き（Version 6.5）: 傾けたパーツ・周辺環境は、枠の中心を軸に、まとめて回して描く（文字も一緒に回る。逆さまにはならない向き）。
+// 傾きの無いものは、これまでとまったく同じに描く（回転の指定そのものを、付けない）。
+// 会場図（背景の画像。Version 6.5）: 図面の地の上・ほかのすべての下に敷く。図面の外（タイトル・凡例の下）には、はみ出さない。
+// 会場図を敷いている間は、会場区画・通路の塗りを、透かす（下の会場図が、見えるように）。
 import { forwardRef, PointerEvent } from 'react';
-import { FigureEnv, FigureFinish, FigureItem, FigureModel, LEGEND_LABEL, LegendKey, figureTitle } from '../domain/figure';
-import { Dir, EnvKind, PartType, Tone } from '../types';
+import { FigureBg, FigureEnv, FigureFinish, FigureItem, FigureModel, LEGEND_LABEL, LegendKey, figureTitle } from '../domain/figure';
+import { drawAngle, isAreaEnv, isOverEnv } from '../domain/layout';
+import { Dir, PartType, Tone } from '../types';
 
 /** タイトル帯の高さ。会期の行があるときは、その分だけ広げる */
 export const headHeight = (hasPeriod: boolean) => (hasPeriod ? 128 : 100);
@@ -36,8 +42,12 @@ const POWER = { fill: '#ffd54f', stroke: '#8a6d00', bolt: '#5a4600' };
 const NOGO = '#b3261e';
 const WARN = { fill: '#fff4dc', stroke: '#d99a2b', text: '#8a4b00' };
 const HATCH = 'kkl-hatch';
-/** パーツより上に描く周辺環境（置いてはいけない場所・柱・電源・動線は、パーツが重なっても見えるようにする） */
-const OVER = new Set<EnvKind>(['nogo', 'pillar', 'power', 'flow']);
+/** 大きさを変えるつまみが、会場図のものであることを示す ID（周辺環境の ID とは、重ならない） */
+export const BG_HANDLE = '@bg';
+/** 会場図を敷いている間の、会場区画・通路の塗りの濃さ */
+const SEE_THROUGH = 0.5;
+/** 中心を軸にした回転の指定（傾きが無ければ、付けない＝これまでと同じ図になる） */
+const turn = (angle: number, cx: number, cy: number): string | undefined => (angle ? `rotate(${angle} ${cx} ${cy})` : undefined);
 
 /** 文字幅の目安（全角 1・半角 0.58）。枠に収まる文字サイズを決めるのに使う */
 const units = (t: string) => [...t].reduce((s, ch) => s + (ch.charCodeAt(0) < 0x2000 ? 0.58 : 1), 0);
@@ -118,16 +128,24 @@ function ZoneLabel({ e, k }: { e: FigureEnv; k: number }) {
   const x = e.x + Math.min(12, e.w * 0.08);
   let y = e.y + Math.min(10, e.h * 0.06);
   return (
-    <g style={{ pointerEvents: 'none' }}>
+    <g transform={turn(drawAngle(e.angle), e.x + e.w / 2, e.y + e.h / 2)} style={{ pointerEvents: 'none' }}>
       {lines.map((l, i) => { y += size * 1.2; return <Halo key={i} x={x} y={y - size * 0.15} text={l} size={size} fill={t.text} anchor="start" />; })}
       {e.sublabel && <Halo x={x} y={y + sub * 1.15} text={e.sublabel} size={sub} fill={t.text} anchor="start" weight={400} />}
     </g>
   );
 }
 
-function Env({ e, selected, onDown, k = 1 }: { e: FigureEnv; selected: boolean; onDown?: (ev: PointerEvent, id: string) => void; k?: number }) {
+function Env({ e, selected, onDown, k = 1, hatch = HATCH, see }: {
+  e: FigureEnv; selected: boolean; onDown?: (ev: PointerEvent, id: string) => void; k?: number; hatch?: string;
+  /**
+   * 会場図を敷いている間の、会場区画・通路の塗りの濃さ（敷いていなければ、指定しない＝これまでどおり）。
+   * screenOnly は、画面にだけ出す会場図のとき（出力には、会場図が入らないので、出力では、塗りを元に戻す。export/pdf.ts が data-solid を見る）
+   */
+  see?: { opacity: number; screenOnly: boolean };
+}) {
   const cx = e.x + e.w / 2, cy = e.y + e.h / 2;
   const lines = e.label ? e.label.split('\n') : [];
+  const veil = see ? { fillOpacity: see.opacity, ...(see.screenOnly ? { 'data-solid': '1' } : {}) } : {};
   let body: JSX.Element;
   switch (e.kind) {
     case 'zone': {
@@ -170,16 +188,16 @@ function Env({ e, selected, onDown, k = 1 }: { e: FigureEnv; selected: boolean; 
     case 'nogo': {
       const label = lines.join(' ');
       const size = Math.max(10, Math.min(16 * k, (e.w - 8) / Math.max(1, units(label)), e.h * 0.6));
-      body = <><rect x={e.x} y={e.y} width={e.w} height={e.h} fill={`url(#${HATCH})`} stroke={NOGO} strokeWidth={1.6} />
+      body = <><rect x={e.x} y={e.y} width={e.w} height={e.h} fill={`url(#${hatch})`} stroke={NOGO} strokeWidth={1.6} />
         {label && <Halo x={cx} y={cy + size * 0.35} text={label} size={size} fill={NOGO} />}</>;
       break;
     }
     case 'passage':
-      body = <><rect x={e.x} y={e.y} width={e.w} height={e.h} fill="#f4efe4" />
+      body = <><rect x={e.x} y={e.y} width={e.w} height={e.h} fill="#f4efe4" {...veil} />
         {lines.length > 0 && <Lines x={cx} y={cy} lines={lines} size={20 * k} weight={700} fill={BROWN} />}</>;
       break;
     case 'booth':
-      body = <><rect x={e.x} y={e.y} width={e.w} height={e.h} rx={4} fill="#eef5ee" stroke="#7d9a8c" strokeWidth={2.5} />
+      body = <><rect x={e.x} y={e.y} width={e.w} height={e.h} rx={4} fill="#eef5ee" stroke="#7d9a8c" strokeWidth={2.5} {...veil} />
         {lines.length > 0 && <Lines x={cx} y={e.y + 24 * k} lines={lines} size={16 * k} fill={INK} />}</>;
       break;
     case 'wall': {
@@ -236,7 +254,7 @@ function Env({ e, selected, onDown, k = 1 }: { e: FigureEnv; selected: boolean; 
     }
   }
   return (
-    <g onPointerDown={onDown ? (ev) => onDown(ev, e.id) : undefined} style={onDown ? { cursor: 'move' } : { pointerEvents: 'none' }}>
+    <g transform={turn(drawAngle(e.angle), cx, cy)} onPointerDown={onDown ? (ev) => onDown(ev, e.id) : undefined} style={onDown ? { cursor: 'move' } : { pointerEvents: 'none' }}>
       {body}
       {selected && <rect x={e.x - 4} y={e.y - 4} width={e.w + 8} height={e.h + 8} data-noexport="1" fill="none" stroke="#1a73e8" strokeWidth={2.5} strokeDasharray="8 5" />}
     </g>
@@ -261,7 +279,7 @@ function Item({ it, selected, onDown, k = 1 }: {
   const size = Math.max(9, Math.min((cat === 'table' ? 15 : 17) * k, fit));
   const labelAbove = cat === 'pop';
   return (
-    <g onPointerDown={onDown ? (ev) => onDown(ev, it.id) : undefined} style={onDown ? { cursor: 'move' } : { pointerEvents: 'none' }}>
+    <g transform={turn(drawAngle(it.angle), cx, cy)} onPointerDown={onDown ? (ev) => onDown(ev, it.id) : undefined} style={onDown ? { cursor: 'move' } : { pointerEvents: 'none' }}>
       <rect x={it.x} y={it.y} width={s.w} height={s.h} rx={Math.min(st.rx, s.w / 2, s.h / 2)} fill={it.known ? st.fill : '#eee'} stroke={it.known ? st.stroke : '#c00'} strokeWidth={1.8} strokeDasharray={it.known ? undefined : '6 4'} />
       {framed && <rect x={it.x + 5} y={it.y + 5} width={Math.max(0, s.w - 10)} height={Math.max(0, s.h - 10)} fill="#f3f0ea" stroke="#d8d2c4" strokeWidth={1} />}
       {lines.length > 0 && (labelAbove
@@ -346,7 +364,7 @@ function packLegend(keys: LegendKey[], width: number, k: number): { cells: Legen
 }
 
 /** 凡例の記号（(x, y) が左端・行の中心） */
-function Swatch({ k, x, y, kind }: { k: number; x: number; y: number; kind: LegendKey }) {
+function Swatch({ k, x, y, kind, hatch = HATCH }: { k: number; x: number; y: number; kind: LegendKey; hatch?: string }) {
   const box = (st: { fill: string; stroke: string }, rx: number, w = 26, h = 14) =>
     <rect x={x + ((28 - w) / 2) * k} y={y - (h / 2) * k} width={w * k} height={h * k} rx={rx * k} fill={st.fill} stroke={st.stroke} strokeWidth={1.4 * k} />;
   switch (kind) {
@@ -364,7 +382,7 @@ function Swatch({ k, x, y, kind }: { k: number; x: number; y: number; kind: Lege
       <path d={arrowHead(8 * k)} stroke={FLOW.orange} strokeWidth={3 * k} fill="none" strokeLinecap="round" strokeLinejoin="round" /></g>;
     case 'pillar': return <circle cx={x + 14 * k} cy={y} r={8 * k} fill={PILLAR.fill} stroke={PILLAR.stroke} strokeWidth={1.4 * k} />;
     case 'power': return <><circle cx={x + 14 * k} cy={y} r={9 * k} fill={POWER.fill} stroke={POWER.stroke} strokeWidth={1.2 * k} /><Bolt cx={x + 14 * k} cy={y} r={9 * k} /></>;
-    default: return <rect x={x + k} y={y - 7 * k} width={26 * k} height={14 * k} fill={`url(#${HATCH})`} stroke={NOGO} strokeWidth={1.2 * k} />;
+    default: return <rect x={x + k} y={y - 7 * k} width={26 * k} height={14 * k} fill={`url(#${hatch})`} stroke={NOGO} strokeWidth={1.2 * k} />;
   }
 }
 
@@ -438,8 +456,37 @@ interface Props {
   onItemDown?: (ev: PointerEvent, id: string) => void;
   onEnvDown?: (ev: PointerEvent, id: string) => void;
   onBackgroundDown?: (ev: PointerEvent) => void;
+  /**
+   * 広い範囲を覆うもの（会場区画・通路・区画。domain/layout.ts の isAreaEnv）を、図の上で触れないようにする（Version 6.4。備品を置いている間）。
+   * 触れた所は、何もない所と同じに扱われる。選んであるものは、触れる（足した直後に、そのまま動かせるように）
+   */
+  areaLocked?: boolean;
+  /**
+   * 選んだ周辺環境の右下の角に出す、大きさを変えるつまみ（Version 6.4。編集中だけ。出力には含めない）。
+   * r は見た目の半径、hit は触れる範囲の半径、off は角からの離れ（右下へ。すべて cm。画面上の大きさが変わらないよう、呼ぶ側が、表示の倍率から決める）。
+   * 角から離して置く（小さい要素でも、つまみの触れる範囲が、要素の本体を覆わないように。本体は、動かすために押す）
+   */
+  handle?: { r: number; hit: number; off: number };
+  onHandleDown?: (ev: PointerEvent, id: string) => void;
+  /**
+   * 会場図（背景）の画像（data URL）。Version 6.5。モデルの bg（出力に入れる会場図）か、backdrop（画面にだけ出す会場図）を描くのに使う。
+   * 渡さなければ、会場図は描かない。最初の画面の、小さい図（App.tsx の LayoutThumb）にも、渡す（編集画面と同じ図にする）
+   */
+  bgSrc?: string;
+  /** 画面にだけ出す会場図（出力に入れない設定のとき）。編集用の表示なので、モデルの外から受け取り、出力には含めない */
+  backdrop?: FigureBg;
+  /** 会場図を、選んでいる（位置・大きさを直している）。枠と、大きさを変えるつまみを出し、図の上で押せるようにする（選んでいない間は、押しても、何もない所と同じ） */
+  bgSelected?: boolean;
+  onBgDown?: (ev: PointerEvent) => void;
+  /** 縮尺を合わせるために、図の上で指した点（編集中だけ。出力には含めない） */
+  marks?: { x: number; y: number }[];
   /** 編集中だけ表示する補助グリッドの間隔（cm）。0 で非表示。出力には含めない */
   gridCm?: number;
+  /**
+   * 斜線（設置不可）の定義の名前。1 つの画面に、図をいくつも並べるとき（最初の画面の「最近のレイアウト」）に、図ごとに変える
+   * （同じ名前の定義がいくつもあると、どの図も、最初の図の定義＝最初の図の縮尺の斜線で塗られる）。指定しなければ、これまでと同じ名前（出力する図・編集中の図）
+   */
+  hatchId?: string;
   /**
    * 拡大表示（Version 6.1）: 画面に見せる範囲。指定しなければ、図の全体（それまでと同じ）。
    * 指定したときは、図の全体の枠を data-fullbox に持たせる（PDF・画像の出力は、見えている範囲ではなく、全体を使う）。
@@ -448,9 +495,15 @@ interface Props {
 }
 
 const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
-  { model, version = 1, stamp, selectedItemIds = [], selectedEnvId, onItemDown, onEnvDown, onBackgroundDown, gridCm = 0, view },
+  {
+    model, version = 1, stamp, selectedItemIds = [], selectedEnvId, onItemDown, onEnvDown, onBackgroundDown, areaLocked, handle, onHandleDown, gridCm = 0, hatchId = HATCH, view,
+    bgSrc, backdrop, bgSelected, onBgDown, marks,
+  },
   ref,
 ) {
+  /** 触れないようにしている間は、会場区画・通路・区画（選んでいないもの）に、押した合図を渡さない（下にある背景が受ける） */
+  const envDown = (e: FigureEnv) => (areaLocked && isAreaEnv(e.kind) && selectedEnvId !== e.id ? undefined : onEnvDown);
+  const picked = handle && onHandleDown && selectedEnvId ? model.env.find((e) => e.id === selectedEnvId) : undefined;
   const notes = model.notes;
   const sel = new Set(selectedItemIds);
   const W = model.width, H = model.height;
@@ -460,12 +513,21 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
   const HEAD = -box.y;
   const title = figureTitle(model, version);
   // 周辺環境は、並び順のとおりに描く。置けない場所・柱・電源・動線だけは、パーツより上に描く（Version 6 で足した種別だけ）
-  const under = model.env.filter((e) => !OVER.has(e.kind));
-  const over = model.env.filter((e) => OVER.has(e.kind));
+  const under = model.env.filter((e) => !isOverEnv(e.kind));
+  const over = model.env.filter((e) => isOverEnv(e.kind));
   const zones = model.env.filter((e) => e.kind === 'zone');
   const hatch = over.some((e) => e.kind === 'nogo') || !!fin?.legend.includes('nogo');
   const head = fin ? finishHead(model, k) : null;
   const foot = fin ? finishFoot(model, k) : null;
+  // 会場図: 出力に入れるもの（モデルの bg）か、画面にだけ出すもの（backdrop）。画像を受け取っているときだけ、描く
+  const bg = bgSrc ? model.bg ?? backdrop ?? null : null;
+  const bgPrinted = !!bg && bg === model.bg;
+  const see = bg ? { opacity: SEE_THROUGH, screenOnly: !bgPrinted } : undefined;
+  const clipId = `${hatchId}-bgclip`;
+  // 大きさを変えるつまみを出す相手（選んだ周辺環境か、選んでいる会場図）。右下の角の位置は、傾きを反映する
+  const grip = !handle || !onHandleDown ? null
+    : bg && bgSelected ? { id: BG_HANDLE, box: bg, angle: bg.angle }
+      : picked ? { id: picked.id, box: picked, angle: drawAngle(picked.angle) } : null;
 
   return (
     <svg
@@ -481,12 +543,28 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
     >
       {hatch && (
         <defs>
-          <pattern id={HATCH} width={12 * k} height={12 * k} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <pattern id={hatchId} width={12 * k} height={12 * k} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <line x1={0} y1={0} x2={0} y2={12 * k} stroke={NOGO} strokeWidth={2.4 * k} strokeOpacity={0.5} />
           </pattern>
         </defs>
       )}
-      <rect x={box.x} y={box.y} width={box.w} height={box.h} fill="#faf9f6" />
+      <rect x={box.x} y={box.y} width={box.w} height={box.h} fill="#faf9f6" {...(bgPrinted ? { 'data-paper': '1' } : {})} />
+      {bg && (
+        // 会場図。図面の中だけに描く（タイトル・凡例の下に、はみ出さない）。出力に入れないものは、編集用の表示として、出力のときに取り除く。
+        // 出力に入れるものは、置き方を data-bg に持たせる（出力の処理が、画像を、図とは別に描く。export/pdf.ts）
+        <g {...(bgPrinted ? {} : { 'data-noexport': '1' })}>
+          <defs><clipPath id={clipId}><rect x={0} y={0} width={W} height={H} /></clipPath></defs>
+          <g clipPath={`url(#${clipId})`}>
+            <image
+              href={bgSrc} x={bg.x} y={bg.y} width={bg.w} height={bg.h} preserveAspectRatio="none" opacity={bg.opacity}
+              transform={turn(bg.angle, bg.x + bg.w / 2, bg.y + bg.h / 2)} data-testid="figure-bg"
+              {...(bgPrinted ? { 'data-bg': JSON.stringify({ x: bg.x, y: bg.y, w: bg.w, h: bg.h, angle: bg.angle, opacity: bg.opacity, clip: [0, 0, W, H] }) } : {})}
+              onPointerDown={bgSelected && onBgDown ? onBgDown : undefined}
+              style={bgSelected && onBgDown ? { cursor: 'move' } : { pointerEvents: 'none' }}
+            />
+          </g>
+        </g>
+      )}
       {head && fin ? (
         <>
           <text x={W / 2} y={-HEAD + head.title} textAnchor="middle" fontSize={Math.min(36 * k, (W - 48 * k) / Math.max(1, units(title)))} fontWeight={700} fill={INK}>{title}</text>
@@ -519,7 +597,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
         </g>
       )}
 
-      {under.map((e) => <Env key={e.id} e={e} selected={selectedEnvId === e.id} onDown={onEnvDown} k={k} />)}
+      {under.map((e) => <Env key={e.id} e={e} selected={selectedEnvId === e.id} onDown={envDown(e)} k={k} hatch={hatchId} see={see} />)}
       {model.items.map((it) => <Item key={it.id} it={it} selected={sel.has(it.id)} onDown={onItemDown} k={k} />)}
       {model.groups.map((g) => (
         <g key={g.groupId} style={{ pointerEvents: 'none' }}>
@@ -528,7 +606,18 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
         </g>
       ))}
       {zones.map((e) => <ZoneLabel key={e.id} e={e} k={k} />)}
-      {over.map((e) => <Env key={e.id} e={e} selected={selectedEnvId === e.id} onDown={onEnvDown} k={k} />)}
+      {over.map((e) => <Env key={e.id} e={e} selected={selectedEnvId === e.id} onDown={envDown(e)} k={k} hatch={hatchId} />)}
+      {/* 縮尺を合わせていない会場図を、出力する図: 図面の左下に、参考であることを入れる（背景の図の縮尺を、正確なものと受け取られないように） */}
+      {bg && bgPrinted && !bg.scaled && (
+        <g data-testid="figure-bg-note"><Halo x={10 * k} y={H - 10 * k} text="背景の会場図は参考です（縮尺は未確認）" size={13 * k} fill={WARN.text} anchor="start" /></g>
+      )}
+      {/* 選んでいる会場図の枠（編集中だけ） */}
+      {bg && bgSelected && (
+        <rect
+          x={bg.x} y={bg.y} width={bg.w} height={bg.h} transform={turn(bg.angle, bg.x + bg.w / 2, bg.y + bg.h / 2)} data-noexport="1" data-testid="bg-frame"
+          fill="none" stroke="#1a73e8" strokeWidth={(handle?.r ?? 6) * 0.35} strokeDasharray={`${(handle?.r ?? 6) * 1.4} ${(handle?.r ?? 6) * 0.9}`} style={{ pointerEvents: 'none' }}
+        />
+      )}
 
       {foot && fin ? (
         <>
@@ -543,7 +632,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
                 const x = foot.mx + c.x;
                 return (
                   <g key={c.key}>
-                    <Swatch k={lk} x={x} y={y} kind={c.key} />
+                    <Swatch k={lk} x={x} y={y} kind={c.key} hatch={hatchId} />
                     <text x={x + 34 * lk} y={y + 5 * lk} fontSize={14 * lk} fill="#333">{LEGEND_LABEL[c.key]}</text>
                   </g>
                 );
@@ -579,6 +668,40 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
         </g>
       )}
       {stamp && <text x={W - 16 * k} y={-HEAD + 22 * k} textAnchor="end" fontSize={13 * k} fill="#777">{stamp}</text>}
+      {/* 大きさを変えるつまみ（選んだ周辺環境の右下の角）。いちばん上に描く。触れる範囲は、見た目より広い（指で押せるように） */}
+      {grip && handle && onHandleDown && (() => {
+        // 見えている範囲の外には出さない（図の右端・下端にある要素でも、つまみを押せるように）
+        const b = view ?? box;
+        // 右下の角と、つまみを離す向き。傾けたものは、枠の中心を軸に回した位置（傾きが無ければ、これまでと同じ位置）
+        const g = grip.box, t = (grip.angle * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+        const mx = g.x + g.w / 2, my = g.y + g.h / 2;
+        const ax = grip.angle ? mx + (g.w / 2) * c - (g.h / 2) * s : g.x + g.w, ay = grip.angle ? my + (g.w / 2) * s + (g.h / 2) * c : g.y + g.h;
+        const ox = grip.angle ? handle.off * (c - s) : handle.off, oy = grip.angle ? handle.off * (s + c) : handle.off;
+        const edge = handle.r * 1.5;
+        const hx = Math.max(Math.min(ax + ox, b.x + b.w - edge), b.x + edge), hy = Math.max(Math.min(ay + oy, b.y + b.h - edge), b.y + edge);
+        return (
+          <g data-noexport="1" data-testid="resize-handle" onPointerDown={(ev) => onHandleDown(ev, grip.id)} style={{ cursor: 'nwse-resize' }}>
+            <circle cx={hx} cy={hy} r={handle.hit} fill="transparent" />
+            <line x1={ax} y1={ay} x2={hx} y2={hy} stroke="#1a73e8" strokeWidth={handle.r * 0.3} />
+            <circle cx={hx} cy={hy} r={handle.r} fill="#fff" stroke="#1a73e8" strokeWidth={handle.r * 0.4} />
+          </g>
+        );
+      })()}
+      {/* 縮尺を合わせるために指した点（編集中だけ。いちばん上に描く） */}
+      {marks && marks.length > 0 && (() => {
+        const r = (handle?.r ?? 6) * 1.1;
+        return (
+          <g data-noexport="1" data-testid="bg-marks" style={{ pointerEvents: 'none' }}>
+            {marks.length === 2 && <line x1={marks[0].x} y1={marks[0].y} x2={marks[1].x} y2={marks[1].y} stroke="#d93025" strokeWidth={r * 0.3} strokeDasharray={`${r} ${r * 0.6}`} />}
+            {marks.map((m, i) => (
+              <g key={i}>
+                <circle cx={m.x} cy={m.y} r={r} fill="#fff" fillOpacity={0.7} stroke="#d93025" strokeWidth={r * 0.3} />
+                <path d={`M${m.x - r * 1.6} ${m.y} H${m.x + r * 1.6} M${m.x} ${m.y - r * 1.6} V${m.y + r * 1.6}`} stroke="#d93025" strokeWidth={r * 0.18} />
+              </g>
+            ))}
+          </g>
+        );
+      })()}
     </svg>
   );
 });

@@ -14,7 +14,7 @@ import { estimate } from './calc';
 import { figureModel, fingerprint } from './figure';
 import { DEFAULT_CAPTION, addEnv, applyTemplate, defaultFinish, emptyLayout, isEventEnv, markIssued, updateEnv, withFinish } from './layout';
 import {
-  LAYOUT_FILE_FORMAT, LayoutFile, SUBLABEL_KINDS, applyLayoutImport, buildLayoutFile, buildTemplateFile, differentVenueName, factsFromFile, fileSummary,
+  LAYOUT_FILE_FORMAT, LAYOUT_FILE_VERSION, LayoutFile, SUBLABEL_KINDS, applyLayoutImport, buildLayoutFile, buildTemplateFile, differentVenueName, factsFromFile, fileSummary,
   importedPartName, layoutFileName, mergeFacts, parseLayoutFile, partRef, planLayoutImport, templateFromFile,
 } from './layoutFile';
 import { sampleData } from './seed';
@@ -389,8 +389,9 @@ describe('雛形のファイル', () => {
   });
   it('取り込む前に見せる数（会場のもの・区画と動線・パーツ・会場情報）', () => {
     const file = buildLayoutFile('', layout, data.partTypes);
+    // map は、会場図（背景の画像）がファイルにあるか（Version 6.5。会場図を敷いていない図のファイルには、無い）
     expect(fileSummary(file)).toEqual({
-      venueEnv: layout.env.filter((e) => !isEventEnv(e.kind)).length, zones: 3, items: layout.items.length, facts: 0,
+      venueEnv: layout.env.filter((e) => !isEventEnv(e.kind)).length, zones: 3, items: layout.items.length, facts: 0, map: false,
     });
   });
   it('ファイル名: 種類と名前が分かる。使えない文字は置き換える', () => {
@@ -421,7 +422,8 @@ describe('形のおかしいファイルは取り込まない', () => {
     }
   });
   it('新しい版のアプリで作られたファイルは、読まずに知らせる', () => {
-    reject((f) => { f.version = 2; }, '新しい版のアプリ');
+    // 読み込めるのは、版 2 まで（Version 6.5 で、傾き・会場図を足した版）。それより新しい版は、読まずに知らせる
+    reject((f) => { f.version = LAYOUT_FILE_VERSION + 1; }, '新しい版のアプリ');
     reject((f) => { f.version = '1'; }, '版が読めません');
     reject((f) => { f.version = 0; }, '版が読めません');
   });

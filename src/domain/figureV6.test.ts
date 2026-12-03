@@ -45,7 +45,9 @@ describe('体裁を有効にしていないレイアウトの指紋は、Version
   it('モデルに finish の項目そのものが無い（指紋の区分も 7 つのまま）', () => {
     const m = model(data.projects[1].layout, {}, data.partTypes);
     expect('finish' in m).toBe(false);
-    expect(Object.keys(fingerprint(m))).toEqual(SECTIONS.filter((s) => s !== 'finish'));
+    // 会場図（bg）の区分も、会場図を出力に入れるレイアウトだけに付く（Version 6.5）
+    expect('bg' in m).toBe(false);
+    expect(Object.keys(fingerprint(m))).toEqual(SECTIONS.filter((s) => s !== 'finish' && s !== 'bg'));
   });
 });
 

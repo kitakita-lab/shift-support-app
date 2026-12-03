@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import AuthButton from './components/AuthButton';
 import Grid, { Col } from './components/Grid';
+import LayoutSvg from './components/LayoutSvg';
 import { ContentMaster, PartMaster, StaffMaster, VenueMaster } from './components/Masters';
 import ProjectView from './components/ProjectView';
 import ReportImport, { forgetReportImports } from './components/ReportImport';
@@ -8,6 +9,7 @@ import { MembersPanel, NoticeList, ReportTable, SharedPhasePanel, SpaceBar } fro
 import { PHONE, useMediaQuery } from './components/useMedia';
 import { useAuth } from './contexts/AuthContext';
 import { estimate } from './domain/calc';
+import { figureBg, figureModel, withMap } from './domain/figure';
 import { projectMoney } from './domain/jcos';
 import { templateOf } from './domain/layout';
 import { shownStatus, venueKey, withVenueAlias } from './domain/report';
@@ -20,7 +22,7 @@ import { TEAM_GUARD } from './store/paths';
 import { isEmptyData } from './store/localData';
 import { MigrationReport } from './store/sharedLogic';
 import { downloadJson, hydrateData, useAppData } from './store/useAppData';
-import { Project, Venue } from './types';
+import { AppData, Project, Venue } from './types';
 import './styles/app.css';
 
 type Tab = 'projects' | 'staff' | 'venues' | 'contents' | 'parts' | 'data' | 'members';
@@ -33,6 +35,31 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'data', label: 'データ' },
 ];
 
+/** 最初の画面の「最近のレイアウト」に並べる数 */
+const RECENT_LAYOUTS = 4;
+
+/**
+ * レイアウトの小さい図（最初の画面の「最近のレイアウト」。Version 6.4・Issue #109）。編集画面と同じ図を、そのまま小さく描く。
+ * 図の上では、何も受け取らない（押すのは、外側のボタン。図が指の操作を受け取ると、図の上からページを送れなくなる。app.css の .lcard__thumb）
+ */
+function LayoutThumb({ project: p, data, index }: { project: Project; data: AppData; index: number }) {
+  const venue = data.venues.find((v) => v.id === p.venueId);
+  const venueName = venue?.name ?? '';
+  // 会場図（背景の画像。Version 6.5）も、編集画面と同じように出す。画像は、会場の行にある。
+  // 図のモデルに渡すのは、画像の要約値と画素数だけ（LayoutEditor と同じ）。画像そのものは、LayoutSvg に渡す
+  const map = venue?.map;
+  const mapId = map?.id, mapW = map?.w, mapH = map?.h;
+  const figMap = useMemo(() => (mapId && mapW && mapH ? { id: mapId, w: mapW, h: mapH } : undefined), [mapId, mapW, mapH]);
+  const model = useMemo(
+    () => figureModel(p.layout, data.partTypes, { mode: 'project', projectName: p.name, venueName, startDate: p.startDate, endDate: p.endDate, map: figMap }),
+    [p.layout, data.partTypes, p.name, venueName, p.startDate, p.endDate, figMap],
+  );
+  // 出力に入れない会場図（画面にだけ出すもの）は、編集画面と同じく、図のモデルの外から渡す
+  const backdrop = useMemo(() => (p.layout.bg?.noPrint ? figureBg(p.layout.bg, figMap) : undefined), [p.layout.bg, figMap]);
+  // 斜線（設置不可）の定義の名前は、図ごとに変える（同じ名前だと、どの図も、1 つ目の図の定義で塗られる）
+  return <LayoutSvg model={model} version={p.layout.version} hatchId={`kkl-hatch-${index}`} bgSrc={map?.src} backdrop={backdrop} />;
+}
+
 /** JCOS 案件で、アルバイトを配置していないときの注意（一覧の「利益」のセル・カードに出す） */
 const NO_STAFF_NOTE = 'アルバイト代を 0 円で計算しています（配置した日・人数が、まだ入っていません）。確定した実績ではありません。';
 
@@ -42,6 +69,11 @@ export default function App() {
   const { user, signOut } = useAuth();
   const [tab, setTab] = useState<Tab>('projects');
   const [openId, setOpenId] = useState<string | null>(null);
+  // 案件を開いたときに、初めに見せるシート（最初の画面から、レイアウトを直に開く。Version 6.4・Issue #109）
+  const [openSheet, setOpenSheet] = useState<'basic' | 'layout'>('basic');
+  const openProject = (id: string, sheet: 'basic' | 'layout' = 'basic') => { setOpenSheet(sheet); setOpenId(id); };
+  // 「新しいレイアウトを作る」の、会場を選ぶ欄を開いているか
+  const [picking, setPicking] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const open = data.projects.find((p) => p.id === openId);
   const signedIn = store.canShare;
@@ -99,7 +131,7 @@ export default function App() {
     return d.length ? `${shortDate(d[0])}〜${shortDate(d[d.length - 1])}（${d.length}日）` : '';
   };
   const cols: Col<Row>[] = [
-    { key: 'name', title: '案件名', width: 200, get: (r) => r.p.name || '（名称未設定）', onOpen: (r) => setOpenId(r.p.id) },
+    { key: 'name', title: '案件名', width: 200, get: (r) => r.p.name || '（名称未設定）', onOpen: (r) => openProject(r.p.id) },
     { key: 'venue', title: '会場', width: 140, get: (r) => venueName(r.p.venueId) },
     { key: 'period', title: '期間', width: 200, get: (r) => period(r.p) },
     { key: 'contents', title: 'コンテンツ', width: 150, get: (r) => r.est.contentLines.map((l) => l.name).join('、') },
@@ -118,7 +150,7 @@ export default function App() {
   const create = () => {
     const p = newProject(data.venues.length === 1 ? data.venues[0] : undefined);
     store.addProject(p);
-    setOpenId(p.id);
+    openProject(p.id);
   };
   /**
    * 案件の画面から、会場を足す（会場タブへ行かずに、その場で登録する）。使う会場を返す（やめたら null）。
@@ -138,6 +170,26 @@ export default function App() {
     setMaster('venues', [...data.venues, v]);
     return v;
   };
+  // ── レイアウトへの導線（Version 6.4・Issue #109） ──
+  // 最初の画面から、レイアウトを直に作る・開く（案件を作って基本情報を通る、会場タブへ行く、の遠回りを無くす）。
+  // データの形は変えない: レイアウトは、案件の 1 枚のシートのまま。「新しいレイアウト」は、案件を 1 件作って、レイアウトのシートから開く
+  const createLayout = (venue?: Venue) => {
+    const p = newProject(venue);
+    store.addProject(p);
+    setPicking(false);
+    openProject(p.id, 'layout');
+  };
+  const createLayoutAtNewVenue = () => {
+    const name = window.prompt('新しい会場の名前を入力してください（日報を同期する案件は、日報の「会場」と同じ書き方にしてください）');
+    if (name == null) return;
+    const v = addVenueByName(name);
+    if (v) createLayout(v);
+  };
+  // 最近のレイアウト: 案件の更新が新しい順（レイアウト以外の更新でも、新しくなる。更新時刻は、案件ごとに 1 つ）
+  const recent = useMemo(
+    () => [...data.projects].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, RECENT_LAYOUTS),
+    [data.projects],
+  );
   // 複製は新しい案件として V1 から始める。コンテンツ・費用・レイアウトを複製し、スタッフ配置は引き継がない（作業ログ D-19）
   const duplicate = (p: Project) => {
     store.addProject(duplicateProject(p));
@@ -235,6 +287,7 @@ export default function App() {
         {usable && <>
         {tab === 'projects' && open && (
           <ProjectView
+            key={open.id} initialSheet={openSheet}
             project={open} data={data} onBack={() => setOpenId(null)}
             space={space} current={() => store.getProject(open.id)}
             onChange={(fn) => store.updateProject(open.id, fn)}
@@ -243,6 +296,9 @@ export default function App() {
             onSaveVenueTemplate={(venueId, p) => setMaster('venues', data.venues.map((v) => (v.id === venueId
               ? { ...v, template: templateOf(p.layout, v.template) }
               : v)))}
+            // 会場図（背景の画像。Version 6.5）は、会場の行に持つ（1 会場に 1 枚）。置き方を、雛形にも保存すると、次にこの会場で作る図に、同じ置き方で敷かれる
+            onSetVenueMap={(venueId, map) => setMaster('venues', data.venues.map((v) => (v.id === venueId ? withMap(v, map) : v)))}
+            onSaveVenueBg={(venueId, bg) => setMaster('venues', data.venues.map((v) => (v.id === venueId ? { ...v, template: { ...v.template, bg: { ...bg } } } : v)))}
             // レイアウトのファイルを読み込んだときに、パーツマスタに無いパーツを足す（単価 0 円・保有数 0。domain/layoutFile.ts）
             onAddPartTypes={(parts) => setMaster('partTypes', [...data.partTypes, ...parts])}
             onAddVenueAlias={(venueId, name) => {
@@ -256,12 +312,49 @@ export default function App() {
           />
         )}
         {tab === 'projects' && !open && (
+          <section className="home" data-testid="home-layouts">
+            <h2>レイアウト<small>図面を新しく作る・続きを編集する</small></h2>
+            <div className="home__new">
+              <button className="primary" onClick={() => setPicking((v) => !v)} data-testid="new-layout" aria-expanded={picking}>＋ 新しいレイアウトを作る</button>
+            </div>
+            {picking && (
+              <div className="panel home__pick" data-testid="new-layout-pick">
+                <div className="panel__title">どの会場のレイアウトを作りますか？</div>
+                <div className="home__venues">
+                  {data.venues.map((v) => (
+                    <button key={v.id} onClick={() => createLayout(v)} data-testid="new-layout-venue">{v.name.trim() || '（名称未設定の会場）'}</button>
+                  ))}
+                  <button className="home__alt" onClick={createLayoutAtNewVenue} data-testid="new-layout-newvenue">＋ 新しい会場を登録して作る</button>
+                  <button className="home__alt" onClick={() => createLayout()} data-testid="new-layout-blank">会場を決めずに作る（白紙）</button>
+                </div>
+                <div className="panel__hint">
+                  会場を選ぶと、その会場の雛形（通路・入口など）が入った図から始まります。案件が 1 件、新しく作られます（案件名・会期は、あとから「基本情報」で入れられます）。
+                </div>
+              </div>
+            )}
+            {recent.length > 0 && (
+              <>
+                <h3>最近のレイアウト<small>案件の更新が新しい順。押すと、レイアウトの編集を開きます</small></h3>
+                <div className="lrecent" data-testid="recent-layouts">
+                  {recent.map((p, i) => (
+                    <button key={p.id} className="lcard" onClick={() => openProject(p.id, 'layout')} aria-label={`「${p.name || '名称未設定'}」のレイアウトを編集`} data-testid="recent-layout">
+                      <span className="lcard__thumb" aria-hidden="true"><LayoutThumb project={p} data={data} index={i} /></span>
+                      <span className="lcard__name">{p.name || '（名称未設定）'}</span>
+                      <span className="lcard__sub">{venueName(p.venueId) || '会場未選択'}・備品 {p.layout.items.length} 点</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+        )}
+        {tab === 'projects' && !open && (
           <section>
             <h2>案件一覧<small>開催済みの案件は「日報から案件を作成・更新」、開催予定の案件は「＋ 新しい案件」で作ります</small></h2>
             <ReportImport
               data={data} scope={space} live={space !== 'shared' || (shared.online && !shared.fromCache)}
               getProject={store.getProject} updateProject={store.updateProject} addProject={store.addProject}
-              setVenues={(venues) => setMaster('venues', venues)} notify={store.notify} onOpen={setOpenId}
+              setVenues={(venues) => setMaster('venues', venues)} notify={store.notify} onOpen={(id) => openProject(id)}
             />
             {phone ? (
               <div className="plist" data-testid="project-cards">
@@ -269,7 +362,7 @@ export default function App() {
                 {rows.map((r) => (
                   <div key={r.p.id} className="pcard" data-testid="project-card">
                     {/* カード全体が「開く」ボタン。複製・コピー・削除は、下の小さいボタン（押し間違えにくいように分ける） */}
-                    <button className="pcard__open" onClick={() => setOpenId(r.p.id)} aria-label={`案件「${r.p.name || '名称未設定'}」を開く`}>
+                    <button className="pcard__open" onClick={() => openProject(r.p.id)} aria-label={`案件「${r.p.name || '名称未設定'}」を開く`}>
                       {/* 並びは内側の要素で組む（ボタンそのものを格子の入れ物にすると、効かないブラウザがある） */}
                       <span className="pcard__body">
                         <span className="pcard__name">{r.p.name || '（名称未設定）'}<span className="pcard__status" data-testid="pcard-status">{shownStatus(r.p, today).label}</span>{r.warn > 0 && <span className="pcard__warn">⚠ {r.warn}</span>}</span>
@@ -284,6 +377,7 @@ export default function App() {
                       </span>
                     </button>
                     <div className="pcard__actions">
+                      <button onClick={() => openProject(r.p.id, 'layout')} data-testid="pcard-layout" aria-label={`「${r.p.name || '名称未設定'}」のレイアウトを編集`}>レイアウト</button>
                       <button onClick={() => duplicate(r.p)}>複製</button>
                       {signedIn && <button data-testid="copy-project" onClick={() => copyTo(r.p)}>{onShared ? '端末へコピー' : '共有へコピー'}</button>}
                       <button onClick={() => remove(r.p)} aria-label={`案件「${r.p.name || '名称未設定'}」を削除`}>削除</button>
@@ -297,7 +391,8 @@ export default function App() {
               rows={rows} cols={cols} rowKey={(r) => r.p.id} onAdd={create} addLabel="＋ 新しい案件"
               rowActions={(r) => (
                 <>
-                  <button className="cellbtn cellbtn--wide primary" onClick={() => setOpenId(r.p.id)}>開く</button>
+                  <button className="cellbtn cellbtn--wide primary" onClick={() => openProject(r.p.id)}>開く</button>
+                  <button className="cellbtn cellbtn--wide" title="この案件のレイアウト（図面）の編集を、直に開きます" onClick={() => openProject(r.p.id, 'layout')} data-testid="row-layout">図面</button>
                   <button className="cellbtn cellbtn--wide" title="コンテンツ・費用・レイアウトを複製します（スタッフ配置は引き継ぎません）" onClick={() => duplicate(r.p)}>複製</button>
                   {signedIn && (
                     <button className="cellbtn cellbtn--wide" data-testid="copy-project" title={onShared ? 'この案件の写しを「この端末だけのデータ」に作ります' : 'この案件の写しを共有データに作ります'} onClick={() => copyTo(r.p)}>
@@ -313,7 +408,13 @@ export default function App() {
           </section>
         )}
         {tab === 'staff' && <StaffMaster data={data} setMaster={setMaster} />}
-        {tab === 'venues' && <VenueMaster data={data} setMaster={setMaster} foreign={space === 'shared' ? shared.foreign : undefined} />}
+        {tab === 'venues' && (
+          <VenueMaster
+            data={data} setMaster={setMaster} foreign={space === 'shared' ? shared.foreign : undefined}
+            // 会場の一覧から、その会場のレイアウトを直に作る（案件を 1 件作り、レイアウトのシートから開く）
+            onCreateLayout={(v) => { setTab('projects'); createLayout(v); }}
+          />
+        )}
         {tab === 'contents' && <ContentMaster data={data} setMaster={setMaster} />}
         {tab === 'parts' && <PartMaster data={data} setMaster={setMaster} />}
         </>}

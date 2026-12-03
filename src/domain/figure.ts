@@ -8,8 +8,11 @@
 // 取りこぼしを防ぐ決まり:
 //   図（LayoutSvg）は、このモデルだけを見て描く。モデルに無いものは図に出ない＝指紋に入っていないものが図を変えることはない。
 //   例外は 3 つだけで、いずれも指紋に入れない: 版番号（指紋から決まるもの）・作成日（毎日変わるもの）・編集用の表示（選択枠・補助グリッド。出力されない）。
-import { DimensionStatus, Dir, EnvElement, EnvKind, Finish, Layout, PartCategory, PartType, SeatRole, Tone } from '../types';
-import { GroupLabel, buildLabels, itemSize, layoutTitle, nextVersion, noteLines } from './layout';
+//
+// 会場図（背景の画像。Version 6.5）: 出力に入れる会場図は、モデルに入れる（画像の要約値と、置き方）。画像そのものは、モデルにも指紋にも入れない
+// （描くときに、要約値の合う画像を、別に受け取る）。出力に入れない会場図（画面にだけ出す）は、編集用の表示なので、モデルに入れない。
+import { DimensionStatus, Dir, EnvElement, EnvKind, Finish, Layout, LayoutBg, PartCategory, PartType, SeatRole, Tone, VenueMap } from '../types';
+import { GroupLabel, buildLabels, itemSize, layoutTitle, matchBg, nextVersion, normAngle, noteLines } from './layout';
 import { compactDate, periodText } from './util';
 
 export interface FigureEnv {
@@ -21,6 +24,8 @@ export interface FigureEnv {
   sublabel?: string;
   tone?: Tone;
   dir?: Dir;
+  /** 傾き（度。0 より大きく 180 未満）。傾けたものだけに入る（傾きの無いものの形・指紋を、これまでと同じに保つ） */
+  angle?: number;
 }
 export interface FigureItem {
   id: string;
@@ -33,6 +38,20 @@ export interface FigureItem {
   known: boolean;
   /** 図に出す表示名（自動の番号、または手入力。空なら出さない） */
   label: string;
+  /** 傾き（度。0 より大きく 180 未満）。傾けたものだけに入る */
+  angle?: number;
+}
+
+/** 会場図（背景）の、図に出る形。画像は、要約値（image）で指す */
+export interface FigureBg {
+  image: string;
+  x: number; y: number; w: number; h: number;
+  /** 傾き（度。0 以上 360 未満） */
+  angle: number;
+  /** 濃さ（0.1〜1） */
+  opacity: number;
+  /** 縮尺を合わせてあるか。合わせていない会場図を出力する図には、「縮尺は未確認」と入れる */
+  scaled: boolean;
 }
 /**
  * 凡例の項目。図で実際に使っているものだけを、決まった言葉で出す。
@@ -76,6 +95,8 @@ export interface FigureModel {
   groups: GroupLabel[];
   /** 提出用の体裁（有効にしているレイアウトだけ） */
   finish?: FigureFinish;
+  /** 会場図（背景。出力に入れるものだけ。無い・非表示・出力に入れないレイアウトでは、モデルにこの項目が無い） */
+  bg?: FigureBg;
 }
 export interface FigureContext {
   mode: 'project' | 'template';
@@ -83,11 +104,14 @@ export interface FigureContext {
   venueName: string;
   startDate: string;
   endDate: string;
+  /** 会場図の画像（会場に、会場図があるときだけ。要約値と、画素数。画像そのものは、渡さない）。無ければ、置き方があっても、会場図は図に出ない */
+  map?: { id: string; w: number; h: number };
 }
 
 /** 周辺環境 1 つを、その種別が実際に描画に使う項目だけにする */
 function envOf(e: EnvElement): FigureEnv {
-  const base: FigureEnv = { id: e.id, kind: e.kind, x: e.x, y: e.y, w: e.w, h: e.h, label: e.label ?? '' };
+  const angle = normAngle(e.angle);
+  const base: FigureEnv = { id: e.id, kind: e.kind, x: e.x, y: e.y, w: e.w, h: e.h, label: e.label ?? '', ...(angle !== 0 ? { angle } : {}) };
   switch (e.kind) {
     case 'shop': return { ...base, sublabel: e.sublabel ?? '', tone: e.tone ?? 'gray' };
     case 'wall': return { ...base, tone: e.tone === 'orange' ? 'orange' : 'gray' };       // 橙かそれ以外かだけが色を変える
@@ -124,6 +148,52 @@ function finishOf(f: Finish, env: FigureEnv[], items: FigureItem[], mode: Figure
   };
 }
 
+// ── 会場図の画像（会場マスタの行に持つ。types.ts の VenueMap） ──
+/**
+ * 取り込むときに収める大きさ（data URL の文字数）。画像は、会場マスタの行と一緒に保存する:
+ * 共有データは 1 件 1MB まで・「この端末だけのデータ」は、ブラウザの保存領域（数 MB）を全データで分け合うので、小さく収める（export/image.ts が、この大きさまで縮める）
+ */
+export const MAP_MAX_CHARS = 300_000;
+/** 受け取る大きさの上限（これより大きい画像は、読み込まない。ファイル・バックアップから入ってくるもの。共有データの 1 件 1MB に、余裕を持って収まる大きさ） */
+export const MAP_HARD_MAX = 700_000;
+/** 会場図として受け取れる画像の文字列か（JPEG・PNG の data URL。base64）。ほかの場所を指す URL は、受け取らない */
+export function isMapSrc(src: unknown): src is string {
+  return typeof src === 'string' && src.length <= MAP_HARD_MAX && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(src);
+}
+/** 画像から、会場図を作る。id は、画像の要約値（同じ画像なら、同じ値。図の指紋に入る） */
+export function makeMap(src: string, w: number, h: number): VenueMap {
+  return { id: digest(src), src, w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)) };
+}
+/** 会場の行に、会場図を入れる・外す（null）。外すときは、項目そのものを持たない（会場図の無い会場の形を、これまでと同じに保つ） */
+export function withMap<V extends { map?: VenueMap }>(venue: V, map: VenueMap | null): V {
+  const { map: _old, ...rest } = venue;
+  return (map ? { ...rest, map } : rest) as V;
+}
+/**
+ * 保存されていた会場図を、形の正しいものだけにする。読めないもの・画像でないもの・大きすぎるものは、undefined（会場図なし）。
+ * id は、画像から作り直す（保存されていた値は、使わない。画像と id が食い違って、違う図が、同じ版に見えないように）
+ */
+export function hydrateMap(raw: unknown): VenueMap | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const size = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 1 ? Math.round(v) : null);
+  const w = size(r.w), h = size(r.h);
+  if (!isMapSrc(r.src) || w === null || h === null) return undefined;
+  return makeMap(r.src, w, h);
+}
+
+/**
+ * 会場図を、図に出る形にする。会場図の画像が無い（map が無い）・置き方が無い・非表示のときは、undefined。
+ * 置き方は、いまの画像のものに直してから出す（layout.ts の matchBg。画像を置き換えたあとの、ほかのレイアウト）:
+ * 枠が、画像の縦横比と違えば、枠の中に収めた形で出す（引き伸ばさない）。縮尺を合わせた印は、いまの画像で付けたものだけを、数える。
+ * 出力に入れるもの（モデルに入れる）と、画面にだけ出すもの（編集用の表示）は、呼ぶ側が、置き方の noPrint で分ける
+ */
+export function figureBg(bg: LayoutBg | undefined, map: { id: string; w: number; h: number } | undefined): FigureBg | undefined {
+  if (!bg || !map || bg.hidden) return undefined;
+  const b = matchBg(bg, map);
+  return { image: map.id, x: b.x, y: b.y, w: b.w, h: b.h, angle: normAngle(b.angle, 360), opacity: b.opacity, scaled: !!b.scaled };
+}
+
 export function figureModel(layout: Layout, partTypes: PartType[], ctx: FigureContext): FigureModel {
   const labels = buildLabels(layout, partTypes);
   const env = layout.env.map(envOf);
@@ -132,14 +202,17 @@ export function figureModel(layout: Layout, partTypes: PartType[], ctx: FigureCo
     const s = itemSize(it, pt);
     const category = pt?.category ?? 'other';
     const label = labels.items.get(it.id) ?? '';
+    const angle = normAngle(it.angle);
     return {
       id: it.id, x: it.x, y: it.y, w: s.w, h: s.h, category,
       role: pt && category === 'chair' ? (pt.seatRole ?? 'work') : null,
       known: !!pt,
       // POP は表示名を枠の上に 1 行で描く（改行は空白でつなぐ）。描かれる形にそろえておく（改行の有無だけで版が上がらないように）
       label: category === 'pop' ? label.replace(/\n/g, ' ') : label,
+      ...(angle !== 0 ? { angle } : {}),
     };
   });
+  const bg = layout.bg?.noPrint ? undefined : figureBg(layout.bg, ctx.map);
   return {
     title: ctx.mode === 'project' ? { kind: 'project', project: ctx.projectName, venue: ctx.venueName } : { kind: 'template', venue: ctx.venueName },
     period: ctx.mode === 'project' ? periodText(ctx.startDate, ctx.endDate) : '',
@@ -152,6 +225,8 @@ export function figureModel(layout: Layout, partTypes: PartType[], ctx: FigureCo
     groups: labels.groups,
     // 体裁を有効にしていないレイアウトでは、項目そのものを作らない（従来の図・従来の指紋のまま）
     ...(layout.finish ? { finish: finishOf(layout.finish, env, items, ctx.mode) } : {}),
+    // 会場図も、出力に入れるものがあるレイアウトだけ（無いレイアウトの図・指紋は、これまでと同じ）
+    ...(bg ? { bg } : {}),
   };
 }
 
@@ -185,12 +260,13 @@ function figureFileBase(ctx: FigureContext, version: number): string {
 
 // ── 指紋 ─────────────────────────────────────────────────────
 /** 何が変わったかを示せるよう、区分ごとに指紋を取る */
-export const SECTIONS = ['title', 'period', 'caption', 'notes', 'size', 'env', 'items', 'finish'] as const;
+export const SECTIONS = ['title', 'period', 'caption', 'notes', 'size', 'env', 'items', 'finish', 'bg'] as const;
 export type Section = (typeof SECTIONS)[number];
 export const SECTION_LABEL: Record<Section, string> = {
   title: '案件名・会場名', period: '会期', caption: 'タイトル下の注記', notes: '未確認事項',
   size: '図面サイズ', env: '周辺環境', items: 'パーツ（位置・寸法・種類・表示名）',
   finish: '体裁（凡例・制作表記・寸法の確認状況）',
+  bg: '会場図（背景）',
 };
 export type Fingerprint = Record<string, string>;
 
@@ -224,18 +300,20 @@ function sections(m: FigureModel): Record<Section, unknown> {
     env: m.env.map(({ id: _id, ...e }) => e),
     items: [m.items.map(({ id: _id, ...i }) => i), m.groups.map(({ groupId: _g, ...g }) => g)],
     finish: m.finish,
+    bg: m.bg,
   };
 }
 /**
  * 体裁（finish）の区分は、体裁を有効にしているレイアウトだけに付ける。
  * 有効にしていないレイアウトの指紋は、Version 5 までと同じ 7 区分のまま（出力済みの版が「変わった」と判定されない）。
  * 体裁を有効にした・やめたときは、区分の有無が食い違うので「変わった」になる（図が変わるので、次の版になる）。
+ * 会場図（bg）の区分も、同じ: 出力に入れる会場図があるレイアウトだけに付ける（無いレイアウトの指紋は、これまでと同じ）。
  */
 export function fingerprint(m: FigureModel): Fingerprint {
   const d = sections(m);
   const out: Fingerprint = {};
   for (const s of SECTIONS) {
-    if (s === 'finish' && d.finish === undefined) continue;
+    if ((s === 'finish' || s === 'bg') && d[s] === undefined) continue;
     out[s] = digest(stable(d[s]));
   }
   return out;
