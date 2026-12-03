@@ -3,10 +3,11 @@
 import { describe, expect, it } from 'vitest';
 import { defaultJcos, jcosEstimate, withJcosDay } from '../domain/jcos';
 import { unmatchedGaps, usableReportDays } from '../domain/report';
-import { mkContent, mkData, mkProject } from '../domain/testkit';
+import { makeMap } from '../domain/figure';
+import { mkContent, mkData, mkProject, venue1 } from '../domain/testkit';
 import { projectWarnings } from '../domain/warnings';
-import { Project, ReportSync } from '../types';
-import { hydrateData, hydrateProject } from './localData';
+import { AppData, Project, ReportSync } from '../types';
+import { hydrateData, hydrateItem, hydrateProject } from './localData';
 
 const SYNC: ReportSync = {
   at: '2026-11-14T09:00:00.000Z', venueId: 'v1', startDate: '2026-12-05', endDate: '2026-12-06',
@@ -99,5 +100,40 @@ describe('形の崩れた Version 4 の項目（画面が落ちない形にそ�
       const p = hydrateProject(broken({ jcos: a, reportSync: b, actualsManual: a, reportClaims: b, reportSource: a, contents: [mkContent()] }));
       expect(() => usable(p), JSON.stringify([a, b])).not.toThrow();
     }
+  });
+});
+
+describe('会場図（会場の行に持つ、背景の画像）と、その置き方・傾き（Version 6.5）', () => {
+  const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==';
+  const venues = (raw: unknown[]): AppData['venues'] => hydrateData({ venues: raw } as unknown as Partial<AppData>).venues;
+  it('会場図の無い会場には、項目を足さない（保存済みのデータの形を、変えない）', () => {
+    const [v] = venues([venue1]);
+    expect('map' in v).toBe(false);
+    expect(v).toEqual(venue1);
+  });
+  it('アプリが書いた会場図は、そのまま読める。id は、画像から作り直す（食い違った id を、信じない）', () => {
+    const map = makeMap(JPEG, 1200, 800);
+    expect(venues([{ ...venue1, map }])[0]).toEqual({ ...venue1, map });
+    expect(venues([{ ...venue1, map: { ...map, id: 'ほかの値' } }])[0].map).toEqual(map);
+    // 共有データは、1 件ずつ届く（同じ整え方）
+    expect(hydrateItem.venues({ ...venue1, map: { ...map, id: 'x' } }).map).toEqual(map);
+  });
+  it('読めないもの（ほかの場所を指す URL・画像でないもの・形の違うもの）は、会場図なしにする。会場の、ほかの項目は、そのまま', () => {
+    for (const map of [null, 'x', 3, [], {}, { src: 'https://example.com/map.png', w: 10, h: 10 }, { src: 'data:image/svg+xml;base64,PHN2Zz4=', w: 10, h: 10 }, { src: JPEG, w: 0, h: 10 }, { src: JPEG }]) {
+      const [v] = venues([{ ...venue1, memo: '搬入口は北', map }]);
+      expect('map' in v, JSON.stringify(map)).toBe(false);
+      expect(v).toEqual({ ...venue1, memo: '搬入口は北' });
+    }
+  });
+  it('レイアウト・雛形の、会場図の置き方: 読めるものは、そのまま。読めないものは、外す。パーツ・周辺環境の傾きは、そのまま読む', () => {
+    const bg = { x: 0, y: 95, w: 1440, h: 960, angle: 90, opacity: 0.6, scaled: 'img1' };
+    const p = mkProject();
+    const layout = { ...p.layout, bg, items: [{ id: 'i1', partTypeId: 'pt-table', x: 100, y: 100, rot: 0 as const, angle: 45 }] };
+    const back = hydrateProject({ ...p, layout });
+    expect(back.layout.bg).toEqual(bg);
+    expect(back.layout.items[0].angle).toBe(45);
+    expect('bg' in hydrateProject({ ...p, layout: { ...layout, bg: { x: 0, y: 0, w: 0, h: 10, opacity: 1 } } }).layout).toBe(false);
+    expect('bg' in hydrateProject(p).layout).toBe(false);
+    expect(venues([{ ...venue1, template: { ...venue1.template, bg } }])[0].template.bg).toEqual(bg);
   });
 });

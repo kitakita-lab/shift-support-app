@@ -8,6 +8,8 @@
 //   Z … 図の拡大表示と、選んだものへの操作（Version 6.1）
 //   Q … 図のそばの「追加」の欄・数値での入力・スマホでの並び順・ボタンの文字の選択（Version 6.3・Issue #107）
 //   R … 図の上での直の操作（層をまたぐ選択・下の操作の帯・つまみでの大きさ変更）と、レイアウトへの導線（Version 6.4・Issue #107・#109）
+//   A … 斜めの配置（備品・周辺環境・グループの傾き。Version 6.5）
+//   B … 会場図（背景の画像）の取り込み・位置合わせ・固定・濃さ・縮尺合わせ・出力・くり返しの利用（Version 6.5）
 //
 // 使い方:
 //   node e2e/v4.mjs                                   … 開発サーバーを自分で起動して確認
@@ -2545,6 +2547,647 @@ add('R6', 'PC（マウス）でも、「パーツ配置」の間は、会場区�
   await selPanel(page).locator('[data-testid="nudge"]').waitFor();
 });
 
+// A・B. 斜めの配置と、会場図（背景の画像）（Version 6.5。iPhone 相当の幅・タッチ。B5 だけ、PC）
+//    本番での利用で出た要望: テーブル・区画などを、斜めにも置きたい／施設のフロアマップ・会場図を取り込んで、その上に、ブースを作りたい
+//    会場図の画像は、ここで作る架空の模様（市松）だけを使う（実在の施設の図は、使わない・保存しない）
+const tid = (page, id) => page.locator(`[data-testid="${id}"]`);
+const versionStatus = (page) => tid(page, 'version-state').getAttribute('data-status');
+/** パーツの、図の上での大きさ（向き rot を反映） */
+const sizeOfItem = (data, it) => { const t = data.partTypes.find((x) => x.id === it.partTypeId); return it.rot === 90 ? { w: t.depthCm, h: t.widthCm } : { w: t.widthCm, h: t.depthCm }; };
+/** 開いている案件（サンプルの「ikyu」）の図の、会場図の置き方 */
+const bgNow = async (page) => (await openLayout(page)).bg;
+/** 位置合わせの帯（画面の下）のボタンを、指で押す */
+async function tapBgBar(page, id) {
+  const btn = tid(page, 'bgbar').locator(`[data-testid="${id}"]`);
+  await btn.evaluate((el) => el.scrollIntoView({ inline: 'center', block: 'nearest' }));
+  await sleep(120);
+  const b = await btn.boundingBox();
+  await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  await sleep(150);
+}
+/** 架空の会場図: 1200×800px の市松（1 ます 100px）。紙の色は、図の背景 */
+const MAP = { w: 1200, h: 800, cell: 100, a: [230, 60, 60], b: [60, 60, 230], paper: [250, 249, 246] };
+const checkerPng = async (page) => Buffer.from(await page.evaluate(({ w, h, cell, a, b }) => {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  for (let j = 0; j < h / cell; j++) for (let i = 0; i < w / cell; i++) { x.fillStyle = `rgb(${((i + j) % 2 ? b : a).join(',')})`; x.fillRect(i * cell, j * cell, cell, cell); }
+  return c.toDataURL('image/png').split(',')[1];
+}, MAP), 'base64');
+/** 会場図（架空の画像）を取り込む。敷かれた置き方を返す（layoutOf は、開いている図の取り方） */
+async function importMap(page, layoutOf = () => openLayout(page)) {
+  await tid(page, 'map-input').setInputFiles({ name: 'floor.png', mimeType: 'image/png', buffer: await checkerPng(page) });
+  const bg = await until(async () => (await layoutOf()).bg, (b) => !!b, 8000);
+  ok(bg, '画像を選んでも、会場図が敷かれない');
+  return bg;
+}
+/** 固定する（位置合わせの帯）。帯が消えるまで待つ */
+async function lockMap(page) {
+  await tapBgBar(page, 'bar-bg-lock');
+  eq(await until(() => tid(page, 'bgbar').count(), (c) => c === 0), 0, '「固定する」を押したあとの、位置合わせの帯');
+}
+/** 画像（PNG・JPEG のバイト列）の大きさと、指定した点（px）の色 */
+const pixelsOf = (page, buf, type, pts) => page.evaluate(async ({ b64, type, pts }) => {
+  const img = new Image();
+  await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('画像を読めません')); img.src = `data:${type};base64,${b64}`; });
+  const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0);
+  return { w: c.width, h: c.height, px: pts.map(([px, py]) => [...x.getImageData(Math.round(px), Math.round(py), 1, 1).data].slice(0, 3)) };
+}, { b64: buf.toString('base64'), type, pts });
+/** 図の全体の枠（cm）。拡大中でも、全体 */
+const fullBox = (page) => page.evaluate(() => { const s = document.querySelector('svg.layout-svg'); const f = s.getAttribute('data-fullbox'); if (f) return f.split(/\s+/).map(Number); const v = s.viewBox.baseVal; return [v.x, v.y, v.width, v.height]; });
+/** 図面上の点（cm）→ 出力した画像の上の点（px）。pad は、画像の余白（図の幅に対する割合。PNG は 0.02・PDF の中の画像は 0） */
+const toImage = (vb, imgW, pad) => { const m = Math.round((imgW * pad) / (1 + 2 * pad)), s = (imgW - 2 * m) / vb[2]; return (X, Y) => [m + (X - vb[0]) * s, m + (Y - vb[1]) * s]; };
+async function exportPng(page) {
+  const [dl] = await Promise.all([page.waitForEvent('download'), tid(page, 'export-png').click()]);
+  const buf = await saved(dl);
+  await page.waitForFunction(() => !document.querySelector('.toolbar button.primary')?.disabled);
+  await sleep(200);
+  return buf;
+}
+async function exportPdf(page) {
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /PDF ダウンロード/ }).click()]);
+  const buf = await saved(dl);
+  await page.waitForFunction(() => !document.querySelector('.toolbar button.primary')?.disabled);
+  await sleep(200);
+  return buf;
+}
+/** PDF の中の、図の画像（JPEG） */
+const jpegOfPdf = (pdf) => { const s = pdf.indexOf('stream\n', pdf.indexOf('/DCTDecode')) + 7; return pdf.subarray(s, pdf.indexOf('\nendstream', s)); };
+const colorGap = (p, q) => Math.max(...p.map((v, k) => Math.abs(v - q[k])));
+/** 市松の、ます目の中心（図面の座標）と、その色。図面の端に近いもの・図面の外のものは、除く（会場図は、図面の中だけに描く） */
+function mapCells(bg, W, H) {
+  const o = [];
+  const cx = bg.x + bg.w / 2, cy = bg.y + bg.h / 2, t = ((bg.angle ?? 0) * Math.PI) / 180;
+  for (let j = 0; j < MAP.h / MAP.cell; j++) for (let i = 0; i < MAP.w / MAP.cell; i++) {
+    const dx = (((i + 0.5) * MAP.cell) / MAP.w - 0.5) * bg.w, dy = (((j + 0.5) * MAP.cell) / MAP.h - 0.5) * bg.h;
+    const X = cx + dx * Math.cos(t) - dy * Math.sin(t), Y = cy + dx * Math.sin(t) + dy * Math.cos(t);
+    if (X > 20 && Y > 20 && X < W - 20 && Y < H - 20) o.push({ X, Y, col: (i + j) % 2 ? MAP.b : MAP.a });
+  }
+  return o;
+}
+/**
+ * 出力した画像（withBg）に、会場図が、決めた位置・大きさ・傾き・濃さで入っているか。
+ * 会場図を敷く前の出力（base）で、何も描かれていなかった所（紙の色）だけで比べる（備品・区画の下は、見えないので）。
+ * 返すのは、比べた点の数（free）と、色が合わなかった点（bad）。same を true にすると、「敷く前と同じ色か」を比べる
+ */
+async function bgInImage(page, withBg, base, type, bg, size, pad, tol, same = false) {
+  const vb = await fullBox(page);
+  const cs = mapCells(bg, size.w, size.h);
+  const at = toImage(vb, (await pixelsOf(page, base, type, [])).w, pad);
+  const pts = cs.map((c) => at(c.X, c.Y));
+  const p0 = (await pixelsOf(page, base, type, pts)).px, p1 = (await pixelsOf(page, withBg, type, pts)).px;
+  const bad = [];
+  let free = 0;
+  cs.forEach((c, k) => {
+    if (colorGap(p0[k], MAP.paper) > (type === 'image/jpeg' ? 6 : 3)) return;
+    free++;
+    const want = same ? p0[k] : c.col.map((v, j) => Math.round(bg.opacity * v + (1 - bg.opacity) * MAP.paper[j]));
+    if (colorGap(p1[k], want) > tol) bad.push({ at: [Math.round(c.X), Math.round(c.Y)], got: p1[k], want });
+  });
+  return { free, bad };
+}
+const showBad = (r) => `比べた点 ${r.free}・合わない点 ${r.bad.length}${r.bad.length ? ` 例 ${JSON.stringify(r.bad.slice(0, 2))}` : ''}`;
+
+add('A1', '選んだ備品を、斜めに置ける: 下の帯の「45°」と、「選択中」の欄の「傾き」（数値）。位置・備品の数・収支は、変わらない。90° の回転・複製・「元に戻す」・再読み込みでも、傾きが保たれる', async ({ page }) => {
+  await setup(page);
+  const profit0 = await headProfit(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const d0 = await appData(page), l0 = await openLayout(page);
+  const angled = async () => (await openLayout(page)).items.filter((i) => i.angle !== undefined).map((i) => [i.id, i.angle]);
+  eq(await angled(), [], '前提: サンプルの図に、傾けたパーツは無い');
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  await tapOn(page, label);
+  await bar(page).waitFor();
+  // (1) 下の帯の「45°」: 枠の中心を軸に、45° 傾く。位置（左上の角）・向きは、そのまま
+  await tapBar(page, 'bar-turn45');
+  const a1 = await until(angled, (a) => a.length === 1);
+  eq(a1.map((x) => x[1]), [45], '「45°」を 1 回押したあとの傾き');
+  const id = a1[0][0], it0 = l0.items.find((i) => i.id === id), s0 = sizeOfItem(d0, it0);
+  const cx = it0.x + s0.w / 2, cy = it0.y + s0.h / 2;
+  const me = async () => (await openLayout(page)).items.find((i) => i.id === id);
+  eq(await me(), { ...it0, angle: 45 }, '傾けても、位置（左上の角）・向きは、変わらない（傾きだけが増える）');
+  const drawn = () => label.evaluate((el) => el.closest('g[transform]')?.getAttribute('transform') ?? '');
+  eq(await drawn(), `rotate(45 ${cx} ${cy})`, '図の上でも、枠の中心を軸に、傾く');
+  ok((await selPanel(page).innerText()).includes('傾き 45°'), '「選択中」の欄に、傾きが出る');
+  eq(await selNum(page, 'angle').inputValue(), '45', '「傾き」の欄の値');
+  // (2) 45° を 4 回（180°）で、まっすぐに戻る。戻したパーツは、傾ける前と同じ（傾きの項目を、残さない）
+  for (let k = 0; k < 3; k++) await tapBar(page, 'bar-turn45');
+  eq(await until(angled, (a) => a.length === 0), [], '「45°」を 4 回押すと、まっすぐに戻る');
+  eq((await openLayout(page)).items, l0.items, 'まっすぐに戻したパーツは、傾ける前と同じ');
+  // (3) 数値で決める。180 以上は、同じ向きの 0〜179° に直る
+  await typeNum(page, 'angle', '30');
+  eq(await until(angled, (a) => a.length === 1 && a[0][1] === 30), [[id, 30]], '傾きを、数値（30）で決めたあと');
+  await typeNum(page, 'angle', '200');
+  eq(await until(angled, (a) => a.length === 1 && a[0][1] === 20), [[id, 20]], '180 以上の値は、同じ向きの 0〜179° に直る（200 → 20）');
+  eq(await drawn(), `rotate(20 ${cx} ${cy})`, '数値で決めた傾きが、図に出る');
+  // (4) 1 回の変更は、「元に戻す」1 回で戻る
+  await undoTap(page);
+  eq(await until(angled, (a) => a.length === 1 && a[0][1] === 30), [[id, 30]], '「元に戻す」1 回で、1 つ前の傾き（30°）に戻る');
+  // (5) 備品の数・収支は、変わらない
+  eq(await countOf(page, it0.partTypeId), l0.items.filter((i) => i.partTypeId === it0.partTypeId).length, '傾けても、備品の数は変わらない');
+  eq(await headProfit(page), profit0, '傾けても、収支は変わらない');
+  // (6) これまでの 90° の回転も、そのまま使える（向きだけが変わり、傾きは残る。中心は、動かない）。「元に戻す」で、選択は外れているので、選び直す
+  await showFigure(page);
+  await sleep(250);
+  await tapOn(page, label);
+  await bar(page).waitFor();
+  await tapBar(page, 'bar-rotate');
+  const r = await until(me, (i) => i.rot !== it0.rot);
+  eq([r.rot, r.angle], [it0.rot === 0 ? 90 : 0, 30], '90° 回しても、傾きは残る（向きだけが変わる）');
+  ok(near(r.x + s0.h / 2, cx, 0.05) && near(r.y + s0.w / 2, cy, 0.05), `90° 回しても、中心は動かない（${[r.x, r.y]}）`);
+  // (7) 複製したものも、同じ傾き
+  await tapBar(page, 'bar-duplicate');
+  const l2 = await until(() => openLayout(page), (l) => l.items.length === l0.items.length + 1);
+  const copy = l2.items.find((i) => !l0.items.some((o) => o.id === i.id));
+  eq([copy.partTypeId, copy.rot, copy.angle], [it0.partTypeId, r.rot, 30], '複製したものも、同じ傾き');
+  // (8) 再読み込みしても、残る
+  await sleep(1300);
+  await page.reload();
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  eq((await angled()).map((x) => x[1]), [30, 30], '再読み込みしたあとの傾き（元のものと、複製）');
+  eq(await page.locator('svg.layout-svg g[transform^="rotate(30 "]').count(), 2, '再読み込みしたあとも、図の上で、傾いている');
+}, phone);
+
+add('A2', '周辺環境（店舗など）と、グループ（L 字）も、斜めに置ける。グループは、並びを保ったまま、まとめて傾く。傾きは、PNG・PDF の出力にも入る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const d0 = await appData(page), l0 = await openLayout(page);
+  // (1) 周辺環境: 枠の位置・大きさは、そのまま。枠の中心を軸に、傾く
+  const shop = l0.env.find((e) => e.kind === 'shop' && e.label.includes('DECO'));
+  ok(shop, '前提: サンプルの図に、周辺店舗（DECO HOME）がある');
+  await tapCm(page, shop.x + shop.w / 2, shop.y + shop.h * 0.7);
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  const envNow = async () => (await openLayout(page)).env.find((e) => e.id === shop.id);
+  const turned = (a) => page.locator(`svg.layout-svg g[transform="rotate(${a} ${shop.x + shop.w / 2} ${shop.y + shop.h / 2})"]`).count();
+  await tapBar(page, 'bar-turn45');
+  eq(await until(envNow, (e) => e.angle === 45), { ...shop, angle: 45 }, '周辺環境を「45°」で傾けたあと（位置・大きさは、そのまま）');
+  eq(await turned(45), 1, '図の上でも、枠の中心を軸に、傾く');
+  ok((await selPanel(page).locator('[data-testid="env-size"]').innerText()).includes('傾き 45°'), '「選択中」の欄に、傾きが出る');
+  await typeNum(page, 'angle', '100');
+  eq((await until(envNow, (e) => e.angle === 100)).angle, 100, '周辺環境の傾きを、数値（100）で決めたあと');
+  eq(await turned(-80), 1, '90° を超える傾きは、文字が逆さまにならない向きで描く（100° → −80°。枠の形は、同じ）');
+  await typeNum(page, 'angle', '0');
+  eq(await until(envNow, (e) => e.angle === undefined), shop, '0 に戻すと、傾ける前と同じ（傾きの項目を、残さない）');
+  const lEnv = await openLayout(page);
+  // (2) グループ（L 字）: 並びを保ったまま、まとめて傾く（1 台ずつ、その場で傾くのではない）
+  await showFigure(page);
+  await sleep(250);
+  await tapOn(page, page.locator('svg.layout-svg tspan', { hasText: /^①-1$/ }));
+  await bar(page).locator('[data-testid="selbar-name"]', { hasText: 'グループ' }).waitFor();
+  const centers = (items) => items.map((i) => { const s = sizeOfItem(d0, i); return [i.x + s.w / 2, i.y + s.h / 2]; });
+  const mean = (c) => [c.reduce((n, p) => n + p[0], 0) / c.length, c.reduce((n, p) => n + p[1], 0) / c.length];
+  const gaps = (c) => c.flatMap((p, i) => c.slice(i + 1).map((q) => Math.hypot(p[0] - q[0], p[1] - q[1])));
+  await tapBar(page, 'bar-turn45');
+  const l1 = await until(() => openLayout(page), (l) => l.items.some((i) => i.angle === 45));
+  const g1 = l1.items.filter((i) => i.angle === 45);
+  eq([g1.length, new Set(g1.map((i) => i.groupId)).size, !!g1[0]?.groupId], [3, 1, true], 'グループの 3 台が、そろって 45° 傾く');
+  const g0 = l0.items.filter((i) => g1.some((t) => t.id === i.id));
+  const c0 = centers(g0), c1 = centers(g1), m0 = mean(c0), m1 = mean(c1);
+  ok(near(m0[0], m1[0], 0.2) && near(m0[1], m1[1], 0.2), `グループを傾けても、全体の中心は動かない（${m0} → ${m1}）`);
+  ok(gaps(c0).every((d, k) => near(d, gaps(c1)[k], 0.3)), `グループを傾けても、並び（台どうしの間隔）は変わらない（${gaps(c0).map(Math.round)} → ${gaps(c1).map(Math.round)}）`);
+  ok(c0.some((p, k) => !near(p[0], c1[k][0], 1) || !near(p[1], c1[k][1], 1)), '並びごと回る（1 台ずつ、その場で傾くのではない）');
+  eq(l1.items.length, l0.items.length, 'グループを傾けても、パーツの数は変わらない');
+  await undoTap(page);
+  eq((await until(() => openLayout(page), (l) => !l.items.some((i) => i.angle !== undefined))).items, lEnv.items, '「元に戻す」1 回で、グループが、傾ける前の配置に戻る');
+  // (3) 出力: 白紙のレイアウトに、テーブル 1 台だけを置いて、傾ける前とあとの画像の色で確かめる
+  //     テーブル（150×60）の中心から、右へ 65cm の点 A は、まっすぐなら中・45° なら外。右へ 24.75・下へ 53.03cm の点 B は、まっすぐなら外・45° なら中
+  await back(page);
+  await tid(page, 'new-layout').click();
+  await tid(page, 'new-layout-blank').click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  const blank = async () => { const d = await appData(page); return d.projects.find((p) => !d0.projects.some((o) => o.id === p.id)).layout; };
+  await tapOn(page, tid(page, 'quick-part-pt-table'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  await typeNum(page, 'x', '600');
+  await typeNum(page, 'y', '500');
+  const t0 = (await until(blank, (l) => l.items[0]?.x === 600 && l.items[0]?.y === 500)).items[0];
+  eq([t0.x, t0.y, t0.rot, t0.angle ?? 0], [600, 500, 0, 0], '前提: 白紙の図に、まっすぐなテーブルを 1 台置いた');
+  const C = [600 + 75, 500 + 30], A = [C[0] + 65, C[1]], B = [C[0] + 24.75, C[1] + 53.03];
+  const onPaper = async (buf, type, pad) => {
+    const at = toImage(await fullBox(page), (await pixelsOf(page, buf, type, [])).w, pad);
+    return (await pixelsOf(page, buf, type, [at(...A), at(...B)])).px.map((p) => colorGap(p, MAP.paper) <= 12);
+  };
+  eq([await onPaper(await exportPng(page), 'image/png', 0.02), await onPaper(jpegOfPdf(await exportPdf(page)), 'image/jpeg', 0)], [[false, true], [false, true]],
+    '前提: まっすぐなテーブルの出力（点 A は、テーブルの中・点 B は、外。PNG・PDF の順）');
+  // 出力すると、選択は外れる（これまでどおり）。テーブルを選び直してから、傾ける
+  await showFigure(page);
+  await sleep(250);
+  await tapCm(page, C[0] + 40, C[1]);
+  await bar(page).waitFor();
+  await tapBar(page, 'bar-turn45');
+  eq((await until(blank, (l) => l.items[0]?.angle === 45)).items[0].angle, 45, '白紙の図のテーブルを、45° 傾けた');
+  eq([await onPaper(await exportPng(page), 'image/png', 0.02), await onPaper(jpegOfPdf(await exportPdf(page)), 'image/jpeg', 0)], [[true, false], [true, false]],
+    '45° 傾けたテーブルの出力（点 A は、外・点 B は、中）: PNG・PDF とも、傾きが入る');
+}, phone);
+
+add('A3', '90° を超えて傾けた区画（図には、180° 引いた向きで描く）でも、● を指でなぞると、なぞった向きに大きさが変わり、● が指に付いてくる（図の上での左上の角は、動かない）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const t = await touches(page);
+  await tapOn(page, page.locator('[data-testid="quick-env-zone"]'));
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  await typeNum(page, 'x', '300');
+  await typeNum(page, 'y', '300');
+  await typeNum(page, 'angle', '135');
+  const zone = async () => (await openLayout(page)).env.filter((e) => e.kind === 'zone').slice(-1)[0];
+  const z0 = await until(zone, (e) => e?.angle === 135 && e.x === 300 && e.y === 300);
+  eq([z0.w, z0.h], [360, 300], '前提: 足した区画（360×300）を、135° 傾けた（図には、−45° で描く）');
+  await showFigure(page);
+  await sleep(250);
+  /** ● の中心（画面上の位置） */
+  const handleAt = async () => { const b = await page.locator('[data-testid="resize-handle"] circle').last().boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  /** 図の上での、左上の角（−45° で描いた枠の、左上）。大きさを変えても、ここは動かない */
+  const corner = (z) => { const c = Math.SQRT1_2, s = -Math.SQRT1_2; return [z.x + z.w / 2 - (z.w / 2) * c + (z.h / 2) * s, z.y + z.h / 2 - (z.w / 2) * s - (z.h / 2) * c]; };
+  const h0 = await handleAt();
+  ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('[data-testid="resize-handle"]'), [h0.x, h0.y]), '前提: ● が、ほかのものに隠れていない');
+  const k = (await vbOf(page))[2] / (await figure(page).boundingBox()).width;
+  // 幅の向き（図の上では、右上）へ、28px ずつなぞる: 幅が伸びる。奥行は、そのまま
+  await t.drag(h0, 28, -28);
+  const z1 = await until(zone, (e) => e.w !== z0.w || e.h !== z0.h);
+  ok(near(z1.w - z0.w, 28 * Math.SQRT2 * k, 8) && z1.h === z0.h, `右上へなぞったときの大きさが、指の動きと合わない（${z0.w}×${z0.h} → ${z1.w}×${z1.h} ／ 期待 幅 +${Math.round(28 * Math.SQRT2 * k)}）`);
+  ok(near(corner(z1)[0], corner(z0)[0], 0.2) && near(corner(z1)[1], corner(z0)[1], 0.2), `図の上での左上の角が、動いた（${corner(z0).map(Math.round)} → ${corner(z1).map(Math.round)}）`);
+  const h1 = await handleAt();
+  ok(near(h1.x - h0.x, 28, 4) && near(h1.y - h0.y, -28, 4), `● が、指に付いてこない（${Math.round(h1.x - h0.x)}・${Math.round(h1.y - h0.y)}px ／ 期待 28・−28）`);
+  // 逆（左下）へなぞると、縮む
+  await t.drag(h1, -20, 20);
+  const z2 = await until(zone, (e) => e.w !== z1.w || e.h !== z1.h);
+  ok(z2.w < z1.w && near(z1.w - z2.w, 20 * Math.SQRT2 * k, 8) && z2.h === z1.h, `左下へなぞったときの大きさが、指の動きと合わない（${z1.w}×${z1.h} → ${z2.w}×${z2.h}）`);
+  await undoTap(page);
+  eq(await until(zone, (e) => e.w === z1.w), z1, '1 回のなぞりは、「元に戻す」1 回で戻る');
+}, phone);
+
+add('B1', '会場図（画像）を取り込んで、図の下に敷ける。取り込んだ直後は、位置合わせ（指で動かす・縮小・拡大・90°）で、その間、備品は動かない。「固定する」と、図をなぞっても、会場図は動かず、備品は、これまでどおり選べる。PDF は、取り込まずに、画像にする方法を案内する', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const l0 = await openLayout(page);
+  const topOf = (sel) => page.evaluate((s) => { const el = document.querySelector(s); return el ? el.getBoundingClientRect().top + window.scrollY : null; }, sel);
+  const venue = async () => (await appData(page)).venues[0];
+  // (0) 取り込む前: 図のそばの「追加」の欄に「会場図を取り込む」。「会場図」の欄は、パーツの表より下（会場図を使わない図では、これまでの並びを変えない）
+  eq([await tid(page, 'quick-map').innerText(), await tid(page, 'map-status').innerText(), await tid(page, 'figure-bg').count()], ['会場図を取り込む', '未設定', 0], '取り込む前の、「追加」の欄のボタン・「会場図」の欄の状態・図の上の会場図');
+  ok((await topOf('[data-testid="map-panel"]')) > (await topOf('.editor__side table')), '会場図を敷いていない図では、「会場図」の欄は、パーツの表より下（これまでの並びを、変えない）');
+  // (1) PDF を選んだ: 取り込まずに、画像にする方法を案内する（何も変わらない）
+  let n = dialogs.log.length;
+  await tid(page, 'map-input').setInputFiles({ name: 'floor.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4\n%%EOF\n') });
+  const said = await until(() => dialogs.log[n], (d) => !!d);
+  ok(said?.type === 'alert' && said.message.includes('PDF は、そのままでは取り込めません') && said.message.includes('スクリーンショット'), `PDF を選んだときの案内: ${said?.message}`);
+  eq([(await openLayout(page)).bg ?? null, (await venue()).map ?? null], [null, null], 'PDF を選んでも、何も変わらない');
+  // (2) 画像を選ぶ: 図面の中に、縦横比を保って、いっぱいに敷かれる（少し薄く）。画像は、会場に入る。そのまま、位置合わせになる
+  n = dialogs.log.length;
+  const bg1 = await importMap(page);
+  eq(bg1, { x: 0, y: (l0.height - 960) / 2, w: 1440, h: 960, opacity: 0.6 }, '取り込んだ直後の置き方（図面の中に、縦横比を保って、いっぱいに。濃さ 60%）');
+  const map = (await venue()).map;
+  ok(/^data:image\/jpeg;base64,/.test(map.src) && map.src.length <= 300000 && map.w === MAP.w && map.h === MAP.h, `会場に入る画像（JPEG・30 万字以内・元の大きさ）: ${map.w}×${map.h}・${map.src.length} 字`);
+  eq(dialogs.log.length, n, '初めて取り込むときは、確認を出さない');
+  await tid(page, 'bgbar').waitFor();
+  eq([await tid(page, 'quick-map').innerText(), await tid(page, 'map-status').innerText(), await selPanel(page).locator('.panel__title').innerText()], ['会場図を固定', '位置合わせ中', '会場図の位置合わせ'], '取り込んだ直後は、位置合わせ');
+  eq(await tid(page, 'figure-bg').evaluate((el) => [el.getAttribute('opacity'), el.style.cursor]), ['0.6', 'move'], '位置合わせの間の、図の上の会場図（薄く・動かせる）');
+  const order = [await topOf('.panel--sel'), await topOf('[data-testid="map-panel"]'), await topOf('.editor__side table')];
+  ok(order[0] < order[1] && order[1] < order[2], `会場図を敷いた図では、「会場図」の欄は、「選択中」の欄と、パーツの表の間（${order.map(Math.round)}）`);
+  eq(await overflowX(page), 0, '位置合わせの間も、ページは横にはみ出さない');
+  await showFigure(page);
+  await sleep(300);
+  const bb = await tid(page, 'bgbar').boundingBox(), tabs = await page.locator('.sheettabs').boundingBox(), lock = await tid(page, 'bar-bg-lock').boundingBox();
+  ok(near(bb.y + bb.height, tabs.y, 1.5) && lock.height >= 44 && lock.x >= 0 && lock.x + lock.width <= page.viewportSize().width, '位置合わせの帯は、下のタブのすぐ上にあり、「固定する」は、横に送らなくても、指で押せる');
+  // (3) 指でなぞると、会場図が動く（ページは、送られない）。備品・周辺環境は、動かない
+  const t = await touches(page);
+  const k = (await vbOf(page))[2] / (await figure(page).boundingBox()).width;
+  const y0 = await scrollYOf(page);
+  await t.drag(await screenOf(page, l0.width / 2, l0.height / 2), 30, 20);
+  const bg2 = await until(() => bgNow(page), (b) => b.x !== bg1.x);
+  ok(near(bg2.x - bg1.x, 30 * k, 8) && near(bg2.y - bg1.y, 20 * k, 8) && bg2.w === bg1.w && bg2.h === bg1.h, `指でなぞった分だけ、会場図が動く（${JSON.stringify(bg1)} → ${JSON.stringify(bg2)} ／ 期待 +${Math.round(30 * k)}・+${Math.round(20 * k)}）`);
+  eq(await scrollYOf(page), y0, '会場図を動かしている間、ページは送られない');
+  const l2 = await openLayout(page);
+  eq([l2.items, l2.env], [l0.items, l0.env], '位置合わせの間は、備品・周辺環境は、動かない');
+  // (4) 帯の「縮小」「拡大」「⟳ 90°」（中心を保つ・縦横比は、そのまま）
+  await tapBgBar(page, 'bar-bg-smaller');
+  const bg3 = await until(() => bgNow(page), (b) => b.w !== bg2.w);
+  ok(near(bg3.w, bg2.w / 1.1, 0.11) && near(bg3.w / bg3.h, 1.5, 0.002) && near(bg3.x + bg3.w / 2, bg2.x + bg2.w / 2, 0.11) && near(bg3.y + bg3.h / 2, bg2.y + bg2.h / 2, 0.11), `「縮小」: 中心を保って、1.1 分の 1 に（${JSON.stringify(bg3)}）`);
+  await tapBgBar(page, 'bar-bg-larger');
+  ok(near((await until(() => bgNow(page), (b) => b.w !== bg3.w)).w, bg2.w, 0.2), '「拡大」で、元の大きさに戻る');
+  await tapBgBar(page, 'bar-bg-turn');
+  const bg4 = await until(() => bgNow(page), (b) => b.angle === 90);
+  eq(await tid(page, 'figure-bg').getAttribute('transform'), `rotate(90 ${bg4.x + bg4.w / 2} ${bg4.y + bg4.h / 2})`, '「⟳ 90°」: 中心を軸に、回る');
+  // (5) 「元に戻す」は、置き方だけを戻す（位置合わせは、続く）
+  await undoTap(page);
+  eq((await until(() => bgNow(page), (b) => b.angle === undefined)).angle ?? 0, 0, '「元に戻す」で、回す前に戻る');
+  eq(await tid(page, 'bgbar').count(), 1, '「元に戻す」のあとも、位置合わせのまま');
+  // (6) 「固定する」: 位置合わせを終える。置き方を、会場の雛形にも保存するかを聞く（OK ＝次にこの会場で作る図にも、同じ置き方で敷く）
+  n = dialogs.log.length;
+  await lockMap(page);
+  ok(dialogs.log[n]?.type === 'confirm' && dialogs.log[n].message.includes('雛形にも保存しますか'), `固定したときの確認: ${dialogs.log[n]?.message}`);
+  const fixed = await bgNow(page);
+  eq((await venue()).template.bg, fixed, '「OK」で、会場の雛形にも、同じ置き方が入る');
+  eq([await tid(page, 'quick-map').innerText(), await tid(page, 'map-status').innerText(), await tid(page, 'figure-bg').evaluate((el) => el.style.pointerEvents)], ['会場図を直す', '固定中', 'none'], '固定したあと（図の上の会場図には、指が当たらない）');
+  // (7) 固定中: 会場図の上をなぞっても、動かない（ページが送られる）。備品は、これまでどおり選べて、動かせる
+  await showFigure(page);
+  await sleep(250);
+  const free = await bgPoint(page);
+  ok(free, '前提: 図の中に、何も置いていない所がある（固定した会場図は、何もない所と同じに当たる）');
+  const y1 = await scrollYOf(page);
+  await t.drag(free, 0, -70);
+  ok((await scrollYOf(page)) > y1 + 30, `固定中は、会場図の上をなぞると、ページが送られる（${y1} → ${await scrollYOf(page)}）`);
+  eq(await bgNow(page), fixed, '固定中は、なぞっても、会場図は動かない');
+  await tapOn(page, page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ }));
+  await bar(page).waitFor();
+  const p0 = await posOf(page);
+  await tapBar(page, 'bar-right');
+  eq((await until(() => posOf(page), (p) => p && p[0] !== p0[0]))[0], p0[0] + 5, '会場図を敷いていても、備品は、これまでどおり選べて、動かせる');
+  eq(await bgNow(page), fixed, '備品を動かしても、会場図は動かない');
+  // (8) 再読み込みしても、会場図は、敷かれたまま（固定中。「会場図」の欄は、閉じている）
+  await sleep(1300);
+  await page.reload();
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  eq([await bgNow(page), await tid(page, 'figure-bg').count(), await tid(page, 'map-status').innerText(), await tid(page, 'quick-map').innerText(), await tid(page, 'map-panel').evaluate((el) => el.open)],
+    [fixed, 1, '固定中', '会場図を直す', false], '再読み込みしたあと');
+}, phone);
+
+add('B2', '会場図の濃さ・表示／非表示・出力に入れるかを、選べる。縮尺を合わせていない会場図を出力に入れると、図に「参考」と入る。実際の長さが分かる 2 点を指すと、縮尺が合う。画面にだけ出す会場図を変えても、出力済みの版は、進まない', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const venue = async () => (await appData(page)).venues[0];
+  // 固定するときに「キャンセル」: この図だけに使う（会場の雛形には、入れない）。あとから、「会場図」の欄で、雛形にも保存できる
+  dialogs.confirm = false;
+  const bg1 = await importMap(page);
+  await lockMap(page);
+  eq((await venue()).template.bg ?? null, null, '固定するときに「キャンセル」なら、会場の雛形には、保存しない');
+  dialogs.confirm = true;
+  ok(await tid(page, 'map-panel').evaluate((el) => el.open), '取り込んだあと、「会場図」の欄は、開いている');
+  await tapOn(page, tid(page, 'map-save-template'));
+  eq(await until(async () => (await venue()).template.bg ?? null, (b) => !!b), bg1, '「この置き方を、会場の雛形にも保存」で、雛形に入る');
+  await tid(page, 'map-template-hint').waitFor();
+  // (1) 縮尺を合わせていない会場図を、出力に入れる: 図に「参考（縮尺は未確認）」と入る
+  eq((await tid(page, 'figure-bg-note').textContent()).trim(), '背景の会場図は参考です（縮尺は未確認）', '縮尺を合わせていない会場図の、図の上の注記');
+  await exportPng(page);
+  eq(await versionStatus(page), 'issued', '出力したあとの版の状態');
+  // (2) 濃さ: 出力に入れる会場図を変えると、図が変わるので、次の版（未出力）になる
+  const fade = async (name, want) => { await tapOn(page, page.getByRole('button', { name })); return until(() => bgNow(page), (b) => b.opacity === want); };
+  await fade('会場図を薄くする', 0.5);
+  await fade('会場図を薄くする', 0.4);
+  eq([(await bgNow(page)).opacity, await tid(page, 'map-opacity').innerText(), await tid(page, 'figure-bg').getAttribute('opacity')], [0.4, '40%', '0.4'], '「薄く」を 2 回押したあとの濃さ');
+  eq(await versionStatus(page), 'draft', '出力に入れる会場図の濃さを変えると、図が変わるので、次の版（未出力）になる');
+  // (3) 出力に入れない: 編集用の表示になる（出力のときに、取り除く）。「参考」の注記も、出さない
+  await tapOn(page, tid(page, 'map-print'));
+  await until(() => bgNow(page), (b) => b.noPrint === true);
+  eq([await tid(page, 'figure-bg').count(), await tid(page, 'figure-bg-note').count(), await tid(page, 'figure-bg').getAttribute('data-bg'), await tid(page, 'figure-bg').evaluate((el) => !!el.closest('[data-noexport]'))], [1, 0, null, true],
+    '出力に入れない会場図（画面には出る・注記なし・出力の対象外）');
+  await exportPng(page);
+  eq(await versionStatus(page), 'issued', '出力に入れない状態で、出力したあと');
+  // (4) 画面にだけ出す会場図は、濃さ・表示を変えても、版が進まない（出力する図は、同じなので）
+  await fade('会場図を濃くする', 0.5);
+  await tapOn(page, tid(page, 'map-show'));
+  await until(() => bgNow(page), (b) => b.hidden === true);
+  eq([await tid(page, 'figure-bg').count(), await tid(page, 'map-status').innerText(), (await bgNow(page)).w], [0, '非表示', bg1.w], '「図に表示する」を外すと、図から消える（置き方は、残る）');
+  await tapOn(page, tid(page, 'map-show'));
+  await until(() => bgNow(page), (b) => !b.hidden);
+  eq([await tid(page, 'figure-bg').count(), await versionStatus(page)], [1, 'issued'], '画面にだけ出す会場図の濃さ・表示を変えても、出力済みのまま');
+  await tapOn(page, tid(page, 'map-print'));
+  await until(() => bgNow(page), (b) => !b.noPrint);
+  eq([await tid(page, 'figure-bg-note').count(), await versionStatus(page)], [1, 'draft'], '出力に入れるように戻すと、注記が出て、次の版（未出力）になる');
+  // (5) 縮尺合わせ: 図の上で、実際の長さが分かる 2 点を押して、その長さ（cm）を入れる。1 点目の下の絵は、動かない。合わせると、「参考」の注記が消える
+  dialogs.prompt = '1000';
+  await tapOn(page, tid(page, 'map-adjust'));
+  await tid(page, 'bgbar').waitFor();
+  await tapOn(page, tid(page, 'bg-calibrate'));
+  await tid(page, 'calib-hint').waitFor();
+  eq(await tid(page, 'bgbar-name').innerText(), '縮尺合わせ: 1 点目を押す', '縮尺合わせを始めたときの、下の帯');
+  await showFigure(page);
+  await sleep(300);
+  const before = await bgNow(page);
+  await tapCm(page, 300, 400);
+  eq(await until(() => tid(page, 'bgbar-name').innerText(), (s) => s.includes('2 点目')), '縮尺合わせ: 2 点目を押す', '1 点目を押したあとの、下の帯');
+  eq([await tid(page, 'bg-marks').count(), await bgNow(page)], [1, before], '1 点目に印が出る（まだ、何も変わらない）');
+  const n = dialogs.log.length;
+  await tapCm(page, 800, 400);
+  const after = await until(() => bgNow(page), (b) => !!b.scaled);
+  const asked = dialogs.log[n], shown = Number(/いまの図では、(\d+)cm/.exec(asked?.message ?? '')?.[1]);
+  ok(asked?.type === 'prompt' && asked.message.includes('実際の長さ') && near(shown, 500, 4), `2 点目を押すと、長さを聞く（いまの図での長さも出す）: ${asked?.message}`);
+  ok(near(after.w / before.w, 1000 / shown, 0.01) && near(after.w / after.h, 1.5, 0.002), `入れた長さ（1000cm）に合わせて、会場図が拡大される（${before.w} → ${after.w} ／ 指した長さ ${shown}cm）`);
+  eq(after.scaled, (await venue()).map.id, '縮尺を合わせた印には、合わせた画像の要約値が入る（画像を置き換えたら、印が、無いものとして扱われるように）');
+  ok(near((300 - before.x) / before.w, (300 - after.x) / after.w, 0.006) && near((400 - before.y) / before.h, (400 - after.y) / after.h, 0.006), '1 点目の下の絵は、動かない');
+  eq([await tid(page, 'figure-bg-note').count(), await tid(page, 'calib-hint').count(), await tid(page, 'bgbar-name').innerText()], [0, 0, '会場図'], '縮尺を合わせた会場図には、「参考」の注記を出さない（位置合わせは、続く）');
+  // (6) 大きさを変えると、縮尺を合わせた印は外れ、「参考」の注記が戻る（正確な寸法と、受け取られないように）
+  await tapBgBar(page, 'bar-bg-smaller');
+  eq((await until(() => bgNow(page), (b) => b.w !== after.w)).scaled ?? false, false, '大きさを変えると、縮尺を合わせた印は外れる');
+  eq(await tid(page, 'figure-bg-note').count(), 1, '縮尺を合わせた印が外れると、「参考」の注記が戻る');
+}, phone);
+
+add('B3', 'PNG・PDF の出力に、会場図が、決めた位置・大きさ・傾き・濃さで入る。「出力に入れる」を外すと、出力は、会場図を敷く前と同じ', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  dialogs.confirm = false;                        // 固定するとき、会場の雛形には、保存しない
+  const l0 = await openLayout(page), size = { w: l0.width, h: l0.height };
+  const png0 = await exportPng(page), jpg0 = jpegOfPdf(await exportPdf(page));
+  // (1) 取り込んだままの置き方（図面いっぱい・濃さ 60%）
+  const bg1 = await importMap(page);
+  await lockMap(page);
+  const r1 = await bgInImage(page, await exportPng(page), png0, 'image/png', bg1, size, 0.02, 14);
+  ok(r1.free >= 5 && r1.bad.length === 0, `PNG に、会場図が、決めた位置・濃さで入っていない（${showBad(r1)}）`);
+  const r2 = await bgInImage(page, jpegOfPdf(await exportPdf(page)), jpg0, 'image/jpeg', bg1, size, 0, 24);
+  ok(r2.free >= 5 && r2.bad.length === 0, `PDF に、会場図が、決めた位置・濃さで入っていない（${showBad(r2)}）`);
+  // (2) 回して・小さくして・薄くした置き方
+  await tapOn(page, tid(page, 'map-adjust'));
+  await tid(page, 'bgbar').waitFor();
+  await tapBgBar(page, 'bar-bg-turn');
+  await until(() => bgNow(page), (b) => b.angle === 90);
+  await tapBgBar(page, 'bar-bg-smaller');
+  await until(() => bgNow(page), (b) => b.w !== bg1.w);
+  await lockMap(page);
+  await tapOn(page, page.getByRole('button', { name: '会場図を薄くする' }));
+  const bg2 = await until(() => bgNow(page), (b) => b.opacity === 0.5);
+  eq([bg2.angle, bg2.opacity, near(bg2.w, bg1.w / 1.1, 0.11)], [90, 0.5, true], '前提: 90° 回して、小さくして、薄くした');
+  const r3 = await bgInImage(page, await exportPng(page), png0, 'image/png', bg2, size, 0.02, 14);
+  ok(r3.free >= 5 && r3.bad.length === 0, `PNG に、会場図が、決めた傾き・大きさ・濃さで入っていない（${showBad(r3)}）`);
+  const r4 = await bgInImage(page, jpegOfPdf(await exportPdf(page)), jpg0, 'image/jpeg', bg2, size, 0, 24);
+  ok(r4.free >= 5 && r4.bad.length === 0, `PDF に、会場図が、決めた傾き・大きさ・濃さで入っていない（${showBad(r4)}）`);
+  // (3) 「PDF・画像の出力に入れる」を外す: 出力は、会場図を敷く前と同じ（画面には、出たまま）
+  await tapOn(page, tid(page, 'map-print'));
+  await until(() => bgNow(page), (b) => b.noPrint === true);
+  eq(await tid(page, 'figure-bg').count(), 1, '出力に入れなくても、画面には、会場図が出ている');
+  const r5 = await bgInImage(page, await exportPng(page), png0, 'image/png', bg2, size, 0.02, 2, true);
+  ok(r5.free >= 5 && r5.bad.length === 0, `「出力に入れる」を外したのに、PNG に、会場図が入っている（${showBad(r5)}）`);
+  const r6 = await bgInImage(page, jpegOfPdf(await exportPdf(page)), jpg0, 'image/jpeg', bg2, size, 0, 6, true);
+  ok(r6.free >= 5 && r6.bad.length === 0, `「出力に入れる」を外したのに、PDF に、会場図が入っている（${showBad(r6)}）`);
+}, phone);
+
+add('B4', '会場図は、会場に保存されて、くり返し使える: 同じ会場の新しいレイアウトには、雛形の置き方で敷かれる。レイアウトのファイル・JSON バックアップにも、画像が入り、読み込むと戻る', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const bg1 = await importMap(page);
+  await tapBgBar(page, 'bar-bg-smaller');
+  const placed = await until(() => bgNow(page), (b) => b.w !== bg1.w);
+  await lockMap(page);                             // 「OK」: 会場の雛形にも、保存する
+  const d1 = await appData(page), map = d1.venues[0].map;
+  eq(d1.venues[0].template.bg, placed, '前提: 固定したときに、置き方を、会場の雛形にも保存した');
+  // (1) レイアウトのファイル（JSON）に、画像と置き方が入る（会場図を使う図は、新しい形式の 2）
+  const [dl] = await Promise.all([page.waitForEvent('download'), tid(page, 'file-export').click()]);
+  const file = JSON.parse((await saved(dl)).toString('utf8'));
+  eq([file.version, file.map?.src === map.src, file.layout.bg], [2, true, placed], 'レイアウトのファイルの、形式の番号・画像・置き方');
+  // (2) 同じ会場の、新しいレイアウト: 雛形の置き方で、会場図が敷かれている（固定中）
+  await back(page);
+  await tid(page, 'new-layout').click();
+  await tid(page, 'new-layout-venue').first().click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d2 = await appData(page);
+  const made = d2.projects.find((p) => !d1.projects.some((o) => o.id === p.id));
+  eq([made.venueId, made.layout.bg], [d1.venues[0].id, placed], '同じ会場の新しいレイアウトには、雛形の置き方で、会場図が敷かれる');
+  eq([await tid(page, 'figure-bg').count(), await tid(page, 'map-status').innerText(), await tid(page, 'quick-map').innerText(), await tid(page, 'bgbar').count()], [1, '固定中', '会場図を直す', 0], '新しいレイアウトを開いたとき（会場図は、固定中）');
+  // (3) 別の会場（架空）のレイアウトに、ファイルを読み込む: 画像は、その会場に入り、同じ置き方で敷かれる
+  await back(page);
+  await tab(page, '会場');
+  await tid(page, 'venue-add').click();
+  const card = tid(page, 'venue-card').last();
+  await card.locator('.vcard__name').fill('架空モール');
+  await card.locator('[data-testid="venue-new-layout"]').click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d3 = await appData(page);
+  const other = d3.projects.find((p) => !d2.projects.some((o) => o.id === p.id));
+  const venue2 = () => appData(page).then((d) => d.venues.find((v) => v.id === other.venueId));
+  eq([(await venue2()).name, (await venue2()).map ?? null, other.layout.bg ?? null], ['架空モール', null, null], '前提: 足した会場には、会場図が無い');
+  const n = dialogs.log.length;
+  await tid(page, 'file-input').setInputFiles({ name: 'layout.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  const v4 = await until(venue2, (v) => !!v.map);
+  ok(dialogs.log.slice(n).some((d) => d.type === 'confirm' && d.message.includes('会場「架空モール」の会場図として保存します')), `読み込む前の確認に、会場図の保存先が出る: ${dialogs.log.slice(n).map((d) => d.message).join(' ／ ')}`);
+  eq([v4.map?.src === map.src, (await appData(page)).projects.find((p) => p.id === other.id).layout.bg, await tid(page, 'figure-bg').count()], [true, placed, 1], 'ファイルを読み込んだあと（画像は、その案件の会場に入り、同じ置き方で敷かれる）');
+  // (4) JSON バックアップに、画像が入る。サンプルで上書きしてから復元すると、画像も、置き方も、戻る
+  await back(page);
+  await tab(page, 'データ');
+  const [dl2] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'バックアップを保存（JSON）' }).click()]);
+  const backup = await saved(dl2), json = JSON.parse(backup.toString('utf8'));
+  eq([json.venues.filter((v) => v.map?.src === map.src).length, json.projects.filter((p) => p.layout.bg).length], [2, 3], 'JSON バックアップの中の、会場図のある会場・会場図を敷いた図の数');
+  await page.getByRole('button', { name: 'サンプルデータを読み込む' }).click();
+  await page.waitForSelector('text=案件一覧');
+  eq((await appData(page)).venues.filter((v) => v.map).length, 0, '前提: サンプルで上書きすると、会場図は無くなる');
+  await tab(page, 'データ');
+  await page.locator('input[type=file]').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: backup });
+  await page.waitForSelector('text=案件一覧');
+  const d5 = await until(() => appData(page), (d) => d.venues.filter((v) => v.map).length === 2);
+  eq([d5.venues.filter((v) => v.map?.src === map.src).length, d5.projects.filter((p) => p.layout.bg).length], [2, 3], 'バックアップを復元したあとの、会場図のある会場・会場図を敷いた図の数');
+  await page.locator('[data-testid="recent-layout"]').filter({ has: page.locator('.lcard__name', { hasText: /^ikyu$/ }) }).first().click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq([await tid(page, 'figure-bg').count(), await bgNow(page)], [1, placed], '復元した案件の図に、会場図が出る');
+}, phone);
+
+add('B5', 'PC（マウス）でも、会場図を、ドラッグで動かせ、右下の ● で大きさを変えられる（縦横比は、そのまま）。数値でも決められる。固定すると、ドラッグしても動かず、備品は、これまでどおり選べる。備品の「45°」も、「選択中」の欄から使える', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const l0 = await openLayout(page);
+  const bg1 = await importMap(page);
+  await selPanel(page).locator('[data-testid="bg-lock"]').waitFor();
+  eq([await tid(page, 'bgbar').count(), await selPanel(page).locator('.panel__title').innerText()], [0, '会場図の位置合わせ'], 'PC では、下の帯は出さず、「選択中」の欄で、位置合わせをする');
+  await showFigure(page);
+  await sleep(250);
+  const k = (await vbOf(page))[2] / (await figure(page).boundingBox()).width;
+  const dragBy = async (from, dx, dy) => { await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move(from.x + dx, from.y + dy, { steps: 6 }); await page.mouse.up(); await sleep(150); };
+  // (1) 会場図を、ドラッグで動かす
+  await dragBy(await screenOf(page, l0.width / 2, l0.height / 2), -40, -20);
+  const bg2 = await until(() => bgNow(page), (b) => b.x !== bg1.x);
+  ok(near(bg2.x - bg1.x, -40 * k, 6) && near(bg2.y - bg1.y, -20 * k, 6) && bg2.w === bg1.w, `ドラッグした分だけ、会場図が動く（${JSON.stringify(bg1)} → ${JSON.stringify(bg2)}）`);
+  eq([(await openLayout(page)).items, (await openLayout(page)).env], [l0.items, l0.env], '位置合わせの間は、備品・周辺環境は、動かない');
+  // (2) 右下の ● で、大きさを変える（縦横比は、そのまま。左上の角は、動かない）
+  const hb = await page.locator('[data-testid="resize-handle"] circle').last().boundingBox();
+  const h = { x: hb.x + hb.width / 2, y: hb.y + hb.height / 2 };
+  ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('[data-testid="resize-handle"]'), [h.x, h.y]), '前提: ● が、ほかのものに隠れていない');
+  await dragBy(h, -60, -40);
+  const bg3 = await until(() => bgNow(page), (b) => b.w !== bg2.w);
+  ok(bg3.w < bg2.w - 20 && near(bg3.w / bg3.h, 1.5, 0.002) && near(bg3.x, bg2.x, 0.11) && near(bg3.y, bg2.y, 0.11), `● を内側へドラッグすると、縦横比を保って、小さくなる（${JSON.stringify(bg2)} → ${JSON.stringify(bg3)}）`);
+  // (3) 数値で決める（幅は、縦横比を保つ。左上の角は、動かない）
+  const typeBg = async (id, text) => { await tid(page, id).fill(text); await tid(page, id).press('Enter'); };
+  await typeBg('bg-w', '1000');
+  const bg4 = await until(() => bgNow(page), (b) => b.w === 1000);
+  ok(near(bg4.h, 1000 / 1.5, 0.11) && near(bg4.x, bg3.x, 0.11) && near(bg4.y, bg3.y, 0.11), `幅を数値で決めると、縦横比を保って変わる（${JSON.stringify(bg4)}）`);
+  await typeBg('bg-x', '100');
+  await typeBg('bg-angle', '15');
+  const bg5 = await until(() => bgNow(page), (b) => b.angle === 15);
+  eq([bg5.x, bg5.w, bg5.angle], [100, 1000, 15], '位置 X・傾きを、数値で決めたあと');
+  // (4) 固定する: ドラッグしても、動かない。備品は、これまでどおり選べる
+  await selPanel(page).locator('[data-testid="bg-lock"]').click();
+  eq(await until(() => tid(page, 'map-status').innerText(), (s) => s === '固定中'), '固定中', '「固定する」を押したあと');
+  eq(await tid(page, 'figure-bg').evaluate((el) => el.style.pointerEvents), 'none', '固定した会場図には、マウスが当たらない');
+  await showFigure(page);
+  await sleep(250);
+  const free = await bgPoint(page);
+  ok(free, '前提: 図の中に、何も置いていない所がある');
+  await dragBy(free, 50, 30);
+  eq([await bgNow(page), (await openLayout(page)).items], [bg5, l0.items], '固定中は、ドラッグしても、会場図も、備品も、動かない');
+  // (5) 備品を選んで、「選択中」の欄の「⟳ 45°」
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  await center(label);
+  const lb = await label.boundingBox();
+  await page.mouse.click(lb.x + lb.width / 2, lb.y + lb.height / 2);
+  await selPanel(page).locator('[data-testid="turn-45"]').click();
+  eq((await until(() => openLayout(page), (l) => l.items.some((i) => i.angle === 45))).items.filter((i) => i.angle !== undefined).map((i) => i.angle), [45], 'PC でも、選んだ備品を、45° 傾けられる');
+});
+
+add('B6', '会場の画像を置き換えると、同じ会場の、ほかのレイアウトでは、会場図が、引き伸ばされずに、枠の中に収まって出る。前の画像で合わせた縮尺の印は、無いものとして扱われ、「参考」の注記が戻る。「会場図を直す」で、いまの画像に合わせ直せる', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const venue = async () => (await appData(page)).venues[0];
+  /** 縦長（800×1200px）の、架空の画像（市松） */
+  const tallPng = async () => Buffer.from(await page.evaluate(() => {
+    const c = document.createElement('canvas'); c.width = 800; c.height = 1200;
+    const x = c.getContext('2d');
+    for (let j = 0; j < 12; j++) for (let i = 0; i < 8; i++) { x.fillStyle = (i + j) % 2 ? 'rgb(40,150,90)' : 'rgb(240,200,60)'; x.fillRect(i * 100, j * 100, 100, 100); }
+    return c.toDataURL('image/png').split(',')[1];
+  }), 'base64');
+  const shownBg = () => tid(page, 'figure-bg').evaluate((el) => ({ x: +el.getAttribute('x'), y: +el.getAttribute('y'), w: +el.getAttribute('width'), h: +el.getAttribute('height'), out: JSON.parse(el.getAttribute('data-bg') ?? 'null') }));
+  // (1) ikyu の図: 会場図（横長 3:2）を敷いて、「縮尺は、合っている」に印を付ける。固定して、会場の雛形にも保存する（OK）
+  await importMap(page);
+  await tapOn(page, tid(page, 'map-scaled'));
+  const map1 = (await venue()).map;
+  const first = await until(() => bgNow(page), (b) => !!b.scaled);
+  eq(first.scaled, map1.id, '「縮尺は、合っている」の印には、そのときの画像の要約値が入る');
+  await lockMap(page);
+  eq([(await venue()).template.bg, await tid(page, 'figure-bg-note').count(), await tid(page, 'map-stale').count()], [first, 0, 0], '前提: 縮尺を合わせた置き方を、雛形にも保存した（「参考」の注記は、出ない）');
+  // (2) 同じ会場の、新しいレイアウト（雛形の置き方で敷かれる）で、画像を、縦長（2:3）のものに置き換える
+  const d1 = await appData(page);
+  await back(page);
+  await tid(page, 'new-layout').click();
+  await tid(page, 'new-layout-venue').first().click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  const made = (await appData(page)).projects.find((p) => !d1.projects.some((o) => o.id === p.id));
+  eq([made.layout.bg, await tid(page, 'figure-bg-note').count()], [first, 0], '新しいレイアウトにも、縮尺を合わせた置き方で、敷かれる（同じ画像なので、印は生きている）');
+  const n = dialogs.log.length;
+  await tid(page, 'map-input').setInputFiles({ name: 'floor2.png', mimeType: 'image/png', buffer: await tallPng() });
+  const map2 = (await until(venue, (v) => v.map && v.map.id !== map1.id, 8000)).map;
+  ok(dialogs.log.slice(n).some((d) => d.type === 'confirm' && d.message.includes('置き換えます') && d.message.includes('合わせ直してください')), `置き換える前に、確認する（ほかのレイアウトで、合わせ直すことも、伝える）: ${dialogs.log.slice(n).map((d) => d.message).join(' ／ ')}`);
+  eq([map2.w, map2.h], [800, 1200], '置き換えたあとの、会場の画像の大きさ');
+  const bg2 = (await appData(page)).projects.find((p) => p.id === made.id).layout.bg;
+  ok(!bg2.scaled && near(bg2.w / bg2.h, 800 / 1200, 0.002), `置き換えた図では、新しい画像の縦横比で、敷き直される（縮尺の印は、付かない）: ${JSON.stringify(bg2)}`);
+  eq(await tid(page, 'figure-bg-note').count(), 1, '置き換えた図には、「参考」の注記が出る');
+  dialogs.confirm = false;                         // 固定するときに「キャンセル」: 雛形には、保存しない
+  await lockMap(page);
+  dialogs.confirm = true;
+  // (3) 元のレイアウト（ikyu）: 保存してある置き方は、前の画像のためのもの（横長の枠・縮尺の印）のまま。図には、枠の中に、いまの画像の縦横比で収めて出る
+  await back(page);
+  await page.locator('[data-testid="recent-layout"]').filter({ has: page.locator('.lcard__name', { hasText: /^ikyu$/ }) }).first().click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  await tid(page, 'figure-bg').waitFor({ state: 'attached' });
+  eq(await bgNow(page), first, '元のレイアウトに保存してある置き方は、変わらない（画像は、会場の行に 1 枚。置き方は、レイアウトごと）');
+  const shown = await shownBg();
+  ok(near(shown.w / shown.h, 800 / 1200, 0.002) && shown.h === first.h && near(shown.x + shown.w / 2, first.x + first.w / 2, 0.11) && shown.y === first.y,
+    `図には、枠の中に、縦横比を保って、中央に収めて出る（引き伸ばさない）: 枠 ${JSON.stringify(first)} → 図 ${JSON.stringify(shown)}`);
+  eq([shown.out.x, shown.out.y, shown.out.w, shown.out.h], [shown.x, shown.y, shown.w, shown.h], 'PDF・画像の出力に使う置き方も、収めた形');
+  eq([await tid(page, 'figure-bg-note').count(), await tid(page, 'map-scaled').isChecked(), await tid(page, 'map-stale').count()], [1, false, 1],
+    '前の画像で合わせた縮尺の印は、無いものとして扱う（「参考」の注記が戻る・印は外れて見える・合わせ直す案内が出る）');
+  // (4) 「会場図を直す」: 置き方が、いまの画像のものに直って（枠を収め直す・前の画像の印を外す）、位置合わせが始まる
+  await tapOn(page, tid(page, 'quick-map'));
+  await tid(page, 'bgbar').waitFor();
+  const fixed = await until(() => bgNow(page), (b) => !b.scaled);
+  eq([fixed.x, fixed.y, fixed.w, fixed.h, fixed.scaled ?? null, await tid(page, 'map-stale').count()], [shown.x, shown.y, shown.w, shown.h, null, 0], '直し始めると、保存してある置き方が、図に出ていた形になる');
+  // (5) 「元に戻す」で、合わせ直す前に戻ると、位置合わせは、終わる（前の画像のための枠を、そのまま動かさない）
+  await undoTap(page);
+  eq([await until(() => tid(page, 'bgbar').count(), (c) => c === 0), await bgNow(page)], [0, first], '「元に戻す」で、合わせ直す前に戻ったとき');
+  // (6) この図で、あらためて「縮尺は、合っている」に印を付けると、いまの画像の印になる（注記が消える）
+  await tapOn(page, tid(page, 'map-scaled'));
+  const again = await until(() => bgNow(page), (b) => b.scaled === map2.id);
+  eq([again.scaled, again.w, again.h, await tid(page, 'figure-bg-note').count(), await tid(page, 'map-stale').count()], [map2.id, shown.w, shown.h, 0, 0], 'いまの画像で、縮尺の印を付け直したとき（枠も、収めた形で保存される）');
+}, phone);
+
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
   if (process.env.BASE_URL) return { base: process.env.BASE_URL, stop: () => {} };
@@ -2571,14 +3214,20 @@ try {
     if (s.opts.init) await context.addInitScript(s.opts.init);
     const page = await context.newPage();
     const errors = [];
-    page.on('dialog', (d) => d.accept());
+    // 確認・入力の窓: ふだんは、すべて「OK」（入力は、空）。項目の中で、答えを変えられる（confirm を false にすると「キャンセル」・prompt に、入力する文字）。出た窓は、log に残す
+    const dialogs = { prompt: '', confirm: true, log: [] };
+    page.on('dialog', (d) => {
+      dialogs.log.push({ type: d.type(), message: d.message() });
+      if (d.type() === 'prompt') return d.accept(dialogs.prompt);
+      return d.type() === 'confirm' && !dialogs.confirm ? d.dismiss() : d.accept();
+    });
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     page.setDefaultTimeout(8000);
     let detail = '';
     try {
       await page.goto(server.base);
-      await s.fn({ page });
+      await s.fn({ page, dialogs });
       if (errors.length) throw new Error(`ブラウザのエラー: ${errors[0]}`);
     } catch (e) {
       detail = String(e.message ?? e).split('\n')[0];

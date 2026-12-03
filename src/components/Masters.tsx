@@ -1,6 +1,7 @@
 // マスタ画面（スタッフ／会場／コンテンツ／パーツ）。すべて表計算風グリッドで直接編集する。
 import { ReactNode, useEffect, useRef, useState } from 'react';
 import { unitMaterialCost } from '../domain/calc';
+import { withMap } from '../domain/figure';
 import { FACT_BASES, FACT_BASIS_LABEL, mergeFacts } from '../domain/layoutFile';
 import { registeredElsewhere, venueKey, venueKeys } from '../domain/report';
 import { looseVenueKey } from '../domain/reportImport';
@@ -169,11 +170,14 @@ export function VenueMaster({ data, setMaster, foreign, onCreateLayout }: Props)
           <LayoutEditor
             key={venue.id}
             mode="template" layout={venue.template} partTypes={data.partTypes} composites={data.composites} venueName={venue.name} venueAliases={venue.reportNames}
-            // 雛形と、雛形のファイルにあった会場情報は、1 回の更新で入れる（別々に更新すると、「この端末だけのデータ」では、
-            // 後の更新が、前の更新＝取り込んだ雛形を消してしまう）。会場情報は、いまの行に足す（消さない）
-            onChange={(template, extra) => setVenue(venue.id, (v) => ({
-              ...v, template, ...(extra?.addFacts ? { facts: mergeFacts(v.facts ?? [], extra.addFacts) } : {}),
-            }))}
+            // 雛形と、雛形のファイルにあった会場情報・会場図の画像は、1 回の更新で入れる（別々に更新すると、「この端末だけのデータ」では、
+            // 後の更新が、前の更新＝取り込んだ雛形を消してしまう）。会場情報は、いまの行に足す（消さない）。
+            // 会場図（背景の画像。Version 6.5）は、項目があるときだけ、入れる・置き換える・消す（null）
+            onChange={(template, extra) => setVenue(venue.id, (v) => {
+              const next: Venue = { ...v, template, ...(extra?.addFacts ? { facts: mergeFacts(v.facts ?? [], extra.addFacts) } : {}) };
+              return extra?.map !== undefined ? withMap(next, extra.map) : next;
+            })}
+            map={venue.map}
             facts={venue.facts ?? []}
             foreign={foreign?.[`venues/${venue.id}`] ?? 0}
           />

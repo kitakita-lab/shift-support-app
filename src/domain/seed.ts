@@ -150,6 +150,8 @@ export function layoutFromTemplate(tpl: Layout): Layout {
     caption: DEFAULT_CAPTION,
     // 会場の未確認事項（雛形に書いたもの）は、新しい案件に引き継ぐ（確認できるまで、どの案件の図にも出るように）
     notes: tpl.notes ?? '',
+    // 会場図（背景）の置き方も、引き継ぐ（画像そのものは、会場マスタの行にある。Version 6.5）
+    ...(tpl.bg ? { bg: { ...tpl.bg } } : {}),
   };
 }
 

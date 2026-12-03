@@ -1,6 +1,6 @@
 // PDF の組み立て（純関数部分）の確認。実際のブラウザでのダウンロードは e2e/verify.mjs で確認する。
 import { describe, expect, it } from 'vitest';
-import { MAX_PIXELS, buildImagePdf, rasterSize } from './pdf';
+import { MAX_PIXELS, buildImagePdf, parseBgPlacement, rasterSize } from './pdf';
 
 const A4L: [number, number] = [841.89, 595.28];
 const A4P: [number, number] = [595.28, 841.89];
@@ -98,5 +98,19 @@ describe('画像にするときの画素数（PDF・PNG 共通）', () => {
     expect(rasterSize(100, 50, 1000)).toEqual({ w: 1000, h: 500 });
     expect(rasterSize(100, 100, 1000, 10000)).toEqual({ w: 100, h: 100 });
     expect(rasterSize(1000, 1, 10)).toEqual({ w: 10, h: 1 });
+  });
+});
+
+describe('出力に入れる会場図（背景の画像）の置き方を読む（図の data-bg）', () => {
+  const good = { x: 0, y: 95, w: 1440, h: 960, angle: 90, opacity: 0.6, clip: [0, 0, 1440, 1150] };
+  it('図が書いた形（位置・大きさ・傾き・濃さ・切り抜く範囲）は、そのまま読める', () => {
+    expect(parseBgPlacement(JSON.stringify(good))).toEqual(good);
+    expect(parseBgPlacement(JSON.stringify({ ...good, x: -300.5, extra: 'x' }))).toEqual({ ...good, x: -300.5 });
+  });
+  it('読めないもの（無い・JSON でない・数が欠けている・大きさが 0 以下・切り抜く範囲の形が違う）は、会場図なしとして扱う（落ちない）', () => {
+    for (const raw of [null, '', 'x', 'null', '3', '[]', '{}', '"data:image/png;base64,AAAA"']) expect(parseBgPlacement(raw)).toBeNull();
+    for (const patch of [{ x: '0' }, { y: null }, { w: 0 }, { h: -1 }, { angle: undefined }, { opacity: 'x' }, { clip: [0, 0, 1440] }, { clip: [0, 0, 1440, '1150'] }, { clip: 'x' }, { clip: undefined }]) {
+      expect(parseBgPlacement(JSON.stringify({ ...good, ...patch }))).toBeNull();
+    }
   });
 });

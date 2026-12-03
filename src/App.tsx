@@ -9,7 +9,7 @@ import { MembersPanel, NoticeList, ReportTable, SharedPhasePanel, SpaceBar } fro
 import { PHONE, useMediaQuery } from './components/useMedia';
 import { useAuth } from './contexts/AuthContext';
 import { estimate } from './domain/calc';
-import { figureModel } from './domain/figure';
+import { figureModel, withMap } from './domain/figure';
 import { projectMoney } from './domain/jcos';
 import { templateOf } from './domain/layout';
 import { shownStatus, venueKey, withVenueAlias } from './domain/report';
@@ -288,6 +288,9 @@ export default function App() {
             onSaveVenueTemplate={(venueId, p) => setMaster('venues', data.venues.map((v) => (v.id === venueId
               ? { ...v, template: templateOf(p.layout, v.template) }
               : v)))}
+            // 会場図（背景の画像。Version 6.5）は、会場の行に持つ（1 会場に 1 枚）。置き方を、雛形にも保存すると、次にこの会場で作る図に、同じ置き方で敷かれる
+            onSetVenueMap={(venueId, map) => setMaster('venues', data.venues.map((v) => (v.id === venueId ? withMap(v, map) : v)))}
+            onSaveVenueBg={(venueId, bg) => setMaster('venues', data.venues.map((v) => (v.id === venueId ? { ...v, template: { ...v.template, bg: { ...bg } } } : v)))}
             // レイアウトのファイルを読み込んだときに、パーツマスタに無いパーツを足す（単価 0 円・保有数 0。domain/layoutFile.ts）
             onAddPartTypes={(parts) => setMaster('partTypes', [...data.partTypes, ...parts])}
             onAddVenueAlias={(venueId, name) => {

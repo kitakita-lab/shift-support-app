@@ -560,6 +560,29 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
   .numrow__cell input { height: 42px; }
 }
 
+/* ── Version 6.5: 傾き・会場図（背景の画像） ── */
+/* 数値の欄が 1 つだけの行（傾き）。欄を、行いっぱいには広げない */
+.numrow--one .numrow__cell { flex: 0 1 150px; }
+/* 「会場図」の欄。ふだんは畳んでおき、見出しを押すと開く（図の下の欄を、長くしない）。位置を直している間は、開いたまま */
+.panel--map > summary { cursor: pointer; margin-bottom: 0; display: flex; align-items: center; gap: 8px; list-style: none; min-height: 24px; -webkit-user-select: none; user-select: none; }
+.panel--map > summary::-webkit-details-marker { display: none; }
+.panel--map > summary::before { content: '▸'; flex: 0 0 auto; color: var(--sub); }
+.panel--map[open] > summary::before { content: '▾'; }
+.panel--map[open] > summary { margin-bottom: 4px; }
+.panel__hint--strong { color: var(--ink); font-weight: 700; }
+/* 図のそばの「追加」の欄の、「会場図」のボタン（足すものではなく、背景の設定なので、色を変える） */
+.quickadd__chips button.quickadd__map { background: #eef6f1; border-color: #b9d8c6; }
+@media (max-width: 900px) {
+  /* スマホの幅: 会場図を敷いている図では、「選択中」の欄のすぐ下に置く（濃さ・表示を、図を見ながら変えられるように。位置合わせの欄＝「選択中」の欄とも、行き来しやすい）。
+     敷いていない図では、パーツの表の下（これまでの並びを、変えない。「選択中」の欄とパーツの表の間に、欄を足すと、その分だけ、表が、図から離れる）。
+     始めるのは、図のそばの「追加」の欄の「会場図を取り込む」から（欄まで、送らなくてよい） */
+  .editor__side > .panel--map.is-laid { order: 2; margin-top: 8px; }
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .panel--map > summary { min-height: 40px; }
+  .panel--map .panel__btns button { min-height: 44px; }
+}
+
 /* ── Version 6.4（Issue #107・#109）: 図を中心にした操作と、レイアウトへの導線 ── */
 :root { --selbar-h: 56px; }
 

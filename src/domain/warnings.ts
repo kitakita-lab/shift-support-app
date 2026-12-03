@@ -3,7 +3,7 @@
 import { AppData, Assignment, PlacedItem, Project, Warning } from '../types';
 import { assignmentHours, countParts, countSeats, seatDemand } from './calc';
 import { isJcos } from './jcos';
-import { buildLabels, findOverlaps, itemSize, venueEnv } from './layout';
+import { buildLabels, findOverlaps, itemBounds, venueEnv } from './layout';
 import { classifyUnmatched, contestedReportDays, syncStaleness } from './report';
 import { MAX_DAYS, daySpan, listDates, num, shortDate, toMinutes } from './util';
 
@@ -160,9 +160,11 @@ export function projectWarnings(p: Project, data: AppData): Warning[] {
   // 図面サイズを小さくした・パーツの寸法を大きくした・小さい雛形に置き換えた、などで起きる
   // 端にぴったり寄せたパーツが、小数の計算誤差（1100.3 ＋ 29.7 ＝ 1130.0000000000002 など）で「外」と判定されないよう、ごくわずかな幅を許す
   const EPS = 1e-6;
+  // 傾けたパーツは、傾けた形を囲む枠で見る（枠の値は、0.01cm にそろえてあるので、その分の幅を許す）
   const outside = p.layout.items.filter((it) => {
-    const s = itemSize(it, data.partTypes.find((t) => t.id === it.partTypeId));
-    return it.x < -EPS || it.y < -EPS || it.x + s.w > p.layout.width + EPS || it.y + s.h > p.layout.height + EPS;
+    const b = itemBounds(it, data.partTypes.find((t) => t.id === it.partTypeId));
+    const eps = it.angle ? 0.02 : EPS;
+    return b.x < -eps || b.y < -eps || b.x + b.w > p.layout.width + eps || b.y + b.h > p.layout.height + eps;
   });
   if (outside.length > 0) {
     const names = outside.slice(0, 3).map(nameOf).join('、');

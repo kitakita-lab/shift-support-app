@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { AppData, Assignment, PlacedItem, Project, Warning } from '../types';
 import { estimate } from './calc';
-import { addComposite } from './layout';
+import { addComposite, moveItems, rotateItem, rotateItems, turnItems } from './layout';
 import { defaultComposites, defaultPartTypes } from './seed';
 import { bottle, mkAssign, mkContent, mkData, mkProject, staffA, withParts } from './testkit';
 import { checkNewAssignment, projectWarnings } from './warnings';
@@ -504,5 +504,41 @@ describe('図面の外にあるパーツ（作業ログ D-20）', () => {
   it('マスタから削除された種別のパーツも対象（仮の寸法 60×60 で判定）', () => {
     expect(outside(withItems([item('g', 'gone', 1381, 0)]))).toHaveLength(1);
     expect(outside(withItems([item('g', 'gone', 1380, 0)]))).toEqual([]);
+  });
+  // ── 斜めに置いたパーツ（Version 6.5） ──
+  it('傾けたパーツは、傾けた形（を囲む枠）で判定する。傾ける前の枠が、外に出ていても、形が中なら、出ない', () => {
+    // 150×60 の台を 90° 傾けると、図の上では 60×150（中心は、同じ）。枠が (−45, 45) のとき、形は、左上の角に、ぴったり
+    expect(outside(withItems([item('t', 'pt-table', -45, 45, { angle: 90 })]))).toEqual([]);
+    expect(outside(withItems([item('t', 'pt-table', -46, 45, { angle: 90 })]))).toHaveLength(1);  // 左に 1cm
+    // 逆に、枠は図面の中でも、傾けた形が、上にはみ出していれば、出る
+    expect(outside(withItems([item('t', 'pt-table', 0, 0, { angle: 90 })]))).toHaveLength(1);
+    // 45°: 囲む枠は 148.49cm 四方（(150＋60)÷√2）。枠の中心 (75, 30) が、角から 74.25cm 以上、中にあればよい
+    expect(outside(withItems([item('t', 'pt-table', 0, 44.3, { angle: 45 })]))).toEqual([]);
+    expect(outside(withItems([item('t', 'pt-table', 0, 44, { angle: 45 })]))).toHaveLength(1);
+  });
+  it('図面の端・角で傾けて（回して）、エディタが中に寄せたパーツは、「外」にしない（寄せた位置の細かさと、判定の幅が、合っている）', () => {
+    // 寄せた位置を 0.1cm にそろえていたときは、最大 0.05cm、外に残って、回した直後に、警告が出ていた
+    const p0 = mkProject();
+    const W = p0.layout.width, H = p0.layout.height;
+    const spots: [number, number][] = [[0, 0], [W - 150, H - 60], [0, H - 60], [W - 150, 0], [700.3, 0], [0, 512.7], [W - 150, 333.3], [401.9, H - 60]];
+    for (const [x, y] of spots) for (const deg of [45, 30, 15, 77.7, 90, 135]) {
+      const l1 = turnItems({ ...p0.layout, items: [item('t', 'pt-table', x, y)] }, ['t'], deg, data.partTypes);
+      expect(outside({ ...p0, layout: l1 }), `(${x}, ${y}) で ${deg}°`).toEqual([]);
+      // 続けて、90° 回転（縦横の入れ替え）をしても、同じ
+      expect(outside({ ...p0, layout: rotateItem(l1, 't', data.partTypes) }), `(${x}, ${y}) で ${deg}° → 90° 回転`).toEqual([]);
+    }
+  });
+  it('斜めにしたグループ（L 字）を、角へ寄せて、傾ける・90° 回しても、どの台も「外」にならない', () => {
+    const p0 = mkProject();
+    let l = addComposite({ ...p0.layout, items: [], groups: [] }, defaultComposites()[0], data.partTypes);
+    const ids = l.items.map((i) => i.id);
+    for (const [dx, dy] of [[-9000, -9000], [9000, 9000], [-9000, 9000], [9000, -9000]]) {
+      l = moveItems(turnItems(l, ids, 30, data.partTypes), ids, dx, dy, data.partTypes);
+      expect(outside({ ...p0, layout: l }), `寄せる (${dx}, ${dy})`).toEqual([]);
+      for (const next of [turnItems(l, ids, 45, data.partTypes), rotateItems(l, ids, data.partTypes)]) {
+        expect(next).not.toBe(l);
+        expect(outside({ ...p0, layout: next }), `回す (${dx}, ${dy})`).toEqual([]);
+      }
+    }
   });
 });
