@@ -393,7 +393,7 @@ export default function App() {
                 <>
                   <button className="cellbtn cellbtn--wide primary" onClick={() => openProject(r.p.id)}>開く</button>
                   <button className="cellbtn cellbtn--wide" title="この案件のレイアウト（図面）の編集を、直に開きます" onClick={() => openProject(r.p.id, 'layout')} data-testid="row-layout">図面</button>
-                  <button className="cellbtn cellbtn--wide" title="コンテンツ・費用・レイアウトを複製します（スタッフ配置は引き継ぎません）" onClick={() => duplicate(r.p)}>複製</button>
+                  <button className="cellbtn cellbtn--wide" title="コンテンツ・費用・レイアウトを複製します（スタッフ配置・見積書は引き継ぎません）" onClick={() => duplicate(r.p)}>複製</button>
                   {signedIn && (
                     <button className="cellbtn cellbtn--wide" data-testid="copy-project" title={onShared ? 'この案件の写しを「この端末だけのデータ」に作ります' : 'この案件の写しを共有データに作ります'} onClick={() => copyTo(r.p)}>
                       {onShared ? '端末へコピー' : '共有へコピー'}

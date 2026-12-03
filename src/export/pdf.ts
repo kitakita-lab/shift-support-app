@@ -1,5 +1,5 @@
-// 配置図の PDF 出力。
-// 画面と同じ SVG をブラウザで高解像度の JPEG に描画し、それを 1 ページの PDF に包む。
+// 配置図・見積書の PDF 出力。
+// 画面と同じ SVG をブラウザで高解像度の JPEG に描画し、それを PDF のページに包む（配置図は 1 ページ。見積書は 1 ページ以上）。
 // 日本語フォントを PDF に埋め込む必要がなく、追加ライブラリなしでダウンロードできる。
 // （文字は画像になるため PDF 上でテキスト選択はできない。docs/作業ログ.md 判断 D-06 参照）
 
@@ -7,23 +7,19 @@ import { downloadBlob } from './download';
 
 const enc = new TextEncoder();
 
+/** PDF の 1 ページ分の画像（JPEG のバイト列と、ピクセル寸法） */
+export interface PdfImagePage { jpeg: Uint8Array; w: number; h: number }
+
 /**
- * JPEG 1枚を全面に貼った 1 ページの PDF を組み立てる（純関数）。
- * @param jpeg     JPEG バイト列（RGB）
- * @param imgW/H   JPEG のピクセル寸法
+ * JPEG 1 枚を全面に貼ったページを、渡した順に並べた PDF を組み立てる（純関数）。ページの大きさは、どのページも同じ。
+ * 配置図（1 ページ）と、見積書（1 ページ以上）で使う。
+ * @param pages    ページごとの JPEG（RGB）と、ピクセル寸法
  * @param pageW/H  ページ寸法（pt。A4 横 = 841.89 × 595.28）
  * @param margin   余白（pt）。画像は縦横比を保って中央に収める
  */
-export function buildImagePdf(
-  jpeg: Uint8Array, imgW: number, imgH: number, pageW: number, pageH: number, margin = 18,
-): Uint8Array {
-  const scale = Math.min((pageW - margin * 2) / imgW, (pageH - margin * 2) / imgH);
-  const w = imgW * scale;
-  const h = imgH * scale;
-  const x = (pageW - w) / 2;
-  const y = (pageH - h) / 2;
+export function buildPagesPdf(pages: PdfImagePage[], pageW: number, pageH: number, margin = 18): Uint8Array {
+  if (pages.length === 0) throw new Error('PDF にするページがありません');
   const f = (n: number) => n.toFixed(2);
-  const content = `q ${f(w)} 0 0 ${f(h)} ${f(x)} ${f(y)} cm /Im0 Do Q`;
 
   const chunks: Uint8Array[] = [];
   const offsets: number[] = [];
@@ -40,25 +36,49 @@ export function buildImagePdf(
     push('endobj\n');
   };
 
+  // オブジェクトの番号: 1 = 目次、2 = ページの一覧、以降はページごとに 3 つ（ページ・画像・描画命令）
   push('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
   obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
-  obj(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
-  obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(pageW)} ${f(pageH)}] ` +
-         '/Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>');
-  obj(4, `<< /Type /XObject /Subtype /Image /Width ${imgW} /Height ${imgH} /ColorSpace /DeviceRGB ` +
-         `/BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.length} >>`, jpeg);
-  obj(5, `<< /Length ${content.length} >>`, enc.encode(content));
+  obj(2, `<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] /Count ${pages.length} >>`);
+  pages.forEach((pg, i) => {
+    const n = 3 + i * 3;
+    const scale = Math.min((pageW - margin * 2) / pg.w, (pageH - margin * 2) / pg.h);
+    const w = pg.w * scale;
+    const h = pg.h * scale;
+    const x = (pageW - w) / 2;
+    const y = (pageH - h) / 2;
+    const content = `q ${f(w)} 0 0 ${f(h)} ${f(x)} ${f(y)} cm /Im0 Do Q`;
+    obj(n, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${f(pageW)} ${f(pageH)}] ` +
+           `/Resources << /XObject << /Im0 ${n + 1} 0 R >> >> /Contents ${n + 2} 0 R >>`);
+    obj(n + 1, `<< /Type /XObject /Subtype /Image /Width ${pg.w} /Height ${pg.h} /ColorSpace /DeviceRGB ` +
+               `/BitsPerComponent 8 /Filter /DCTDecode /Length ${pg.jpeg.length} >>`, pg.jpeg);
+    obj(n + 2, `<< /Length ${content.length} >>`, enc.encode(content));
+  });
 
+  const last = 2 + pages.length * 3;
   const xref = pos;
-  let table = 'xref\n0 6\n0000000000 65535 f \n';
-  for (let i = 1; i <= 5; i++) table += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+  let table = `xref\n0 ${last + 1}\n0000000000 65535 f \n`;
+  for (let i = 1; i <= last; i++) table += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   push(table);
-  push(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  push(`trailer\n<< /Size ${last + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
 
   const out = new Uint8Array(pos);
   let o = 0;
   for (const c of chunks) { out.set(c, o); o += c.length; }
   return out;
+}
+
+/**
+ * JPEG 1枚を全面に貼った 1 ページの PDF を組み立てる（純関数）。
+ * @param jpeg     JPEG バイト列（RGB）
+ * @param imgW/H   JPEG のピクセル寸法
+ * @param pageW/H  ページ寸法（pt。A4 横 = 841.89 × 595.28）
+ * @param margin   余白（pt）。画像は縦横比を保って中央に収める
+ */
+export function buildImagePdf(
+  jpeg: Uint8Array, imgW: number, imgH: number, pageW: number, pageH: number, margin = 18,
+): Uint8Array {
+  return buildPagesPdf([{ jpeg, w: imgW, h: imgH }], pageW, pageH, margin);
 }
 
 /**
@@ -185,6 +205,10 @@ async function drawSvg(svg: SVGSVGElement, o: DrawOptions): Promise<{ blob: Blob
     ctx.drawImage(img, pad, pad, w, h);
     const blob = await new Promise<Blob>((res, rej) =>
       canvas.toBlob((b) => (b ? res(b) : rej(new Error('画像への変換に失敗しました'))), o.type, o.type === 'image/jpeg' ? 0.93 : undefined));
+    // 描き終えたキャンバスの画素を、すぐに手放す（iPhone の Safari は、キャンバスの合計の大きさに上限がある。
+    // 見積書のように、何ページも続けて描くときに、前のページの分が残っていると、上限に届く）
+    canvas.width = 0;
+    canvas.height = 0;
     return { blob, w: total.w, h: total.h };
   } finally {
     URL.revokeObjectURL(url);
@@ -211,6 +235,25 @@ export async function downloadSvgAsPdf(svg: SVGSVGElement, fileName: string): Pr
   const blob = new Blob([pdf as BlobPart], { type: 'application/pdf' });
   downloadBlob(blob, fileName);
   return blob;
+}
+
+/** A4 縦（pt） */
+export const A4_PORTRAIT: [number, number] = [595.28, 841.89];
+
+/**
+ * 1 ページずつの SVG（A4 縦の比率で描いたもの）を、A4 縦の PDF にする（見積書）。保存はしない（呼ぶ側で、保存・共有する）。
+ * 1 ページずつ順に画像にする（同時に作ると、iPhone では、キャンバスのメモリが足りなくなることがある）。
+ * 幅 2100 画素 ＝ 書面の 0.1mm が 1 画素（約 254dpi）。罫線が、画素の境目に乗る
+ */
+export async function svgPagesToPdf(svgs: SVGSVGElement[], pixelWidth = 2100): Promise<Blob> {
+  // 先に、すべてのページを写し取る（画像にしている間に、画面の内容が変わっても、ページごとに、内容が混ざらないように）
+  const snaps = svgs.map((svg) => svg.cloneNode(true) as SVGSVGElement);
+  const pages: PdfImagePage[] = [];
+  for (const svg of snaps) {
+    const { bytes, w, h } = await svgToJpeg(svg, pixelWidth);
+    pages.push({ jpeg: bytes, w, h });
+  }
+  return new Blob([buildPagesPdf(pages, ...A4_PORTRAIT, 0) as BlobPart], { type: 'application/pdf' });
 }
 
 /** 画像（PNG）を作って保存する。作ったファイルを返す（共有に使う） */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { makeMap } from '../domain/figure';
 import { defaultComposites, defaultPartTypes, emptyData, newProject, newVenue, sampleData } from '../domain/seed';
-import { AppData } from '../types';
+import { AppData, Quote } from '../types';
 import { BACKUP_COLL, MASTER_COLL, PROJECT_COLL } from './paths';
 import {
   Body, DOC_META_KEYS, LegacyData, Overlay, ServerDoc, applyOverlay, canon, changedFields, composeDocs, diffById, emptyOverlay,
@@ -297,6 +297,19 @@ describe('置き場所をまたぐ案件のコピー', () => {
     const copy = planProjectCopy(src, pid, emptyData(), 'x')!;
     expect(copy.add.staff).toBeUndefined();
     expect(copy.project.assignments.length).toBe(source.projects[1].assignments.length);
+  });
+  it('見積書（Version 7）は、案件と一緒に写る（写しは、元とは別のもの）。金額・名前は、架空の値', () => {
+    const quote: Quote = {
+      id: 'q1', no: '20261204-01', date: '2026-12-04', toName: '架空商事株式会社', toSuffix: '御中', title: 'ワークショップ運営', period: '', place: '', validUntil: '', payment: '',
+      lines: [{ id: 'l1', name: '運営費', qty: 1, unit: '式', unitPrice: 50000 }], taxMode: 'exclusive', taxRatePct: 10, rounding: 'floor', note: '',
+      issuer: { name: 'テスト工房', postal: '', address: '', tel: '', email: '', regNo: '', person: '' }, updatedAt: 1000, issuedAt: 2000,
+    };
+    const src = clone(source) as AppData;
+    src.projects[1] = { ...src.projects[1], quotes: [quote] };
+    const copy = planProjectCopy(freeze(src), pid, emptyData(), 'new-id')!;
+    expect(copy.project.quotes).toEqual([quote]);
+    copy.project.quotes![0].lines.length = 0;
+    expect(src.projects[1].quotes![0].lines).toHaveLength(1);
   });
 
   // ── 会場図（背景の画像。Version 6.5）: 画像は、会場の行にある。置き方は、案件の図にある ──

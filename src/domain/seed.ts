@@ -186,9 +186,10 @@ export function newProject(venue?: Venue): Project {
  * JCOS の収支の条件（単価・追加の請求）と日報の場所は引き継ぐ。実績（日報の同期結果・手入力）と、
  * 日ごとの設定・「この案件の実績にする」と決めた日・日報から決めた会期の控えは引き継がない（元の案件の会期のものなので。
  * 複製した案件の会期は、利用者が決める。日報に合わせて自動では伸ばさない）。
+ * 見積書（Version 7）も、引き継がない（番号・宛先・見積日の付いた、元の案件の書面なので。複製した案件では、新しく作る。発行者の情報は、新しい見積書に引き継がれる）。
  */
 export function duplicateProject(p: Project): Project {
-  const { reportSync: _sync, actualsManual: _manual, reportClaims: _claims, reportPeriod: _period, ...copy } = structuredClone(p);
+  const { reportSync: _sync, actualsManual: _manual, reportClaims: _claims, reportPeriod: _period, quotes: _quotes, ...copy } = structuredClone(p);
   return {
     ...copy,
     id: genId(),

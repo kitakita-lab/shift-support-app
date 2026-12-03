@@ -12,15 +12,18 @@ import Grid, { Col, n0, nNull } from './Grid';
 import JcosView from './JcosView';
 import LayoutEditor from './LayoutEditor';
 import NumInput from './NumInput';
+import QuoteView from './QuoteView';
 import ReportBar from './ReportBar';
 import { PHONE, useMediaQuery } from './useMedia';
 
-type Sheet = 'basic' | 'staff' | 'layout' | 'estimate';
+// estimate＝内部の試算・収支。quote＝取引先に出す見積書（Version 7。内部の収支とは、別のもの）
+type Sheet = 'basic' | 'staff' | 'layout' | 'estimate' | 'quote';
 const SHEETS: { id: Sheet; label: string }[] = [
   { id: 'basic', label: '基本情報' },
   { id: 'staff', label: 'スタッフ配置' },
   { id: 'layout', label: 'レイアウト' },
   { id: 'estimate', label: '試算' },
+  { id: 'quote', label: '見積書' },
 ];
 const STATUSES: ProjectStatus[] = ['計画中', '確定', '実施済', '中止'];
 
@@ -477,11 +480,13 @@ export default function ProjectView({
             />
           </div>
         )}
+
+        {sheet === 'quote' && <QuoteView project={p} data={data} onChange={onChange} />}
       </div>
 
       <nav className="sheettabs">
         {SHEETS.map((s) => (
-          <button key={s.id} className={sheet === s.id ? 'is-on' : ''} onClick={() => setSheet(s.id)}>{s.label}</button>
+          <button key={s.id} className={sheet === s.id ? 'is-on' : ''} onClick={() => setSheet(s.id)} data-sheet={s.id}>{s.label}</button>
         ))}
       </nav>
     </div>

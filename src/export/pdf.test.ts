@@ -1,6 +1,6 @@
 // PDF の組み立て（純関数部分）の確認。実際のブラウザでのダウンロードは e2e/verify.mjs で確認する。
 import { describe, expect, it } from 'vitest';
-import { MAX_PIXELS, buildImagePdf, parseBgPlacement, rasterSize } from './pdf';
+import { A4_PORTRAIT, MAX_PIXELS, buildImagePdf, buildPagesPdf, parseBgPlacement, rasterSize } from './pdf';
 
 const A4L: [number, number] = [841.89, 595.28];
 const A4P: [number, number] = [595.28, 841.89];
@@ -71,6 +71,55 @@ describe('PDF（JPEG 1 枚を貼った 1 ページ）', () => {
   it('余白 0 を指定すればページいっぱいに貼る', () => {
     const { draw } = parse(buildImagePdf(fakeJpeg(10), 841.89, 595.28, ...A4L, 0));
     expect([draw.x, draw.y, draw.w, draw.h]).toEqual([0, 0, 841.89, 595.28]);
+  });
+});
+
+describe('PDF（複数ページ。見積書）', () => {
+  const jpegs = [fakeJpeg(700), fakeJpeg(1300), fakeJpeg(90)];
+  const pdf = buildPagesPdf(jpegs.map((jpeg, i) => ({ jpeg, w: 2100, h: 2970 + i })), ...A4_PORTRAIT, 0);
+  const text = latin1(pdf);
+  const xref = Number(/startxref\n(\d+)\n%%EOF/.exec(text)![1]);
+  const offsets = [...text.slice(xref).matchAll(/(\d{10}) 00000 n /g)].map((m) => Number(m[1]));
+
+  it('ページの数・順番は、渡したとおり。相互参照表の位置が、すべてのオブジェクトと一致する', () => {
+    expect(text.startsWith('%PDF-1.4\n')).toBe(true);
+    expect(text.endsWith('%%EOF\n')).toBe(true);
+    // 目次 1 ＋ ページの一覧 1 ＋ ページごとに 3 つ（ページ・画像・描画命令）
+    expect(text.slice(xref, xref + 10)).toBe('xref\n0 12\n');
+    expect(offsets).toHaveLength(11);
+    offsets.forEach((o, i) => expect(text.slice(o, o + `${i + 1} 0 obj\n`.length)).toBe(`${i + 1} 0 obj\n`));
+    expect(text).toContain('/Type /Pages /Kids [3 0 R 6 0 R 9 0 R] /Count 3');
+    expect(text).toContain('trailer\n<< /Size 12 /Root 1 0 R >>');
+    expect((text.match(/\/Type \/Page /g) ?? []).length).toBe(3);
+  });
+  it('どのページも、自分の画像と描画命令を指し、画像は 1 バイトも変えずに入る。A4 縦・余白なし', () => {
+    jpegs.forEach((jpeg, i) => {
+      const n = 3 + i * 3;
+      const page = text.slice(offsets[n - 1], offsets[n]);
+      expect(page).toContain('/MediaBox [0 0 595.28 841.89]');
+      expect(page).toContain(`/XObject << /Im0 ${n + 1} 0 R >>`);
+      expect(page).toContain(`/Contents ${n + 2} 0 R`);
+      const head = text.slice(offsets[n], offsets[n] + 200);
+      expect(head).toContain(`/Width 2100 /Height ${2970 + i} `);
+      expect(head).toContain(`/Length ${jpeg.length} >>`);
+      const start = offsets[n] + head.indexOf('stream\n') + 'stream\n'.length;
+      expect(pdf.slice(start, start + jpeg.length)).toEqual(jpeg);
+      // 描画命令: 紙いっぱい（A4 の比率の画像なので、余白は 0.01pt 未満）
+      const draw = text.slice(offsets[n + 1], text.indexOf('endobj', offsets[n + 1]));
+      const cm = /q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im0 Do Q/.exec(draw)!.slice(1).map(Number);
+      expect(cm[0]).toBeCloseTo(595.28, 0);
+      expect(cm[1]).toBeCloseTo(841.89, 0);
+      expect(cm[2]).toBeLessThan(0.5);
+      expect(cm[3]).toBeLessThan(0.5);
+      expect(Number(/\/Length (\d+)/.exec(draw)![1])).toBe(draw.slice(draw.indexOf('stream\n') + 7, draw.indexOf('\nendstream')).length);
+    });
+  });
+  it('1 ページなら、配置図の PDF（buildImagePdf）と、1 バイトも変わらない', () => {
+    const jpeg = fakeJpeg(321);
+    expect(buildPagesPdf([{ jpeg, w: 3000, h: 2858 }], ...A4L)).toEqual(buildImagePdf(jpeg, 3000, 2858, ...A4L));
+  });
+  it('ページが無ければ、エラーにする（空の PDF を作らない）', () => {
+    expect(() => buildPagesPdf([], ...A4_PORTRAIT, 0)).toThrow();
   });
 });
 

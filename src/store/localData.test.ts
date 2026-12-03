@@ -2,6 +2,7 @@
 // 手で直したバックアップ・ほかの版のアプリ・ほかの人が書いたデータを読んでも、画面が落ちないこと。
 import { describe, expect, it } from 'vitest';
 import { defaultJcos, jcosEstimate, withJcosDay } from '../domain/jcos';
+import { emptyIssuer, newQuote, quoteTotals } from '../domain/quote';
 import { unmatchedGaps, usableReportDays } from '../domain/report';
 import { makeMap } from '../domain/figure';
 import { mkContent, mkData, mkProject, venue1 } from '../domain/testkit';
@@ -135,5 +136,32 @@ describe('会場図（会場の行に持つ、背景の画像）と、その置�
     expect('bg' in hydrateProject({ ...p, layout: { ...layout, bg: { x: 0, y: 0, w: 0, h: 10, opacity: 1 } } }).layout).toBe(false);
     expect('bg' in hydrateProject(p).layout).toBe(false);
     expect(venues([{ ...venue1, template: { ...venue1.template, bg } }])[0].template.bg).toEqual(bg);
+  });
+});
+
+describe('見積書（案件の中に持つ。Version 7）', () => {
+  const quote = () => ({
+    ...newQuote(mkProject({ fixedRevenue: 80000 }), { today: '2026-12-04', now: 1000, projects: [], contents: mkData().contents, venueName: '会場1' }),
+    toName: 'サンプル商事株式会社', issuer: { ...emptyIssuer(), name: 'サンプル工房' },
+  });
+  it('見積書の無い案件には、項目を足さない（保存済みのデータの形を、変えない）', () => {
+    expect('quotes' in hydrateProject(mkProject())).toBe(false);
+  });
+  it('アプリが書いた見積書は、そのまま読める（保存 → 読み込みで、変わらない）。空の一覧は、空のまま', () => {
+    const p = mkProject({ quotes: [quote(), { ...quote(), issuedAt: 2000 }] });
+    expect(hydrateProject(JSON.parse(JSON.stringify(p)))).toEqual(p);
+    expect(hydrateProject(mkProject({ quotes: [] })).quotes).toEqual([]);
+  });
+  it('一覧でないものは、項目ごと外す。形の違う見積書は外し、欠けた項目は初めの値にする。案件の、ほかの項目は、そのまま', () => {
+    for (const quotes of [null, 'x', 3, {}]) {
+      const h = hydrateProject(broken({ quotes, memo: '搬入は前日' }));
+      expect('quotes' in h, JSON.stringify(quotes)).toBe(false);
+      expect(h).toEqual(mkProject({ memo: '搬入は前日' }));
+    }
+    const h = hydrateProject(broken({ quotes: [null, 'x', { no: 'ID が無い' }, { id: 'q1', lines: [{ name: '運営費', qty: 1, unitPrice: 50000 }, 7], taxMode: '?', issuer: 5 }] }));
+    expect(h.quotes).toHaveLength(1);
+    expect(h.quotes![0]).toMatchObject({ id: 'q1', taxMode: 'exclusive', taxRatePct: 10, rounding: 'floor', toName: '', issuer: emptyIssuer(), updatedAt: 0 });
+    expect(quoteTotals(h.quotes![0])).toMatchObject({ sum: 50000, tax: 5000, total: 55000 });
+    expect(() => usable(h)).not.toThrow();
   });
 });
