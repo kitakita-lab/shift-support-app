@@ -470,7 +470,7 @@ interface Props {
   onHandleDown?: (ev: PointerEvent, id: string) => void;
   /**
    * 会場図（背景）の画像（data URL）。Version 6.5。モデルの bg（出力に入れる会場図）か、backdrop（画面にだけ出す会場図）を描くのに使う。
-   * 渡さなければ、会場図は描かない（最初の画面の、小さい図など）
+   * 渡さなければ、会場図は描かない。最初の画面の、小さい図（App.tsx の LayoutThumb）にも、渡す（編集画面と同じ図にする）
    */
   bgSrc?: string;
   /** 画面にだけ出す会場図（出力に入れない設定のとき）。編集用の表示なので、モデルの外から受け取り、出力には含めない */

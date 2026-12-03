@@ -3188,6 +3188,80 @@ add('B6', '会場の画像を置き換えると、同じ会場の、ほかのレ
   eq([again.scaled, again.w, again.h, await tid(page, 'figure-bg-note').count(), await tid(page, 'map-stale').count()], [map2.id, shown.w, shown.h, 0, 0], 'いまの画像で、縮尺の印を付け直したとき（枠も、収めた形で保存される）');
 }, phone);
 
+add('B7', '最初の画面の「最近のレイアウト」の小さい図にも、会場図が出る（編集画面の図と、同じ画像・置き方・濃さ）。出力に入れない会場図も、出る。「図に表示する」を外した図・会場図を敷いていない図には、出ない', async ({ page, dialogs }) => {
+  await loadSample(page);
+  const cardOf = (name) => page.locator('[data-testid="recent-layout"]').filter({ has: page.locator('.lcard__name', { hasText: name }) }).first();
+  /** 最初の画面の「最近のレイアウト」の、小さい図（カードごと。会場図が無ければ、bg は null） */
+  const thumbs = () => page.evaluate(() => [...document.querySelectorAll('[data-testid="recent-layout"]')].map((card) => {
+    const im = card.querySelector('[data-testid="figure-bg"]');
+    return {
+      name: card.querySelector('.lcard__name').textContent,
+      bg: im && {
+        href: im.getAttribute('href'), box: ['x', 'y', 'width', 'height'].map((k) => Number(im.getAttribute(k))), opacity: Number(im.getAttribute('opacity')),
+        printed: im.hasAttribute('data-bg'), note: !!card.querySelector('[data-testid="figure-bg-note"]'),
+      },
+    };
+  }));
+  const thumbOf = async (name) => (await thumbs()).find((t) => t.name === name);
+  /** ikyu の小さい図の中の、市松の色（赤・青）の画素の割合（会場図が、実際に、描かれているか） */
+  const checkerShare = async () => {
+    const shot = await cardOf(/^ikyu$/).locator('.lcard__thumb').screenshot();
+    return page.evaluate(async (b64) => {
+      const img = new Image();
+      await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('画像を読めません')); img.src = `data:image/png;base64,${b64}`; });
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(img, 0, 0);
+      const d = x.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2]; if ((r - g > 50 && r - b > 50) || (b - r > 50 && b - g > 50)) n++; }
+      return n / (d.length / 4);
+    }, shot.toString('base64'));
+  };
+  /** ikyu のレイアウトを、最初の画面の小さい図から開いて、「会場図」の欄を開く */
+  const reopen = async () => {
+    await cardOf(/^ikyu$/).click();
+    await page.waitForSelector('.pv svg.layout-svg');
+    await tapOn(page, tid(page, 'map-panel').locator('summary'));
+    await tid(page, 'map-print').waitFor();
+  };
+  const home = async () => { await back(page); await tid(page, 'recent-layouts').waitFor(); };
+  eq((await thumbs()).map((t) => t.bg), [null, null], '前提: 会場図を取り込む前の、小さい図（サンプルの 2 件とも、会場図なし）');
+  const share0 = await checkerShare();
+  // (1) ikyu の図に、会場図を敷いて、固定する（雛形には、保存しない＝ほかの図には、敷かれない）。最初の画面の小さい図にも、同じ画像が、同じ置き方・濃さで出る
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  dialogs.confirm = false;
+  const bg = await importMap(page);
+  await lockMap(page);
+  dialogs.confirm = true;
+  const map = (await appData(page)).venues.find((v) => v.map).map;
+  const inEditor = await tid(page, 'figure-bg').evaluate((el) => ({ href: el.getAttribute('href'), box: ['x', 'y', 'width', 'height'].map((k) => Number(el.getAttribute(k))), opacity: Number(el.getAttribute('opacity')) }));
+  await home();
+  const t1 = await thumbOf('ikyu');
+  eq([t1.bg?.href === map.src, t1.bg?.box, t1.bg?.opacity, t1.bg?.printed, t1.bg?.note], [true, [bg.x, bg.y, bg.w, bg.h], bg.opacity, true, true],
+    '最初の画面の小さい図の、会場図（会場の画像・保存してある置き方・濃さ。出力に入れる会場図で、縮尺は未確認なので、「参考」の注記も、図と同じく出る）');
+  eq([t1.bg.href === inEditor.href, t1.bg.box, t1.bg.opacity], [true, inEditor.box, inEditor.opacity], '小さい図の会場図は、編集画面の図と同じ');
+  eq((await thumbs()).filter((t) => t.name !== 'ikyu').map((t) => t.bg), [null], '会場図を敷いていない図の、小さい図には、出ない');
+  const share1 = await checkerShare();
+  ok(share1 > share0 + 0.1, `小さい図に、会場図（市松）が、描かれていない（市松の色の画素の割合: 取り込む前 ${share0.toFixed(3)} → 敷いたあと ${share1.toFixed(3)}）`);
+  eq(await overflowX(page), 0, '会場図の出た最初の画面は、横にはみ出さない');
+  // (2) 出力に入れない会場図（画面にだけ出すもの）: 小さい図にも、出る（編集画面と同じ）。「参考」の注記は、出ない
+  await reopen();
+  await tapOn(page, tid(page, 'map-print'));
+  await until(() => bgNow(page), (b) => b.noPrint === true);
+  await home();
+  const t2 = await thumbOf('ikyu');
+  eq([t2.bg?.href === map.src, t2.bg?.box, t2.bg?.printed, t2.bg?.note], [true, [bg.x, bg.y, bg.w, bg.h], false, false], '出力に入れない会場図の、小さい図（出る。出力の対象ではない・注記なし）');
+  // (3) 「図に表示する」を外す: 小さい図からも、消える（取り込む前と、同じ見え方）
+  await reopen();
+  await tapOn(page, tid(page, 'map-show'));
+  await until(() => bgNow(page), (b) => b.hidden === true);
+  await home();
+  eq((await thumbOf('ikyu')).bg, null, '「図に表示する」を外した図の、小さい図');
+  const share3 = await checkerShare();
+  ok(Math.abs(share3 - share0) < 0.02, `表示しない会場図が、小さい図に、残っている（市松の色の画素の割合: 取り込む前 ${share0.toFixed(3)} → 外したあと ${share3.toFixed(3)}）`);
+}, phone);
+
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
   if (process.env.BASE_URL) return { base: process.env.BASE_URL, stop: () => {} };

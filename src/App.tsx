@@ -9,7 +9,7 @@ import { MembersPanel, NoticeList, ReportTable, SharedPhasePanel, SpaceBar } fro
 import { PHONE, useMediaQuery } from './components/useMedia';
 import { useAuth } from './contexts/AuthContext';
 import { estimate } from './domain/calc';
-import { figureModel, withMap } from './domain/figure';
+import { figureBg, figureModel, withMap } from './domain/figure';
 import { projectMoney } from './domain/jcos';
 import { templateOf } from './domain/layout';
 import { shownStatus, venueKey, withVenueAlias } from './domain/report';
@@ -43,13 +43,21 @@ const RECENT_LAYOUTS = 4;
  * 図の上では、何も受け取らない（押すのは、外側のボタン。図が指の操作を受け取ると、図の上からページを送れなくなる。app.css の .lcard__thumb）
  */
 function LayoutThumb({ project: p, data, index }: { project: Project; data: AppData; index: number }) {
-  const venueName = data.venues.find((v) => v.id === p.venueId)?.name ?? '';
+  const venue = data.venues.find((v) => v.id === p.venueId);
+  const venueName = venue?.name ?? '';
+  // 会場図（背景の画像。Version 6.5）も、編集画面と同じように出す。画像は、会場の行にある。
+  // 図のモデルに渡すのは、画像の要約値と画素数だけ（LayoutEditor と同じ）。画像そのものは、LayoutSvg に渡す
+  const map = venue?.map;
+  const mapId = map?.id, mapW = map?.w, mapH = map?.h;
+  const figMap = useMemo(() => (mapId && mapW && mapH ? { id: mapId, w: mapW, h: mapH } : undefined), [mapId, mapW, mapH]);
   const model = useMemo(
-    () => figureModel(p.layout, data.partTypes, { mode: 'project', projectName: p.name, venueName, startDate: p.startDate, endDate: p.endDate }),
-    [p.layout, data.partTypes, p.name, venueName, p.startDate, p.endDate],
+    () => figureModel(p.layout, data.partTypes, { mode: 'project', projectName: p.name, venueName, startDate: p.startDate, endDate: p.endDate, map: figMap }),
+    [p.layout, data.partTypes, p.name, venueName, p.startDate, p.endDate, figMap],
   );
+  // 出力に入れない会場図（画面にだけ出すもの）は、編集画面と同じく、図のモデルの外から渡す
+  const backdrop = useMemo(() => (p.layout.bg?.noPrint ? figureBg(p.layout.bg, figMap) : undefined), [p.layout.bg, figMap]);
   // 斜線（設置不可）の定義の名前は、図ごとに変える（同じ名前だと、どの図も、1 つ目の図の定義で塗られる）
-  return <LayoutSvg model={model} version={p.layout.version} hatchId={`kkl-hatch-${index}`} />;
+  return <LayoutSvg model={model} version={p.layout.version} hatchId={`kkl-hatch-${index}`} bgSrc={map?.src} backdrop={backdrop} />;
 }
 
 /** JCOS 案件で、アルバイトを配置していないときの注意（一覧の「利益」のセル・カードに出す） */
