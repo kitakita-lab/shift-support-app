@@ -4,8 +4,8 @@
 // 画像は、会場マスタの行と一緒に保存する（新しい保存先は、作らない）。共有データは 1 件 1MB まで・「この端末だけのデータ」は、
 // ブラウザの保存領域（数 MB）を全データで分け合うので、長辺と画質を下げて、決めた大きさ（domain/figure.ts の MAP_MAX_CHARS）に収める。
 // PDF は、取り込まない（PDF を画像にする仕組みを、持っていない。スクリーンショットを取り込んでもらう）。
-import { MAP_MAX_CHARS, makeMap } from '../domain/figure';
-import { VenueMap } from '../types';
+import { IMG_MAX_CHARS, MAP_MAX_CHARS, imageId, makeMap } from '../domain/figure';
+import { PartImage, VenueMap } from '../types';
 
 /** 取り込める元のファイルの大きさ（これより大きいものは、読む前に断る。iPhone の写真は、数 MB〜十数 MB） */
 export const MAP_MAX_FILE_BYTES = 40 * 1024 * 1024;
@@ -69,4 +69,52 @@ export async function fileToMap(file: File): Promise<VenueMap> {
     if (src.startsWith('data:image/jpeg;base64,') && src.length <= MAP_MAX_CHARS) return makeMap(src, s.w, s.h);
   }
   throw new Error('画像を、保存できる大きさに変換できませんでした。会場の部分だけを切り抜いた画像・スクリーンショットで、もう一度お試しください。');
+}
+
+// ── レイアウトに置く画像（フリーパーツの「画像」。Version 6.6） ─────────────
+// 案件のデータに持つので、会場図より、ずっと小さくする（1 枚 IMG_MAX_CHARS まで。ロゴ・写真・イラストを、何枚か置ける大きさ）。
+
+/** 縮める手順（JPEG）。長辺（px）と画質の組を、上から順に試す */
+export const IMG_STEPS: readonly { side: number; quality: number }[] = [
+  { side: 900, quality: 0.6 }, { side: 720, quality: 0.55 }, { side: 600, quality: 0.5 }, { side: 480, quality: 0.5 },
+  { side: 360, quality: 0.45 }, { side: 240, quality: 0.4 },
+];
+/** 透明な所のある画像（PNG のロゴなど）は、透明なまま持てる大きさがあれば、PNG のまま持つ。長辺（px）を、上から順に試す */
+export const IMG_PNG_SIDES: readonly number[] = [720, 560, 420, 320, 240, 160];
+
+/**
+ * 選んだファイルを、レイアウトに置ける画像にする。返すのは、画像の番号（要約値）と、画像（data URL・画素数）。
+ * 取り込めないときは、理由を付けて失敗する（その文を、そのまま画面に出す）
+ */
+export async function fileToImage(file: File): Promise<{ id: string; image: PartImage }> {
+  if (isPdfFile(file)) {
+    throw new Error('PDF は、そのままでは取り込めません。スクリーンショット（画像）を撮り、その画像を取り込んでください。');
+  }
+  if (file.size > MAP_MAX_FILE_BYTES) throw new Error('ファイルが大きすぎます（40MB まで）。');
+  const img = await loadImage(file);
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  if (!(iw > 0 && ih > 0)) throw new Error('画像を読み込めませんでした。写真・画像（JPEG・PNG など）を選んでください。');
+  const draw = (side: number, type: 'image/png' | 'image/jpeg', quality?: number): { src: string; w: number; h: number } | null => {
+    const s = fitSide(iw, ih, side);
+    const canvas = document.createElement('canvas');
+    canvas.width = s.w;
+    canvas.height = s.h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    if (type === 'image/jpeg') { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, s.w, s.h); }
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, s.w, s.h);
+    const src = canvas.toDataURL(type, quality);
+    return src.startsWith(`data:${type};base64,`) && src.length <= IMG_MAX_CHARS ? { src, ...s } : null;
+  };
+  const png = file.type === 'image/png' || /\.png$/i.test(file.name);
+  const tries: (() => ReturnType<typeof draw>)[] = [
+    ...(png ? IMG_PNG_SIDES.map((side) => () => draw(side, 'image/png')) : []),
+    ...IMG_STEPS.map((st) => () => draw(st.side, 'image/jpeg', st.quality)),
+  ];
+  for (const t of tries) {
+    const r = t();
+    if (r) return { id: imageId(r.src), image: { src: r.src, w: r.w, h: r.h } };
+  }
+  throw new Error('画像を、保存できる大きさに変換できませんでした。小さい画像・切り抜いた画像で、もう一度お試しください。');
 }
