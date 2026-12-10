@@ -3493,7 +3493,7 @@ add('M3', '明細を、足す・直す・並べ替える・消すと、金額と
   eq(await quoteTotalsNow(page), [['小計（税抜）', 0], ['消費税（10%対象 ¥0）', 0], ['合計（税込）', 0]], '明細が無いときの合計');
 });
 
-add('M4', 'スマホ幅: 「PDF を出力」で、見積書の PDF（A4 縦）を保存できる。保存名は「見積書_取引先_見積番号.pdf」。出力すると「出力済み」になり、あとで直すと「出力のあとで、変更があります」に変わる。保存用の URL は、3 秒たっても破棄されていない。明細が多いと、次のページに続き、PDF も、同じページ数になる。出力済みの、いちばん新しい番号の見積書を消すときは、次の見積書の番号が戻ることを、確認の窓で知らせる', async ({ page, dialogs }) => {
+add('M4', 'スマホ幅: 「PDF を出力」で、見積書の PDF（A4 縦）を保存できる。保存名は「見積書_取引先_見積番号.pdf」。出力すると「出力済み」になり、あとで直すと「出力のあとで、変更があります」に変わる。保存用の URL は、3 秒たっても破棄されていない。明細が多いと、次のページに続き、PDF も、同じページ数になる。出力のあとで、案件の明細を足すと（入力欄を通らない変更）、「保存しました」の表示は消える。出力済みの、いちばん新しい番号の見積書を消すときは、次の見積書の番号が戻ることを、確認の窓で知らせる', async ({ page, dialogs }) => {
   await setup(page);
   await quoteNew(page);
   await tid(page, 'quote-toName').fill('架空商事株式会社');
@@ -3534,6 +3534,12 @@ add('M4', 'スマホ幅: 「PDF を出力」で、見積書の PDF（A4 縦）�
   const bytes2 = await saved(dl2);
   eq(pdfShape(bytes2), { head: '%PDF-', pages: 2, boxes: ['0 0 595.28 841.89'], images: ['2100x2970'] }, 'PDF の形（下見と同じページ数）');
   ok(/^出力済み（/.test(await tid(page, 'quote-state').innerText()), '出力し直すと、また「出力済み」');
+  // 出力のあとで、案件（会場・会期）の明細を足す（入力欄を通らない変更）→「保存しました」の表示は消える（足す前の PDF を、共有に渡さない）
+  await page.waitForSelector('[data-testid="quote-exported"]');
+  await tid(page, 'quote-add-section').selectOption({ label: 'ラソラ札幌（2026/12/5(土)〜12/6(日)）・ikyu（デモ）' });
+  await until(() => page.locator('[data-testid="quote-lines"] tbody tr').count(), (n) => n === 45);
+  eq([await page.locator('[data-testid="quote-lines"] tbody tr').count(), await tid(page, 'quote-exported').count(), (await tid(page, 'quote-state').innerText()).startsWith('出力のあとで、変更があります')],
+    [45, 0, true], '出力のあとで、案件の明細を足したとき（表の行数・「保存しました」の表示・出力の状態）');
   // 出力済みの、いちばん新しい番号の見積書を消すと、次に作る見積書が、同じ番号になる → 削除の確認の窓で、知らせる
   dialogs.confirm = false;
   await tid(page, 'quote-del').evaluate((b) => b.click());

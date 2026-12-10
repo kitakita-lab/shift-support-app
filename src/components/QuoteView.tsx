@@ -241,8 +241,11 @@ interface EditorProps {
 
 function QuoteEditor({ quote: q, clients, sections, onAddSection, onPatch, onBack, onDuplicate, onDelete }: EditorProps) {
   const [busy, setBusy] = useState(false);
-  /** 直前に出力したファイル（端末の「共有」に渡すために持つ）。内容を直したら消す */
-  const [exported, setExported] = useState<{ name: string; blob: Blob; shareable: boolean } | null>(null);
+  /** 直前に出力したファイル（端末の「共有」に渡すために持つ）。stamp は、出力した内容の「最後に直した日時」 */
+  const [exportedFile, setExported] = useState<{ name: string; blob: Blob; shareable: boolean; stamp: number } | null>(null);
+  // 出力のあとで内容が変わっていたら、出さない（古い PDF を、共有に渡さない）。この画面の入力（edit）のほかに、
+  // 案件の明細を足す・ほかの端末での変更のように、edit を通らない変更でも、「最後に直した日時」が動くので、ここで外れる
+  const exported = exportedFile && exportedFile.stamp === q.updatedAt ? exportedFile : null;
   const [issuerOpen, setIssuerOpen] = useState(() => !issuerContactFilled(q.issuer));
   const previewRef = useRef<HTMLDivElement>(null);
 
@@ -284,7 +287,7 @@ function QuoteEditor({ quote: q, clients, sections, onAddSection, onPatch, onBac
       // 出力した日時を覚える（内容は変えない＝「最後に直した日時」は、動かさない）
       onPatch((x) => ({ ...x, issuedAt: at }), false);
       // PDF を作っている間に内容を直したときは、直す前のファイルを「共有」に出さない（ダウンロードは、押した時点の内容で、済んでいる）
-      if (latest.current === stamp) setExported({ name, blob, shareable: canShareFile(blob, name) });
+      if (latest.current === stamp) setExported({ name, blob, shareable: canShareFile(blob, name), stamp });
     } catch (err) {
       window.alert(err instanceof Error && err.message !== '配置図の画像化に失敗しました' ? err.message : 'PDF の出力に失敗しました。もう一度お試しください。');
     } finally {
