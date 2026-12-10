@@ -468,7 +468,7 @@ ul.plain { margin: 4px 0; padding-left: 18px; }
   .daygrid tfoot td[data-label='アルバイト'] { order: 3; grid-column: 1 / -1; }
   .daygrid tfoot td[data-label='請求'] { order: 2; grid-column: 1 / -1; }
 
-  /* 下のシートタブは、4 つを等幅で並べる */
+  /* 下のシートタブは、等幅で並べる（5 つ。Version 7 で「見積書」を足した） */
   .sheettabs { gap: 0; padding-left: max(4px, env(safe-area-inset-left, 0px)); padding-right: max(4px, env(safe-area-inset-right, 0px)); }
   .sheettabs button { flex: 1; padding: 6px 2px; }
   .pv__head { gap: 8px; }
@@ -653,3 +653,102 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .vdetail { margin-top: 12px; }
 .vdetail > summary { padding: 10px 2px; color: var(--accent); cursor: pointer; }
 .vdetail[open] > summary { margin-bottom: 6px; }
+
+/* ── 見積書（Version 7。最初の画面の「見積書」・案件の「見積書」シート） ── */
+.quote { max-width: 980px; }
+.quote__new { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.quote__new button { min-height: 36px; padding: 6px 18px; font-weight: 700; }
+.quote__state { color: var(--sub); font-size: 12px; }
+.quote .kv { width: 100%; max-width: 720px; }
+.quote .kv .kv__label { width: 170px; }
+.quote .kv td { width: auto; }
+.quote .kv td textarea { display: block; width: 100%; border: none; background: transparent; padding: 4px 7px; outline: none; resize: vertical; }
+.quote .kv td textarea:focus { box-shadow: inset 0 0 0 2px var(--accent); background: #fff; }
+/* 合計（小計・消費税・合計）: 項目と金額を、1 行ずつ */
+.qtotal { max-width: 720px; margin: 8px 0 0; border: 1px solid var(--line); border-radius: 6px; background: #fff; overflow: hidden; }
+.qtotal > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 5px 12px; border-top: 1px solid var(--line); }
+.qtotal > div:first-child { border-top: none; }
+.qtotal dt { color: var(--sub); }
+.qtotal dd { margin: 0; font-variant-numeric: tabular-nums; }
+.qtotal__main { background: #e6f4ea; }
+.qtotal__main dt { color: var(--ink); font-weight: 700; }
+.qtotal__main dd { font-weight: 700; font-size: 17px; }
+.qlines { width: 100%; }
+.qlines thead th:nth-child(3) { width: 84px; }
+.qlines thead th:nth-child(4) { width: 76px; }
+.qlines thead th:nth-child(5) { width: 112px; }
+.qlines thead th:nth-child(6) { width: 104px; }
+.qlines thead th:nth-child(7) { width: 118px; }
+.qlines thead th:nth-child(8) { width: 132px; }
+.qlines td select { width: 100%; height: 100%; border: none; background: transparent; padding: 2px 4px; }
+/* 見出しの行（会期：会場）: 書面と同じように、地に色を付ける */
+.qlines tr.qlines__heading td { background: #e8eefc; }
+.qlines tr.qlines__heading td input { font-weight: 700; }
+.quote__addsection { min-height: 28px; max-width: 100%; border: 1px dashed var(--accent); border-radius: 4px; background: #fff; color: var(--accent); padding: 2px 8px; }
+/* 「見積書を作る」: 案件（会場・会期）を選ぶ欄 */
+.qnew { max-width: 640px; margin-top: 10px; }
+.qnew__list { list-style: none; margin: 6px 0; padding: 0; max-height: 46vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.qnew__list li + li { border-top: 1px solid var(--line); }
+.qnew__item { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; overflow-wrap: anywhere; }
+.qnew__item input { flex: none; width: 18px; height: 18px; }
+.qnew__ops { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
+.qnew__ops button { min-height: 36px; padding: 6px 14px; font-weight: 700; }
+.home__new--row { display: flex; gap: 8px; flex-wrap: wrap; }
+.home__new--row button:not(.primary) { font-weight: 400; }
+.qlines__ops { display: flex; gap: 3px; padding: 1px 4px; }
+.qlines__ops button { flex: 1 1 0; padding: 0; height: 22px; min-width: 0; }
+.quote__lineops { display: flex; gap: 8px; flex-wrap: wrap; }
+.quote__note { display: block; width: 100%; max-width: 720px; border: 1px solid #dadce0; border-radius: 4px; padding: 6px 8px; resize: vertical; }
+.quote__issuer { max-width: 742px; }
+.quote__issuer > summary small { font-weight: 400; color: var(--sub); margin-left: 8px; }
+.quote__issuer .kv { margin-top: 6px; }
+/* 書面の下見: A4 の紙を、灰色の地の上に並べる。図の上では、文字を選ばせない（指で送るときに、選択が始まらないように） */
+.quote__preview { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 12px; background: #e9ebee; border: 1px solid var(--line); border-radius: 6px; }
+.quote-page { display: block; width: 100%; max-width: 760px; height: auto; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.quote__foot { margin-top: 10px; }
+.quote__foot button { min-height: 40px; padding: 6px 22px; font-weight: 700; }
+.qlist { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-width: 640px; }
+.qcard { border: 1px solid var(--line); border-radius: 8px; background: #fff; overflow: hidden; }
+.qcard__open { display: flex; flex-direction: column; align-items: stretch; gap: 2px; width: 100%; text-align: left; white-space: normal; border: none; border-radius: 0; padding: 8px 12px; }
+.qcard__title { font-weight: 700; overflow-wrap: anywhere; }
+.qcard__sub { color: var(--sub); font-size: 12px; overflow-wrap: anywhere; }
+.qcard__total { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 700; }
+.qcard__total .tag { font-weight: 400; }
+.qcard__actions { display: flex; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--line); background: var(--head); }
+@media (pointer: coarse), (max-width: 700px) {
+  .quote__new button, .quote__foot button { min-height: 44px; }
+  .qcard__actions button { min-height: 40px; flex: 1 1 0; }
+  .qcard__open { padding: 10px 12px; }
+  .qlines__ops button { height: 32px; }
+  .quote .kv td textarea, .quote__note, .qlines td select, .quote__addsection, .quote .kv td select { font-size: 16px; }
+  .qnew__ops button, .quote__addsection { min-height: 44px; }
+  .qnew__item { min-height: 48px; }
+  .qnew__item input { width: 22px; height: 22px; }
+}
+@media (max-width: 700px) {
+  .quote .kv .kv__label { width: 100%; }
+  /* 欄の高さを、中身に合わせる（スマホの幅では、表の欄を、縦に積む箱として並べている。高さを決め打ちにすると、2 行の住所が、下の欄に隠れる） */
+  .quote .kv td { height: auto; }
+  /* 明細は、1 行＝1 枚のカードにする（横スクロールなしで、内容・数量・単位・単価・税率・金額を入れられる） */
+  .qlines, .qlines tbody { display: block; width: 100%; }
+  .qlines thead, .qlines .grid__rownum { display: none; }
+  .qlines tr { display: grid; grid-template-columns: 1fr 1fr; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 8px; background: #fff; overflow: hidden; }
+  .qlines td {
+    display: flex; align-items: center; gap: 8px; min-width: 0; height: auto; min-height: 46px;
+    border: none; border-top: 1px solid var(--line); padding: 3px 8px; background: #fff !important;
+  }
+  .qlines td::before { content: attr(data-label); flex: none; min-width: 2.4em; color: var(--sub); font-size: 11px; white-space: nowrap; }
+  .qlines td.grid__empty { grid-column: 1 / -1; border-top: none; }
+  .qlines td.grid__empty::before { content: none; }
+  .qlines td[data-label='内容'], .qlines td[data-label='見出し'] { grid-column: 1 / -1; border-top: none; }
+  .qlines td[data-label='金額'] { grid-column: 1 / -1; }
+  .qlines td[data-label='金額'] .grid__ro { flex: 1; padding: 0; font-weight: 700; }
+  .qlines td[data-label='操作'] { grid-column: 1 / -1; background: var(--head) !important; }
+  .qlines tr.qlines__heading td[data-label='見出し'] { background: #e8eefc !important; }
+  .qlines td input, .qlines td select { flex: 1; min-width: 0; height: 38px; border: 1px solid #dadce0; border-radius: 4px; background: #fff; }
+  .quote__lineops > * { flex: 1 1 100%; }
+  .qlines__ops { flex: 1; gap: 8px; padding: 0; }
+  .qlines__ops button { height: 38px; font-size: 16px; }
+  .quote__preview { padding: 6px; }
+  .quote__foot button { width: 100%; }
+}

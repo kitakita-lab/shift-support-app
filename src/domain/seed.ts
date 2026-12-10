@@ -4,6 +4,7 @@ import {
   AppData, Assignment, Composite, Content, EnvElement, Layout, PartType, PlacedItem, Project, Staff, Venue,
 } from '../types';
 import { DEFAULT_CAPTION, emptyLayout, venueEnv, withFinish } from './layout';
+import { QUOTE_BOX_NAME, newQuoteBoxId } from './quote';
 import { genId } from './util';
 
 const T = 'pt-table', CH = 'pt-chair', CHO = 'pt-chair-other', NEG = 'pt-nego', REG = 'pt-reg', WORK = 'pt-work',
@@ -186,9 +187,10 @@ export function newProject(venue?: Venue): Project {
  * JCOS の収支の条件（単価・追加の請求）と日報の場所は引き継ぐ。実績（日報の同期結果・手入力）と、
  * 日ごとの設定・「この案件の実績にする」と決めた日・日報から決めた会期の控えは引き継がない（元の案件の会期のものなので。
  * 複製した案件の会期は、利用者が決める。日報に合わせて自動では伸ばさない）。
+ * 見積書（Version 7）も、引き継がない（番号・宛先・見積日の付いた、元の案件の書面なので。複製した案件では、新しく作る。発行者の情報は、新しい見積書に引き継がれる）。
  */
 export function duplicateProject(p: Project): Project {
-  const { reportSync: _sync, actualsManual: _manual, reportClaims: _claims, reportPeriod: _period, ...copy } = structuredClone(p);
+  const { reportSync: _sync, actualsManual: _manual, reportClaims: _claims, reportPeriod: _period, quotes: _quotes, ...copy } = structuredClone(p);
   return {
     ...copy,
     id: genId(),
@@ -198,6 +200,16 @@ export function duplicateProject(p: Project): Project {
     layout: { ...copy.layout, version: 1, issued: [] },
     ...(copy.jcos ? { jcos: { ...copy.jcos, days: {} } } : {}),
   };
+}
+
+/**
+ * 見積書の入れ物（Version 7）。案件を使わずに作った見積書を持つ、特別な案件（ID は、決まった頭 ＋ 乱数。domain/quote.ts の newQuoteBoxId）。
+ * 保存・同期の仕組みからは、ふつうの案件（新しい保存先を、足さない）。画面の案件一覧・試算・日報には、出さない（App.tsx で外す）。
+ * 案件を使わない見積書を作るときに、空きのある入れ物が無ければ、作る（components/QuoteView.tsx）。
+ * ID を、入れ物ごとに別にしているので、ほかの端末で作った入れ物を、上書きしない（入れ物は、いくつあってもよい）
+ */
+export function quoteBoxProject(): Project {
+  return { ...newProject(), id: newQuoteBoxId(), name: QUOTE_BOX_NAME };
 }
 
 export function newVenue(): Venue {

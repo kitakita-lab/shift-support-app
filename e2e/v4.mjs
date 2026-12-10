@@ -10,6 +10,7 @@
 //   R … 図の上での直の操作（層をまたぐ選択・下の操作の帯・つまみでの大きさ変更）と、レイアウトへの導線（Version 6.4・Issue #107・#109）
 //   A … 斜めの配置（備品・周辺環境・グループの傾き。Version 6.5）
 //   B … 会場図（背景の画像）の取り込み・位置合わせ・固定・濃さ・縮尺合わせ・出力・くり返しの利用（Version 6.5）
+//   M … 見積書（外部提出用）の作成（最初の画面から・案件から・案件を使わずに・いくつかの案件をまとめて）・明細と消費税・書面の下見・PDF・保存・収支との分離（Version 7）
 //
 // 使い方:
 //   node e2e/v4.mjs                                   … 開発サーバーを自分で起動して確認
@@ -164,7 +165,7 @@ add('P1', '案件一覧はカードで並び、カード全体を押すと開く
   eq(await page.locator('[data-testid="project-card"]').count(), 3, '複製後のカードの数');
 }, phone);
 
-add('P2', 'どの画面でも、ページが横にはみ出さない（一覧・各マスタ・データ・案件の 4 シート・JCOS の基本情報と試算）', async ({ page }) => {
+add('P2', 'どの画面でも、ページが横にはみ出さない（一覧・各マスタ・データ・案件の 5 シート・JCOS の基本情報と試算）', async ({ page }) => {
   // はみ出しは、最後にまとめて報告する（最初の 1 画面で止めず、どの画面がはみ出しているかを全部出す）
   const seen = [];
   const check = async (label) => { await sleep(120); seen.push([label, await overflowX(page)]); };
@@ -175,7 +176,7 @@ add('P2', 'どの画面でも、ページが横にはみ出さない（一覧・
   await openProject(page);
   // シートの切り替えは、直接押す（はみ出した画面では、下のタブが画面の外に出て押せないことがある。押せるかどうかは P4 で確かめる）
   const go = (label) => page.locator('.sheettabs button', { hasText: label }).evaluate((b) => b.click());
-  for (const s of ['基本情報', 'スタッフ配置', 'レイアウト', '試算']) { await go(s); await check(`シート:${s}`); }
+  for (const s of ['基本情報', 'スタッフ配置', 'レイアウト', '試算', '見積書']) { await go(s); await check(`シート:${s}`); }
   await go('基本情報');
   await page.locator('.warnbtn').evaluate((b) => b.click());
   await check('基本情報＋警告欄');
@@ -187,7 +188,7 @@ add('P2', 'どの画面でも、ページが横にはみ出さない（一覧・
   }
   const bad = seen.filter(([, o]) => o > 0);
   ok(bad.length === 0, `ページが横にはみ出している画面: ${bad.map(([l, o]) => `${l}（${o}px）`).join('、')}`);
-  eq(seen.length, 13, '確認した画面の数');
+  eq(seen.length, 14, '確認した画面の数');
 }, phone);
 
 add('P3', 'タッチ端末では、入力欄の文字が 16px 以上（iPhone の Safari が、入力時に画面を自動で拡大する条件を作らない）', async ({ page }) => {
@@ -214,9 +215,9 @@ add('P4', '下のシートタブは、どのシートでも画面の中にあり
     ok(await onScreen(page, page.locator('.app__tabs button', { hasText: t }).first()), `上のタブ「${t}」が画面の外にあります`);
   }
   await openProject(page);
-  const order = ['試算', 'レイアウト', 'スタッフ配置', '基本情報', '試算'];
+  const order = ['試算', 'レイアウト', 'スタッフ配置', '見積書', '基本情報', '試算'];
   for (const s of order) {
-    for (const name of ['基本情報', 'スタッフ配置', 'レイアウト', '試算']) {
+    for (const name of ['基本情報', 'スタッフ配置', 'レイアウト', '試算', '見積書']) {
       ok(await onScreen(page, page.locator('.sheettabs button', { hasText: name })), `下のタブ「${name}」が画面の外にあります（切り替え先: ${s}）`);
     }
     const b = await page.locator('.sheettabs button', { hasText: s }).boundingBox();
@@ -3261,6 +3262,508 @@ add('B7', '最初の画面の「最近のレイアウト」の小さい図にも
   const share3 = await checkerShare();
   ok(Math.abs(share3 - share0) < 0.02, `表示しない会場図が、小さい図に、残っている（市松の色の画素の割合: 取り込む前 ${share0.toFixed(3)} → 外したあと ${share3.toFixed(3)}）`);
 }, phone);
+
+// M. 見積書（外部提出用。Version 7・Issue #102） ─────────────────
+//    取引先に出す見積書を、作る・直す・PDF にする。書式・項目・計算は、オーナーが使っている見積書に合わせている
+//    （内容／軽減税率／数量／単位／単価（税抜）／税率／金額（税抜）。消費税は、税率ごとに、税抜の合計に掛けて、1 円未満を四捨五入）。
+//    内部の収支（試算・JCOS の収支）とは、別のもの。
+//    取引先・発行者・金額は、ここで作る架空のものだけを使う（実在の取引先・自社の情報・実際の見積書の内訳は、使わない・保存しない）
+/** 開いている案件の「見積書」で、新しい見積書を作って、編集の画面を開く */
+async function quoteNew(page) {
+  await sheet(page, '見積書');
+  await tid(page, 'quote-new').click();
+  await page.waitForSelector('[data-testid="quote-editor"]');
+}
+/** 「見積書を作る」の欄の、案件の候補（what は、候補に含まれる文字）のチェック欄 */
+const quotePick = (page, what) => page.locator('.qnew__item', { hasText: what }).locator('input');
+/** 明細の表の中身（[内容, 数量, 単位, 単価, 金額〔数〕] の並び。見出しの行は、入れない） */
+const quoteLines = (page) => page.locator('[data-testid="quote-line"]').evaluateAll((rows) => rows.map((r) => {
+  const el = (id) => r.querySelector(`[data-testid="${id}"]`);
+  return [el('quote-line-name').value, el('quote-line-qty').value, el('quote-line-unit').value, el('quote-line-price').value, el('quote-line-amount').textContent];
+})).then((rows) => rows.map((l) => [l[0], l[1], l[2], l[3], yenNum(l[4])]));
+/** 明細の表の、見出しの行（会期と会場） */
+const quoteHeads = (page) => page.locator('[data-testid="quote-heading-name"]').evaluateAll((els) => els.map((el) => el.value));
+/** 明細の表の、行の並び（見出しの行は、頭に「■」を付ける） */
+const quoteOrder = (page) => page.locator('[data-testid="quote-lines"] tbody tr').evaluateAll((rows) => rows.map((r) => {
+  const h = r.querySelector('[data-testid="quote-heading-name"]');
+  return h ? `■${h.value}` : r.querySelector('[data-testid="quote-line-name"]')?.value ?? '';
+}));
+/** 合計の欄（[見出し, 金額〔数〕] の並び） */
+const quoteTotalsNow = (page) => tid(page, 'quote-totals').evaluate((dl) => [...dl.querySelectorAll('div')].map((d) => [d.querySelector('dt').textContent, d.querySelector('dd').textContent]))
+  .then((rows) => rows.map(([k, v]) => [k, yenNum(v)]));
+/** 書面の下見の文字（ページごと） */
+const quotePages = (page) => page.locator('[data-testid="quote-preview"] svg.quote-page').evaluateAll((svgs) => svgs.map((s) => [...s.querySelectorAll('text')].map((t) => t.textContent)));
+/** きょうの日付（端末の時刻。見積日の初めの値） */
+const todayLocal = (page) => page.evaluate(() => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; });
+/** 翌月の末日（有効期限の初めの値）。実装（domain/quote.ts）を使わずに、暦から出す */
+const nextMonthEnd = (ymd) => { const [y, m] = ymd.split('-').map(Number); return new Date(Date.UTC(y, m + 1, 0)).toISOString().slice(0, 10); };
+const slash = (ymd) => ymd.replace(/-/g, '/');
+/** 明細の i 行目（見出しの行は、数えない）の欄 */
+const quoteCell = (page, i, id) => page.locator('[data-testid="quote-line"]').nth(i).locator(`[data-testid="quote-line-${id}"]`);
+/** 金額の表記（書面・合計の欄） */
+const qYen = (n) => `¥${n < 0 ? '-' : ''}${Math.abs(n).toLocaleString('ja-JP')}`;
+/** 人件費の明細 1 行（日付ごと。数量 ＝ 請求する人数・単位「名」・単価 30,000 円） */
+const qLabor = (ymd, heads = 1) => [`人件費（${slash(ymd)}）`, String(heads), '名', '30000', heads * 30000];
+/** 見出しの行（会期：会場）。サンプルの案件は、どちらも、会場「ラソラ札幌」 */
+const HEAD_MAIN = '（2026/11/13-2026/11/17）：ラソラ札幌', HEAD_DEMO = '（2026/12/05-2026/12/06）：ラソラ札幌';
+/** 保存した PDF の形（ページ数・用紙・画像の大きさ） */
+function pdfShape(bytes) {
+  const s = bytes.toString('latin1');
+  return {
+    head: s.slice(0, 5),
+    pages: Number(/\/Type \/Pages \/Kids \[[^\]]*\] \/Count (\d+)/.exec(s)?.[1]),
+    boxes: [...new Set([...s.matchAll(/\/MediaBox \[([^\]]*)\]/g)].map((m) => m[1]))],
+    images: [...new Set([...s.matchAll(/\/Subtype \/Image \/Width (\d+) \/Height (\d+)/g)].map((m) => `${m[1]}x${m[2]}`))],
+  };
+}
+/** 発行者の情報（架空） */
+const ISSUER = { name: 'テスト工房', postal: '000-0000', address: '架空県架空市見本町1-2-3', tel: '000-0000-0000', email: 'mitsumori@example.com' };
+async function fillIssuer(page) {
+  for (const [k, v] of Object.entries(ISSUER)) await tid(page, `quote-issuer-${k}`).fill(v);
+}
+const issuerNow = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll('input[data-testid^="quote-issuer-"]')].map((el) => [el.getAttribute('data-testid').replace('quote-issuer-', ''), el.value])));
+
+add('M1', 'スマホ幅: 最初の画面の「＋ 見積書を作る」から、案件（会場・会期）を選んで、見積書を作れる。会期の日付ごとに、人件費の明細ができる（1 名 × 30,000 円）。見積番号は 7 桁・支払条件は「月末締め翌月末払い」・納期は会期の初日・有効期限は翌月の末日・発行者は「きたきた」。消費税は、外税 10%。入れ忘れ（取引先・単価 0 円の行・発行者の住所）は、案内が出る。画面は、横にはみ出さず、入力欄の文字は 16px 以上', async ({ page }) => {
+  await loadSample(page);
+  // 最初の画面（案件一覧）に、見積書の入口がある
+  eq(await tid(page, 'home-quote-list').innerText(), '見積書の一覧（0 件）', '最初の画面の、見積書の数');
+  eq(await overflowX(page), 0, '最初の画面の、横へのはみ出し（px）');
+  await tapOn(page, tid(page, 'home-quote-new'));
+  await page.waitForSelector('[data-testid="quote-new-panel"]');
+  // 案件の候補: 会期の新しいものが上。「会場（会期）・案件名」
+  eq(await page.locator('.qnew__item').evaluateAll((els) => els.map((el) => el.textContent.trim())),
+    ['ラソラ札幌（2026/12/5(土)〜12/6(日)）・ikyu（デモ）', 'ラソラ札幌（2026/11/13(金)〜11/17(火)）・ikyu'], '案件の候補');
+  ok(await tid(page, 'quote-new-from').isDisabled(), '案件を選ぶ前は、「選んだ案件で作る」は押せない');
+  eq(await overflowX(page), 0, '「見積書を作る」の欄の、横へのはみ出し（px）');
+  await tapOn(page, quotePick(page, '11/13'));
+  eq(await tid(page, 'quote-new-from').innerText(), '選んだ案件で作る（1 件）', '選んだ数');
+  await tapOn(page, tid(page, 'quote-new-from'));
+  await page.waitForSelector('[data-testid="quote-editor"]');
+  const today = await todayLocal(page);
+  const v = (id) => tid(page, `quote-${id}`).inputValue();
+  eq([await v('no'), await v('date'), await v('delivery'), await v('payment'), await v('validUntil'), await v('toName')],
+    ['0000001', today, '2026-11-13', '月末締め翌月末払い', nextMonthEnd(today), ''], '初めに入っている内容（番号・見積日・納期・支払条件・有効期限・取引先）');
+  // 明細: サンプルの案件（汎用）は、請求の条件を持たない → 材料費は 0 円で入り、人件費は、会期の日ごとに 1 名 × 30,000 円
+  eq(await quoteHeads(page), [HEAD_MAIN], '見出しの行（会期：会場）');
+  eq(await quoteLines(page), [['材料費（予算分）', '1', '式', '0', 0], ['材料費（予備費）', '1', '式', '0', 0], ...D.map((d) => qLabor(d))], '明細');
+  // 小計 ＝ 30,000 × 5 日 ＝ 150,000 ／ 消費税 ＝ 15,000 ／ 合計 ＝ 165,000
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 150000], ['消費税（10%対象 ¥150,000）', 15000], ['合計（税込）', 165000]], '合計の欄');
+  eq(await tid(page, 'quote-state').innerText(), '未出力', '出力の状態');
+  const checks = await tid(page, 'quote-checks').innerText();
+  ok(checks.includes('取引先（宛先）が、入っていません') && checks.includes('単価が 0 円の明細があります') && checks.includes('発行者の住所・連絡先が、入っていません'), `入れ忘れの案内: ${checks}`);
+  // 発行者: 名前は「きたきた」。住所・連絡先が未入力のあいだ、欄は開いている
+  eq([await tid(page, 'quote-issuer').evaluate((d) => d.open), await issuerNow(page)], [true, { name: 'きたきた', postal: '', address: '', tel: '', email: '' }], '発行者の欄');
+  eq(await overflowX(page), 0, '編集の画面の、横へのはみ出し（px）');
+  const small = await smallInputs(page);
+  ok(small.length === 0, `16px 未満の入力欄があります: ${small.slice(0, 5).join('、')}`);
+  const shown = await page.locator('[data-testid="quote-editor"]').evaluate((el) => [...el.querySelectorAll('input, select, textarea')].filter((x) => x.getClientRects().length > 0).length);
+  ok(shown >= 40, `見えている入力欄が、少なすぎます（${shown}）`);
+  // 明細の操作のボタン（見出しの行: ↑ ↓ × ／ 明細の行: ↑ ↓ ± ×）は、指で押せる大きさ
+  const ops = await page.locator('.qlines__ops button').evaluateAll((bs) => bs.map((b) => Math.round(b.getBoundingClientRect().height)));
+  ok(ops.length === 3 + 4 * 7 && ops.every((h) => h >= 36), `明細の操作のボタン（${ops.length} 個）の高さ: ${ops.join('、')}`);
+  // 書面の下見: A4 縦 1 ページ。表題・日付・番号・金額・明細の見出し・合計が、書式のとおりに出ている。紙は、画面の幅に収まっている
+  const pages = await quotePages(page);
+  eq(pages.length, 1, '書面のページ数');
+  for (const s of ['見積書', '見積日', slash(today), '見積番号', '0000001', 'きたきた', '下記の通り、お見積り申し上げます。', 'お見積り金額（税込）', '¥165,000', '納期', '2026/11/13', '支払条件', '月末締め翌月末払い', '有効期限', slash(nextMonthEnd(today)),
+    '内容', '軽減税率', '数量', '単位', '単価（税抜）', '税率', '金額（税抜）', HEAD_MAIN, '材料費（予算分）', '材料費（予備費）', '人件費（2026/11/13）', '人件費（2026/11/17）', '名', '¥30,000', '10%',
+    '※は軽減税率対象です。', '税率区分', '消費税', '10%対象', '8%対象', '小計', '¥150,000', '¥15,000', '合計', '備考']) ok(pages[0].includes(s), `書面に「${s}」がありません`);
+  ok(!pages[0].some((s) => s.includes('御中')) && !pages[0].includes('住所：') && !pages[0].includes('電話：') && !pages[0].includes('メール：'), '取引先・発行者の連絡先が空のあいだは、敬称・見出しを、書面に出さない');
+  const paper = await page.locator('svg.quote-page').boundingBox();
+  ok(paper.width > 300 && paper.width <= 390 && Math.abs(paper.height / paper.width - 297 / 210) < 0.01, `書面の下見の大きさ: ${Math.round(paper.width)}×${Math.round(paper.height)}`);
+  // 一覧に戻ると、作った見積書が出ている
+  await tapOn(page, tid(page, 'quote-back'));
+  const card = (await tid(page, 'quote-card').innerText()).replace(/\s+/g, ' ');
+  ok(card.includes(HEAD_MAIN) && card.includes(`取引先 未入力・No. 0000001・${slash(today)}`) && card.includes('¥165,000（税込）'), `一覧のカード: ${card}`);
+  eq(await overflowX(page), 0, '作ったあとの一覧の、横へのはみ出し（px）');
+  // 最初の画面の数が増え、元にした案件の「見積書」のシートにも出る
+  await tab(page, '案件');
+  eq(await tid(page, 'home-quote-list').innerText(), '見積書の一覧（1 件）', '作ったあとの、最初の画面の、見積書の数');
+  await openProject(page);
+  for (const name of ['基本情報', 'スタッフ配置', 'レイアウト', '試算', '見積書']) {
+    ok(await onScreen(page, page.locator('.sheettabs button', { hasText: name })), `下のタブ「${name}」が画面の外にあります`);
+  }
+  await tapOn(page, page.locator('.sheettabs button', { hasText: '見積書' }));
+  await page.waitForSelector('[data-testid="quote-list"]');
+  eq([await tid(page, 'quote-card').count(), await tid(page, 'quote-new').innerText()], [1, '＋ この案件の見積書を作る'], '案件の「見積書」のシート');
+  eq(await overflowX(page), 0, '案件の「見積書」のシートの、横へのはみ出し（px）');
+}, phone);
+
+add('M2', 'スマホ幅: JCOS 案件の明細は、請求の条件から作る — 材料費（予算分）＝ 材料費の日額 × 請求する日数、材料費（予備費）＝ 追加の請求の「予備費」、人件費 ＝ 請求する日ごとに、人件費の日額 ÷ 30,000 円の人数（アルバイトを配置した人数ではない）。請求しない日の行は、作らない。小計は、試算の「請求 計」と同じ。請求する人数・単価を、見積書で直しても、試算（請求・実費・粗利・アルバイトの人数）は変わらない。書面には、実費・粗利・アルバイト代などの、内部の数字が出ない', async ({ page }) => {
+  await setup(page);
+  await toJcos(page);                                                                          // アルバイトを毎日 1 人
+  await kv(page, '請求：人件費').fill('60000');                                                 // 1 日 60,000 円 ＝ 30,000 円 × 2 名
+  await kv(page, '請求：材料費').fill('12000');
+  await page.getByRole('button', { name: '＋ 請求を追加' }).click();
+  const extra = page.locator('h3:has-text("追加の請求") + .grid-wrap');
+  await extra.locator('[data-c="name"]').fill('予備費');
+  await extra.locator('[data-c="amount"]').fill('18000');
+  await sheet(page, '試算');
+  await dayRow(page, D[2]).locator('input[type=checkbox]').uncheck();                          // 11/15 は請求しない
+  await dayRow(page, D[1]).getByRole('button', { name: /アルバイトを増やす/ }).click();          // 11/14 のアルバイトは 2 人
+  await dayRow(page, D[1]).getByRole('button', { name: /アルバイトを増やす/ }).click();          // → 3 人（請求する人数とは、別）
+  // 請求 計 ＝（人件費 60,000 ＋ 材料費 12,000）× 請求する 4 日 ＋ 予備費 18,000 ＝ 306,000
+  // 実費 計 ＝ アルバイト 15,000 ×（1＋3＋1＋1＋1）人日 ＋ 材料 300 個 × 220 ＋ その他 22,000 ＝ 193,000
+  const BILL = (60000 + 12000) * 4 + 18000, COST = PART * 7 + PLANNED * UNIT + OTHER;
+  const before = await jcos(page);
+  eq([before.billing, before.cost, before.gross], [BILL, COST, BILL - COST], '試算（請求 計・実費 計・粗利）');
+  await quoteNew(page);
+  eq(await quoteHeads(page), [HEAD_MAIN], '見出しの行（会期：会場）');
+  // 11/15（請求しない日）の行は、無い。人数は、どの日も 2 名（11/14 に配置したアルバイト 3 人は、使わない）
+  eq(await quoteLines(page), [['材料費（予算分）', '1', '式', '48000', 48000], ['材料費（予備費）', '1', '式', '18000', 18000], qLabor(D[0], 2), qLabor(D[1], 2), qLabor(D[3], 2), qLabor(D[4], 2)], '明細');
+  eq(await quoteTotalsNow(page), [['小計（税抜）', BILL], ['消費税（10%対象 ¥306,000）', 30600], ['合計（税込）', 336600]], '合計（小計は、試算の「請求 計」と同じ）');
+  // 書面に、内部の数字（実費 計・粗利・アルバイト代・材料の実費・その他費用）と、その言葉が、出ていない
+  const all = (await quotePages(page)).flat().join('\n');
+  for (const s of ['材料費（予算分）', '材料費（予備費）', '人件費（2026/11/14）', '¥48,000', '¥18,000', '¥60,000', '¥306,000', '¥30,600', '¥336,600']) ok(all.includes(s), `書面に「${s}」がありません`);
+  for (const s of ['粗利', '利益', '原価', '実費', 'アルバイト', '支払い', '配置', '人件費（2026/11/15）', qYen(COST), qYen(BILL - COST), '15,000', '105,000', '66,000', '22,000']) ok(!all.includes(s), `書面に、内部の数字・言葉「${s}」が出ています`);
+  // 請求する人数・単価を、見積書で直す → 見積書の合計は変わる。試算は、そのまま
+  await quoteCell(page, 3, 'qty').fill('3');                                                   // 11/14 を 3 名に
+  await quoteCell(page, 2, 'price').fill('32000');                                             // 11/13 の単価を 32,000 円に
+  // 小計 ＝ 48,000 ＋ 18,000 ＋ 2×32,000 ＋ 3×30,000 ＋ 2×30,000 ＋ 2×30,000 ＝ 340,000
+  await until(() => quoteTotalsNow(page), (t) => t[0][1] === 340000);
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 340000], ['消費税（10%対象 ¥340,000）', 34000], ['合計（税込）', 374000]], '直したあとの合計');
+  eq((await quoteLines(page)).slice(2, 4), [['人件費（2026/11/13）', '2', '名', '32000', 64000], ['人件費（2026/11/14）', '3', '名', '30000', 90000]], '直した行');
+  const after = await jcos(page);
+  eq(after, before, '見積書を直したあとの、試算');
+  const cards = (await page.locator('.cards').innerText()).replace(/\s+/g, ' ');
+  ok(cards.includes('請求 4 日／会期 5 日') && cards.includes('アルバイト 7 人日'), `見積書を直したあとの、日数・人数の表示: ${cards}`);
+}, phone);
+
+add('M3', '明細を、足す・直す・並べ替える・消すと、金額と合計が、その場で変わる。数量・単位・単価・税率は、行ごとに変えられる。税率 8% の行には「※」が付き、消費税は、税率ごとに、税抜の合計に掛けて、1 円未満を四捨五入する。値引きは「±」で単価をマイナスにする。見出しの行・ほかの案件（会場・会期）の明細も、足せる。書面の下見も、同じ数字になる', async ({ page }) => {
+  await setup(page);
+  await quoteNew(page);
+  // 材料費に、金額を入れる → 「単価が 0 円」の案内が消える
+  await quoteCell(page, 0, 'price').fill('48000');
+  await quoteCell(page, 1, 'price').fill('15000');
+  // 小計 ＝ 48,000 ＋ 15,000 ＋ 30,000 × 5 ＝ 213,000 ／ 消費税 21,300 ／ 合計 234,300
+  await until(() => quoteTotalsNow(page), (t) => t[0][1] === 213000);
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 213000], ['消費税（10%対象 ¥213,000）', 21300], ['合計（税込）', 234300]], '材料費を入れたあとの合計');
+  ok(!(await tid(page, 'quote-checks').innerText()).includes('単価が 0 円'), '金額を入れたら、「単価が 0 円」の案内は消える');
+  // 行を足す: 飲料 7 本 × 149 円・税率 8%（軽減税率）。8% の対象 1,043 円 → 消費税 83.44 → 83 円
+  await tid(page, 'quote-line-add').click();
+  eq((await quoteLines(page))[7], ['', '1', '', '0', 0], '足したばかりの行（数量 1・単価 0）');
+  ok(await quoteCell(page, 7, 'sign').isDisabled(), '単価が 0 のあいだ、「±」は押せない');
+  await quoteCell(page, 7, 'name').fill('飲料');
+  await quoteCell(page, 7, 'qty').fill('7');
+  await quoteCell(page, 7, 'unit').fill('本');
+  await quoteCell(page, 7, 'price').fill('149');
+  await quoteCell(page, 7, 'tax').selectOption('8');
+  await until(() => quoteTotalsNow(page), (t) => t.length === 4);
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 214043], ['消費税（10%対象 ¥213,000）', 21300], ['消費税（8%対象 ¥1,043）', 83], ['合計（税込）', 235426]], '税率 8% の行を足したあとの合計');
+  let texts = (await quotePages(page)).flat();
+  let at = texts.indexOf('飲料');
+  eq(texts.slice(at, at + 7), ['飲料', '※', '7', '本', '¥149', '8%', '¥1,043'], '書面の、税率 8% の行（内容・※・数量・単位・単価・税率・金額）');
+  at = texts.indexOf('8%対象');
+  eq(texts.slice(at - 3, at + 3), ['10%対象', '¥21,300', '¥213,000', '8%対象', '¥83', '¥1,043'], '書面の、税率ごとの消費税と金額');
+  // 値引き: 4,995 円を「±」でマイナスにする。10% の対象 208,005 円 → 消費税 20,800.5 → 四捨五入で 20,801 円
+  await tid(page, 'quote-line-add').click();
+  await quoteCell(page, 8, 'name').fill('出精値引き');
+  await quoteCell(page, 8, 'unit').fill('式');
+  await quoteCell(page, 8, 'price').fill('4995');
+  await quoteCell(page, 8, 'sign').click();
+  await until(() => quoteTotalsNow(page), (t) => t[0][1] === 209048);
+  eq((await quoteLines(page))[8], ['出精値引き', '1', '式', '-4995', -4995], '値引きの行');
+  ok(await quoteCell(page, 8, 'amount').evaluate((el) => el.classList.contains('neg')), 'マイナスの金額は、色を変える');
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 209048], ['消費税（10%対象 ¥208,005）', 20801], ['消費税（8%対象 ¥1,043）', 83], ['合計（税込）', 229932]], '値引きを足したあとの合計（1 円未満は、四捨五入）');
+  texts = (await quotePages(page)).flat();
+  ok(texts.filter((s) => s === '¥-4,995').length === 2 && texts.includes('¥20,801') && texts.includes('¥20,884') && texts.filter((s) => s === '¥229,932').length === 2, '書面の、値引き・消費税・合計（お見積り金額と、合計の欄）');
+  // 並べ替え（↑ ↓）。端の行は、それ以上、動かせない
+  await page.locator('[data-testid="quote-line"]').nth(8).getByRole('button', { name: '上へ' }).click();
+  eq((await quoteOrder(page)).slice(-2), ['出精値引き', '飲料'], '「上へ」のあとの並び');
+  ok(await tid(page, 'quote-heading').first().getByRole('button', { name: '上へ' }).isDisabled() && await page.locator('[data-testid="quote-line"]').nth(8).getByRole('button', { name: '下へ' }).isDisabled(), '端の行は、それ以上、動かせない');
+  eq((await quotePages(page)).flat().filter((s) => s === '飲料' || s === '出精値引き'), ['出精値引き', '飲料'], '書面の明細の並び');
+  // 見出しの行を足す ／ ほかの案件（会場・会期）の明細を足す（1 枚の見積書に、まとめる）
+  await tid(page, 'quote-heading-add').click();
+  await tid(page, 'quote-heading-name').nth(1).fill('【オプション】');
+  await tid(page, 'quote-add-section').selectOption({ label: 'ラソラ札幌（2026/12/5(土)〜12/6(日)）・ikyu（デモ）' });
+  await until(() => quoteHeads(page), (h) => h.length === 3);
+  eq(await quoteOrder(page), [`■${HEAD_MAIN}`, '材料費（予算分）', '材料費（予備費）', ...D.map((d) => `人件費（${slash(d)}）`), '出精値引き', '飲料', '■【オプション】',
+    `■${HEAD_DEMO}`, '材料費（予算分）', '材料費（予備費）', '人件費（2026/12/05）', '人件費（2026/12/06）'], '見出しと、ほかの案件の明細を足したあとの並び');
+  eq(await tid(page, 'quote-add-section').inputValue(), '', '足したあと、選ぶ欄は、元に戻る');
+  // 10% の対象 ＝ 208,005 ＋ 30,000 × 2 ＝ 268,005 → 消費税 26,800.5 → 26,801 ／ 小計 269,048 ／ 合計 ＝ 269,048 ＋ 26,801 ＋ 83 ＝ 295,932
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 269048], ['消費税（10%対象 ¥268,005）', 26801], ['消費税（8%対象 ¥1,043）', 83], ['合計（税込）', 295932]], 'ほかの案件の明細を足したあとの合計');
+  const pages = await quotePages(page);
+  ok(pages.length === 1 && pages[0].includes('【オプション】') && pages[0].includes(HEAD_DEMO) && pages[0].includes('人件費（2026/12/06）') && pages[0].includes('¥295,932'), `ほかの案件の明細を足したあとの書面（${pages.length} ページ）`);
+  // 行を消す。全部消すと、「明細がありません」。入れ忘れの案内にも出る
+  await page.locator('[data-testid="quote-line"]').nth(8).locator('[data-testid="quote-line-del"]').click();   // 飲料（税率 8%）を消す → 8% の欄も消える
+  await until(() => quoteTotalsNow(page), (t) => t.length === 3);
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 268005], ['消費税（10%対象 ¥268,005）', 26801], ['合計（税込）', 294806]], '税率 8% の行を消したあとの合計');
+  for (let i = 0; i < 15; i++) await tid(page, 'quote-line-del').first().click();
+  eq(await page.locator('[data-testid="quote-lines"] tbody tr').count(), 1, '全部消したあとの行（「明細がありません」の 1 行だけ）');
+  ok((await tid(page, 'quote-lines').innerText()).includes('明細がありません') && (await tid(page, 'quote-checks').innerText()).includes('明細が、ありません'), '明細が無いときの案内');
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 0], ['消費税（10%対象 ¥0）', 0], ['合計（税込）', 0]], '明細が無いときの合計');
+});
+
+add('M4', 'スマホ幅: 「PDF を出力」で、見積書の PDF（A4 縦）を保存できる。保存名は「見積書_取引先_見積番号.pdf」。出力すると「出力済み」になり、あとで直すと「出力のあとで、変更があります」に変わる。保存用の URL は、3 秒たっても破棄されていない。明細が多いと、次のページに続き、PDF も、同じページ数になる。出力のあとで、案件の明細を足すと（入力欄を通らない変更）、「保存しました」の表示は消える。出力済みの、いちばん新しい番号の見積書を消すときは、次の見積書の番号が戻ることを、確認の窓で知らせる', async ({ page, dialogs }) => {
+  await setup(page);
+  await quoteNew(page);
+  await tid(page, 'quote-toName').fill('架空商事株式会社');
+  const [dl] = await Promise.all([page.waitForEvent('download'), tapOn(page, tid(page, 'quote-pdf'))]);
+  eq(dl.suggestedFilename(), '見積書_架空商事株式会社_0000001.pdf', '保存名');
+  const bytes = await saved(dl);
+  ok(bytes.length > 50000, `PDF の大きさ（${bytes.length} バイト）`);
+  eq(pdfShape(bytes), { head: '%PDF-', pages: 1, boxes: ['0 0 595.28 841.89'], images: ['2100x2970'] }, 'PDF の形（1 ページ・A4 縦）');
+  await page.waitForSelector('[data-testid="quote-exported"]');
+  ok((await tid(page, 'quote-exported').innerText()).includes('保存しました：見積書_架空商事株式会社_0000001.pdf'), '保存したことの表示');
+  ok(/^出力済み（\d+\/\d+ \d+:\d\d）$/.test(await tid(page, 'quote-state').innerText()), `出力の状態: ${await tid(page, 'quote-state').innerText()}`);
+  await sleep(3000);
+  eq(await alive(page, 'application/pdf'), true, '3 秒後に、保存用の URL を読めるか');
+  // 一覧では「出力済み」。直すと「出力のあとで変更あり」
+  await tapOn(page, tid(page, 'quote-back'));
+  ok((await tid(page, 'quote-card').innerText()).includes('出力済み'), '一覧の「出力済み」の印');
+  await tapOn(page, tid(page, 'quote-card').locator('.qcard__open'));
+  await tid(page, 'quote-payment').fill('月末締め翌々月10日払い');
+  ok((await tid(page, 'quote-state').innerText()).startsWith('出力のあとで、変更があります（前回の出力: '), `直したあとの状態: ${await tid(page, 'quote-state').innerText()}`);
+  eq(await tid(page, 'quote-exported').count(), 0, '直したら、「保存しました」の表示は消える（古いファイルを、共有に渡さない）');
+  await tapOn(page, tid(page, 'quote-back'));
+  ok((await tid(page, 'quote-card').innerText()).includes('出力のあとで変更あり'), '一覧の「出力のあとで変更あり」の印');
+  await tapOn(page, tid(page, 'quote-card').locator('.qcard__open'));
+  // 表を 40 行（見出し 1 ＋ 明細 39）にする → 書面は 2 ページ。2 ページ目には「見積書（続き）」と見積番号・表の見出し・ページ番号
+  for (let i = 0; i < 32; i++) await tid(page, 'quote-line-add').evaluate((b) => b.click());
+  eq(await page.locator('[data-testid="quote-lines"] tbody tr').count(), 40, '表の行数');
+  await quoteCell(page, 38, 'name').fill('最後の行');
+  await quoteCell(page, 38, 'price').fill('1000');
+  const pages = await until(() => quotePages(page), (p) => p.flat().includes('最後の行'));
+  eq(pages.length, 2, '40 行の書面のページ数');
+  ok(pages.every((p, i) => p.includes(`${i + 1} / 2`)) && pages[1].includes('見積書（続き）') && pages[1].includes('見積番号：0000001') && pages[1].includes('内容') && !pages[0].includes('見積書（続き）'), 'ページ番号・続きの頭・表の見出し');
+  ok(pages.flat().filter((s) => s === 'お見積り金額（税込）').length === 1 && pages[1].includes('最後の行') && pages[1].includes('合計') && pages[1].includes('備考') && !pages[0].includes('合計'), 'お見積り金額は 1 ページ目だけ。最後の行・合計・備考は、最後のページ');
+  // 小計 ＝ 150,000 ＋ 1,000 ＝ 151,000 ／ 消費税 15,100 ／ 合計 166,100（1 ページ目の「お見積り金額」と、最後のページの「合計」が、同じ）
+  ok(pages[0].includes('¥166,100') && pages[1].includes('¥166,100') && pages[1].includes('¥15,100'), '2 ページにまたがるときの、お見積り金額と合計');
+  ok((await page.locator('.quote h3', { hasText: '書面の下見' }).innerText()).includes('A4 縦・2 ページ'), '下見の見出しのページ数');
+  eq(await overflowX(page), 0, '40 行のときの、横へのはみ出し（px）');
+  const [dl2] = await Promise.all([page.waitForEvent('download'), tapOn(page, tid(page, 'quote-pdf-bottom'))]);
+  const bytes2 = await saved(dl2);
+  eq(pdfShape(bytes2), { head: '%PDF-', pages: 2, boxes: ['0 0 595.28 841.89'], images: ['2100x2970'] }, 'PDF の形（下見と同じページ数）');
+  ok(/^出力済み（/.test(await tid(page, 'quote-state').innerText()), '出力し直すと、また「出力済み」');
+  // 出力のあとで、案件（会場・会期）の明細を足す（入力欄を通らない変更）→「保存しました」の表示は消える（足す前の PDF を、共有に渡さない）
+  await page.waitForSelector('[data-testid="quote-exported"]');
+  await tid(page, 'quote-add-section').selectOption({ label: 'ラソラ札幌（2026/12/5(土)〜12/6(日)）・ikyu（デモ）' });
+  await until(() => page.locator('[data-testid="quote-lines"] tbody tr').count(), (n) => n === 45);
+  eq([await page.locator('[data-testid="quote-lines"] tbody tr').count(), await tid(page, 'quote-exported').count(), (await tid(page, 'quote-state').innerText()).startsWith('出力のあとで、変更があります')],
+    [45, 0, true], '出力のあとで、案件の明細を足したとき（表の行数・「保存しました」の表示・出力の状態）');
+  // 出力済みの、いちばん新しい番号の見積書を消すと、次に作る見積書が、同じ番号になる → 削除の確認の窓で、知らせる
+  dialogs.confirm = false;
+  await tid(page, 'quote-del').evaluate((b) => b.click());
+  const warn = dialogs.log.filter((d) => d.type === 'confirm' && d.message.includes('を削除します')).pop()?.message ?? '';
+  ok(warn.includes('PDF を出力済みです') && warn.includes('次に作る見積書の番号が「0000001」に戻り'), `出力済みの見積書の、削除の確認の窓: ${warn.replace(/\n/g, ' ')}`);
+  eq(await tid(page, 'quote-editor').count(), 1, '削除を取りやめたあと（編集の画面のまま）');
+  dialogs.confirm = true;
+}, { ...phone, init: TRACK_BLOBS });
+
+add('M5', '案件を使わずに、見積書を作れる（「見積書」のタブ →「＋ 見積書を作る」→「案件を使わずに作る」）。見積番号は、打った番号の続きになる。取引先・発行者の情報は、次に作る見積書に入る（取引先は、これまでのものから、選んで入れることもできる）。複製は、新しい番号・未出力で作る。削除は、確認してから。読み込み直しても、入れた内容は残る。案件を使わずに作った見積書は、案件の一覧には出ない。続けて作っても・複製しても、見積書の入れ物は、増えない', async ({ page, dialogs }) => {
+  await loadSample(page);
+  await tab(page, '見積書');
+  await page.waitForSelector('[data-testid="quote-list"]');
+  ok((await tid(page, 'quote-list').innerText()).includes('見積書は、まだありません。'), '作る前の一覧');
+  await tid(page, 'quote-new').click();
+  await tid(page, 'quote-new-blank').click();
+  await page.waitForSelector('[data-testid="quote-editor"]');
+  const today = await todayLocal(page);
+  const v = (id) => tid(page, `quote-${id}`).inputValue();
+  eq([await v('no'), await v('date'), await v('delivery'), await v('payment'), await v('validUntil'), await v('toName')], ['0000001', today, '', '月末締め翌月末払い', nextMonthEnd(today), ''], '案件を使わない見積書の、初めの内容（納期は、空）');
+  ok((await tid(page, 'quote-lines').innerText()).includes('明細がありません'), '案件を使わない見積書の明細は、空');
+  eq(await tid(page, 'quote-client').count(), 0, 'ほかに見積書が無いあいだ、「これまでの取引先」の欄は出ない');
+  // 番号を、いま使っている続きに直す（初めの 1 回だけ。次からは、続きの番号が入る）
+  await tid(page, 'quote-no').fill('0000120');
+  await tid(page, 'quote-toName').fill('架空商事株式会社');
+  await tid(page, 'quote-line-add').click();
+  await quoteCell(page, 0, 'name').fill('ワークショップ運営一式');
+  await quoteCell(page, 0, 'unit').fill('式');
+  await quoteCell(page, 0, 'price').fill('80000');
+  await tid(page, 'quote-note').fill('上記には、設営・撤去の費用を含みます。\n2 行目の備考。');
+  await fillIssuer(page);
+  await until(() => tid(page, 'quote-checks').count(), (n) => n === 0);
+  eq(await tid(page, 'quote-checks').count(), 0, '入れ忘れの案内（すべて入れたあと）');
+  let texts = (await quotePages(page)).flat();
+  for (const s of ['架空商事株式会社 御中', '0000120', ISSUER.name, `〒${ISSUER.postal}`, '住所：', ISSUER.address, '電話：', ISSUER.tel, 'メール：', ISSUER.email, 'ワークショップ運営一式', '¥88,000', '備考', '上記には、設営・撤去の費用を含みます。', '2 行目の備考。']) ok(texts.includes(s), `書面に「${s}」がありません`);
+  // 敬称: 「様」「付けない」
+  await page.locator('.quote .seg button', { hasText: '様' }).click();
+  ok((await quotePages(page)).flat().includes('架空商事株式会社 様'), '敬称「様」');
+  await page.locator('.quote .seg button', { hasText: '付けない' }).click();
+  ok((await quotePages(page)).flat().includes('架空商事株式会社'), '敬称を付けない');
+  await page.locator('.quote .seg button', { hasText: '御中' }).click();
+  // 2 件目（案件から）: 番号は、続きの 0000121。取引先・発行者は、入っている（発行者の欄は、閉じている）。備考は、引き継がない
+  await tid(page, 'quote-back').click();
+  await tid(page, 'quote-new').click();
+  await quotePick(page, '12/5').check();
+  await tid(page, 'quote-new-from').click();
+  await page.waitForSelector('[data-testid="quote-editor"]');
+  eq([await v('no'), await v('toName'), await v('delivery'), await v('note'), await quoteHeads(page)], ['0000121', '架空商事株式会社', '2026-12-05', '', [HEAD_DEMO]], '2 件目（番号・取引先・納期・備考・見出し）');
+  ok(await page.locator('.quote .seg button', { hasText: '御中' }).evaluate((b) => b.classList.contains('is-on')), '2 件目の敬称（引き継ぐ）');
+  eq(await tid(page, 'quote-issuer').evaluate((d) => d.open), false, '発行者の欄（住所・連絡先が入っていれば、閉じている）');
+  ok((await tid(page, 'quote-issuer').locator('summary').innerText()).includes(ISSUER.name), '発行者の欄の見出しに、名前が出る');
+  eq(await issuerNow(page), ISSUER, '2 件目の発行者の情報');
+  // 取引先は、これまでのものから、選んで入れられる
+  eq(await tid(page, 'quote-client').locator('option').allTextContents(), ['選んで入れる…', '架空商事株式会社 御中'], '「これまでの取引先」の候補');
+  await tid(page, 'quote-toName').fill('');
+  await tid(page, 'quote-client').selectOption({ label: '架空商事株式会社 御中' });
+  eq(await v('toName'), '架空商事株式会社', '選んで入れた取引先');
+  await tid(page, 'quote-toName').fill('サンプル商事株式会社');
+  await page.locator('.quote .seg button', { hasText: '様' }).click();
+  // 案件を使わずに作った見積書は、「見積書の入れ物」に入る。案件の一覧には、出ない（保存したデータには、入っている）
+  await tab(page, '案件');
+  const openable = page.locator('.grid tbody tr').filter({ has: page.getByRole('button', { name: '開く', exact: true }) });
+  eq([await openable.count(), (await page.locator('body').innerText()).includes('見積書（案件なし）'), await tid(page, 'home-quote-list').innerText()], [2, false, '見積書の一覧（2 件）'], '案件の一覧（見積書の入れ物は、出ない）');
+  const stored = await until(() => appData(page), (d) => d.projects.filter((p) => (p.quotes ?? []).length === 1).length === 2 && d.projects.some((p) => (p.quotes ?? [])[0]?.toName === 'サンプル商事株式会社'));
+  eq(stored.projects.map((p) => [p.id.startsWith('kkl-quote-box-') ? '見積書の入れ物' : p.name, (p.quotes ?? []).length]).sort(), [['ikyu', 0], ['ikyu（デモ）', 1], ['見積書の入れ物', 1]], '保存したデータの中の、見積書の置き場所');
+  // 読み込み直しても、残っている。一覧は、番号の新しいものが上
+  await page.reload();
+  await page.waitForSelector('text=案件一覧');
+  await tid(page, 'home-quote-list').click();
+  await page.waitForSelector('[data-testid="quote-list"]');
+  const cardTexts = () => tid(page, 'quote-card').evaluateAll((els) => els.map((el) => [el.querySelector('.qcard__title').textContent, el.querySelector('.qcard__sub').textContent]));
+  eq(await cardTexts(), [[HEAD_DEMO, `サンプル商事株式会社 様・No. 0000121・${slash(today)}`], ['ワークショップ運営一式', `架空商事株式会社 御中・No. 0000120・${slash(today)}`]], '読み込み直したあとの一覧');
+  await tid(page, 'quote-card').nth(1).locator('.qcard__open').click();
+  eq([await v('toName'), await v('note'), await tid(page, 'quote-issuer-address').inputValue()], ['架空商事株式会社', '上記には、設営・撤去の費用を含みます。\n2 行目の備考。', ISSUER.address], '読み込み直したあとの 1 件目');
+  eq(await tid(page, 'quote-client').locator('option').allTextContents(), ['選んで入れる…', 'サンプル商事株式会社 様'], '1 件目の「これまでの取引先」の候補（ほかの見積書の取引先）');
+  // 複製: 新しい番号・未出力。内容は、同じ。置き場所も、同じ（見積書の入れ物）
+  await tid(page, 'quote-dup').click();
+  await until(() => v('no'), (no) => no === '0000122');
+  eq([await v('no'), await v('toName'), await v('date'), await tid(page, 'quote-state').innerText()], ['0000122', '架空商事株式会社', today, '未出力'], '複製（番号・取引先・見積日・状態）');
+  eq(await quoteLines(page), [['ワークショップ運営一式', '1', '式', '80000', 80000]], '複製の明細');
+  eq(await tid(page, 'quote-client').locator('option').allTextContents(), ['選んで入れる…', 'サンプル商事株式会社 様', '架空商事株式会社 御中'], '複製の「これまでの取引先」の候補（最後に直したものが先）');
+  const boxesNow = (d) => d.projects.filter((p) => p.id.startsWith('kkl-quote-box-')).map((p) => (p.quotes ?? []).length);
+  eq(boxesNow(await until(() => appData(page), (d) => boxesNow(d).join() === '2')), [2], '複製のあとの、見積書の入れ物（空きのある入れ物に足す。入れ物は、増えない）');
+  // 削除: 取りやめると残る ／ 進めると消えて、一覧に戻る
+  dialogs.confirm = false;
+  await tid(page, 'quote-del').click();
+  eq(await tid(page, 'quote-editor').count(), 1, '削除を取りやめたあと（編集の画面のまま）');
+  dialogs.confirm = true;
+  await tid(page, 'quote-del').click();
+  await page.waitForSelector('[data-testid="quote-list"]');
+  eq((await cardTexts()).map((c) => c[1].split('・')[1]), ['No. 0000121', 'No. 0000120'], '削除したあとの一覧');
+  const asked = dialogs.log.filter((d) => d.type === 'confirm' && d.message.includes('を削除します'));
+  ok(asked.length === 2 && asked[0].message.includes('見積書「ワークショップ運営一式」（0000122）を削除します'), `削除の確認の窓: ${asked.map((d) => d.message.split('\n')[0]).join(' ／ ')}`);
+  ok(asked.every((d) => !d.message.includes('出力済みです')), '出力していない見積書の削除では、番号の注意は出さない');
+  // 案件の「見積書」のシートには、その案件の見積書だけが出る
+  await tab(page, '案件');
+  await openProject(page, '12/5');
+  await sheet(page, '見積書');
+  eq((await cardTexts()).map((c) => c[1].split('・')[1]), ['No. 0000121'], 'デモの案件の「見積書」のシート');
+  await back(page);
+  await openProject(page);
+  await sheet(page, '見積書');
+  eq([await tid(page, 'quote-card').count(), (await tid(page, 'quote-list').innerText()).includes('この案件の見積書は、まだありません。')], [0, true], '見積書を作っていない案件の「見積書」のシート');
+});
+
+add('M6', '見積書は、収支に入らない・案件の複製には付いていかない。案件の一覧・バックアップの件数に、見積書の入れ物は数えない。JSON バックアップには、案件の見積書も、案件を使わずに作った見積書も入り、復元すると戻る', async ({ page, dialogs }) => {
+  await setup(page);
+  eq(await headProfit(page), '利益 ¥66,850', '作る前の、利益の表示');
+  await quoteNew(page);
+  await tid(page, 'quote-toName').fill('架空商事株式会社');
+  await quoteCell(page, 0, 'price').fill('987654');
+  // 小計 ＝ 987,654 ＋ 30,000 × 5 ＝ 1,137,654 ／ 消費税 113,765.4 → 113,765 ／ 合計 1,251,419
+  await until(() => quoteTotalsNow(page), (t) => t[0][1] === 1137654);
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 1137654], ['消費税（10%対象 ¥1,137,654）', 113765], ['合計（税込）', 1251419]], '直したあとの合計');
+  eq(await headProfit(page), '利益 ¥66,850', '見積書の金額を変えたあとの、利益の表示');
+  // 案件を使わない見積書も、1 件作る（見積書の入れ物に入る）
+  await back(page);
+  await tab(page, '見積書');
+  await tid(page, 'quote-new').click();
+  await tid(page, 'quote-new-blank').click();
+  await page.waitForSelector('[data-testid="quote-editor"]');
+  await tid(page, 'quote-line-add').click();
+  await quoteCell(page, 0, 'name').fill('オプション一式');
+  await quoteCell(page, 0, 'price').fill('12345');
+  // 案件の複製: 見積書は、付いていかない
+  await tab(page, '案件');
+  await page.locator('.grid tbody tr', { hasText: '11/13' }).first().getByRole('button', { name: '複製', exact: true }).click();
+  await openProject(page, 'ikyu（コピー）');
+  await sheet(page, '見積書');
+  eq(await tid(page, 'quote-card').count(), 0, '複製した案件の、見積書の数');
+  await back(page);
+  const openable = page.locator('.grid tbody tr').filter({ has: page.getByRole('button', { name: '開く', exact: true }) });
+  eq([await openable.count(), await tid(page, 'home-quote-list').innerText()], [3, '見積書の一覧（2 件）'], '案件の一覧（案件 3 件。見積書の入れ物は、数えない）');
+  // バックアップ → サンプルで上書き → 復元
+  await tab(page, 'データ');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'バックアップを保存（JSON）' }).click()]);
+  const file = await saved(dl);
+  const json = JSON.parse(file.toString('utf8'));
+  const own = json.projects.find((p) => p.name === 'ikyu'), box = json.projects.find((p) => p.id.startsWith('kkl-quote-box-'));
+  eq([json.projects.length, own?.quotes.length, own?.quotes[0].toName, own?.quotes[0].lines[0].kind, own?.quotes[0].lines[1].unitPrice], [4, 1, '架空商事株式会社', 'heading', 987654], 'バックアップの中の、案件の見積書');
+  eq([box?.name, box?.quotes.length, box?.quotes[0].lines[0].name, box?.quotes[0].lines[0].unitPrice], ['見積書（案件なし）', 1, 'オプション一式', 12345], 'バックアップの中の、案件を使わずに作った見積書');
+  await page.getByRole('button', { name: 'サンプルデータを読み込む' }).click();
+  await page.waitForSelector('text=案件一覧');
+  eq(await tid(page, 'home-quote-list').innerText(), '見積書の一覧（0 件）', 'サンプルで上書きしたあとの、見積書の数');
+  await tab(page, 'データ');
+  await page.locator('input[type=file]').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer: file });
+  await page.waitForSelector('text=案件一覧');
+  ok(dialogs.log.some((d) => d.type === 'confirm' && d.message.includes('バックアップ（案件 3 件）')), `復元の確認の窓（件数に、見積書の入れ物は数えない）: ${dialogs.log.map((d) => d.message.split('\n')[0]).join(' ／ ')}`);
+  eq([await openable.count(), await tid(page, 'home-quote-list').innerText()], [3, '見積書の一覧（2 件）'], '復元したあとの、案件の一覧');
+  await tid(page, 'home-quote-list').click();
+  const cards = await tid(page, 'quote-card').evaluateAll((els) => els.map((el) => el.textContent.replace(/\s+/g, ' ')));
+  ok(cards.length === 2 && cards.some((c) => c.includes('オプション一式') && c.includes('¥13,580（税込）')) && cards.some((c) => c.includes(HEAD_MAIN) && c.includes('架空商事株式会社 御中') && c.includes('¥1,251,419（税込）')), `復元したあとの、見積書の一覧: ${cards.join(' ／ ')}`);
+  // 元の案件（「（コピー）」の付かないほう）を開く
+  await tab(page, '案件');
+  await page.locator('.grid tbody tr', { hasText: '11/13' }).filter({ hasNotText: 'コピー' }).getByRole('button', { name: '開く', exact: true }).click();
+  await page.waitForSelector('.sheettabs');
+  await sheet(page, '見積書');
+  const card = (await tid(page, 'quote-card').innerText()).replace(/\s+/g, ' ');
+  ok(card.includes('架空商事株式会社 御中') && card.includes('¥1,251,419（税込）'), `復元したあとの、案件の「見積書」のシート: ${card}`);
+  eq(await headProfit(page), '利益 ¥66,850', '復元したあとの、利益の表示');
+});
+
+add('M7', 'いくつかの案件（会場・会期）を選ぶと、1 枚の見積書にまとめる。明細は、選んだ順に、会期と会場の見出しごとに並ぶ。納期の初めの値は、いちばん早い会期の初日。まとめた見積書は、選んだどの案件の「見積書」のシートにも出て、どちらから直しても、同じ 1 枚。明細が上限（50 行）を超えるときは、入りきらなかった行の数を知らせる。見積書を置いている案件を消すときは、見積書も消えることを、確認の窓で知らせる', async ({ page, dialogs }) => {
+  await loadSample(page);
+  await tid(page, 'home-quote-new').click();
+  await page.waitForSelector('[data-testid="quote-new-panel"]');
+  await quotePick(page, '12/5').check();                                                        // 1 つ目に、デモ（12/5〜12/6）
+  await quotePick(page, '11/13').check();                                                       // 2 つ目に、ikyu（11/13〜11/17）
+  eq(await tid(page, 'quote-new-from').innerText(), '選んだ案件で作る（2 件）', '選んだ数');
+  await tid(page, 'quote-new-from').click();
+  await page.waitForSelector('[data-testid="quote-editor"]');
+  eq(await quoteOrder(page), [`■${HEAD_DEMO}`, '材料費（予算分）', '材料費（予備費）', '人件費（2026/12/05）', '人件費（2026/12/06）',
+    `■${HEAD_MAIN}`, '材料費（予算分）', '材料費（予備費）', ...D.map((d) => `人件費（${slash(d)}）`)], '明細の並び（選んだ順に、見出しごと）');
+  eq(await tid(page, 'quote-delivery').inputValue(), '2026-11-13', '納期（いちばん早い会期の初日）');
+  // 人件費 ＝ 30,000 ×（2 日 ＋ 5 日）＝ 210,000 ／ 消費税 21,000 ／ 合計 231,000
+  eq(await quoteTotalsNow(page), [['小計（税抜）', 210000], ['消費税（10%対象 ¥210,000）', 21000], ['合計（税込）', 231000]], '合計の欄');
+  const pages = await quotePages(page);
+  eq([pages.length, pages[0].filter((s) => s === HEAD_DEMO || s === HEAD_MAIN)], [1, [HEAD_DEMO, HEAD_MAIN]], '書面（1 ページ。見出しは、選んだ順）');
+  // 置き場所は、1 つ目に選んだ案件。元にした案件は、2 件とも覚えている。見積書の入れ物は、作らない
+  const stored = await until(() => appData(page), (d) => d.projects.some((p) => (p.quotes ?? []).length > 0));
+  const holder = stored.projects.find((p) => (p.quotes ?? []).length > 0);
+  eq([holder?.name, holder?.quotes[0].projectIds?.length, stored.projects.length], ['ikyu（デモ）', 2, 2], '保存したデータの中の、見積書の置き場所');
+  // 一覧の呼び名は、見出しを「／」でつなぐ
+  await tid(page, 'quote-back').click();
+  eq(await tid(page, 'quote-card').locator('.qcard__title').allInnerTexts(), [`${HEAD_DEMO}／${HEAD_MAIN}`], '一覧の呼び名');
+  // どちらの案件の「見積書」のシートにも出る。片方から直すと、もう片方から開いても、直っている
+  await tab(page, '案件');
+  await openProject(page);
+  await sheet(page, '見積書');
+  eq(await tid(page, 'quote-card').count(), 1, '2 つ目に選んだ案件の「見積書」のシート');
+  await tid(page, 'quote-card').locator('.qcard__open').click();
+  await tid(page, 'quote-toName').fill('架空商事株式会社');
+  await back(page);
+  await openProject(page, '12/5');
+  await sheet(page, '見積書');
+  eq(await tid(page, 'quote-card').locator('.qcard__sub').allInnerTexts().then((t) => t.map((s) => s.split('・')[0])), ['架空商事株式会社 御中'], '1 つ目に選んだ案件の「見積書」のシート（同じ 1 枚）');
+  eq(await tid(page, 'home-quote-list').count(), 0, '案件を開いているあいだ、最初の画面の入口は出ない');
+  await back(page);
+  eq(await tid(page, 'home-quote-list').innerText(), '見積書の一覧（1 件）', '最初の画面の、見積書の数（まとめた見積書は、1 件）');
+  // 明細が、上限（50 行）を超えるときは、黙って落とさずに、入りきらなかった行の数を知らせる
+  // （ikyu の会期を、11/13〜1/5 の 54 日にする: 見出し 1 ＋ 材料費 2 ＋ 人件費 54 ＝ 57 行 → 7 行が、入りきらない）
+  await openProject(page);
+  await sheet(page, '基本情報');
+  await kv(page, '終了日').fill('2027-01-05');
+  await back(page);
+  await tid(page, 'home-quote-new').click();
+  await page.waitForSelector('[data-testid="quote-new-panel"]');
+  await quotePick(page, '11/13').check();
+  let n = dialogs.log.length;
+  await tid(page, 'quote-new-from').click();
+  await page.waitForSelector('[data-testid="quote-editor"]');
+  const dropped = await until(() => dialogs.log[n], (d) => !!d);
+  ok(dropped.type === 'alert' && dropped.message.includes('明細は、50 行までです。入りきらなかった 7 行は、入っていません'), `上限を超えたときの知らせ: ${dropped.message.replace(/\n/g, ' ')}`);
+  eq(await page.locator('[data-testid="quote-lines"] tbody tr').count(), 50, '上限を超えたときの、表の行数');
+  // 見積書を置いている案件を消すとき: 確認の窓で、見積書も消えることを知らせる（取りやめると、残る）
+  await tab(page, '案件');
+  n = dialogs.log.length;
+  dialogs.confirm = false;
+  await page.locator('.grid tbody tr', { hasText: '11/13' }).first().locator('button[title="削除"]').click();
+  const ask = await until(() => dialogs.log[n], (d) => !!d);
+  ok(ask.type === 'confirm' && ask.message.includes('この案件に置いている見積書 1 件も、一緒に消えます'), `見積書を置いている案件の、削除の確認の窓: ${ask.message.replace(/\n/g, ' ')}`);
+  eq(await tid(page, 'home-quote-list').innerText(), '見積書の一覧（2 件）', '取りやめたあとの、見積書の数');
+  dialogs.confirm = true;
+});
 
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {

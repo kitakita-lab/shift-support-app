@@ -489,6 +489,72 @@ export interface ReportSync {
   outside?: ReportOutside[];
 }
 
+// ── 見積書（外部提出用。Version 7） ─────────────────────────────────────
+// 内部の収支（汎用の試算・JCOS の収支）とは、別のもの。相手に出す金額だけを持ち、原価・粗利・内部のメモは、持たない。
+// 書式・項目・計算は、オーナーが使っている見積書（Excel）に合わせている（オーナーの指示 2026-12-03）。
+// 計算は domain/quote.ts、書面の割り付けは domain/quoteDoc.ts。設計は docs/02_新アプリ設計書.md「3.8」。
+// コードの上の名前は Quote（calc.ts の Estimate は、内部の試算。取り違えないように、別の名前にしている）。
+
+/** 見積書の明細 1 行。金額（税抜）＝ 数量 × 単価（円未満は四捨五入） */
+export interface QuoteLine {
+  id: string;
+  /** heading ＝ 見出しの行（会期と会場など。数量・単価・金額は、持たない・出さない）。無ければ、ふつうの明細 */
+  kind?: 'heading';
+  /** 内容 */
+  name: string;
+  /** 数量（小数も可） */
+  qty: number;
+  /** 単位（式・名・日・個 など。空でもよい） */
+  unit: string;
+  /** 単価（税抜・円）。値引きは、マイナスで入れる */
+  unitPrice: number;
+  /** 税率（%）。10 か 8（8 ＝ 軽減税率。書面の「軽減税率」の欄に「※」が付く） */
+  taxPct: number;
+}
+
+/**
+ * 発行者（自社）の情報。見積書ごとに持つ（出した見積書の内容が、あとから変わらないように）。
+ * 新しい見積書には、最後に直した見積書のものを、引き継ぐ（domain/quote.ts の latestIssuer）。アプリ全体の設定の入れ物は、作らない
+ */
+export interface QuoteIssuer {
+  /** 屋号・社名 */
+  name: string;
+  /** 郵便番号 */
+  postal: string;
+  /** 住所 */
+  address: string;
+  tel: string;
+  email: string;
+}
+
+export interface Quote {
+  id: string;
+  /** 見積番号（7 桁の通し番号。直せる） */
+  no: string;
+  /** 見積日（YYYY-MM-DD） */
+  date: string;
+  /** 取引先（宛先）の名前 */
+  toName: string;
+  /** 敬称（御中・様。空なら、付けない） */
+  toSuffix: string;
+  /** 納期（YYYY-MM-DD。空なら、書面の欄は空） */
+  delivery: string;
+  /** 支払条件 */
+  payment: string;
+  /** 有効期限（YYYY-MM-DD。空なら、書面の欄は空） */
+  validUntil: string;
+  lines: QuoteLine[];
+  /** 備考（改行できる） */
+  note: string;
+  issuer: QuoteIssuer;
+  /** 最後に直した日時（ミリ秒）。発行者・取引先を引き継ぐ元を決めるのと、「出力のあとで直した」の判定に使う */
+  updatedAt: number;
+  /** 最後に PDF を出力した日時（ミリ秒。出力していなければ、無い） */
+  issuedAt?: number;
+  /** 明細の元にした案件（作ったとき・あとから足したとき）。その案件の「見積書」に並べるために持つ。案件を使わずに作ったものには、無い */
+  projectIds?: string[];
+}
+
 export interface Project {
   id: string;
   /** タイトル先頭に入る名称（例: ikyu） */
@@ -530,6 +596,14 @@ export interface Project {
    * 利用者が会期を手で変えると、これと違う値になるので、自動では変えなくなる。
    */
   reportPeriod?: { startDate: string; endDate: string };
+  // ── 以下は Version 7 で追加（任意） ──
+  /**
+   * 見積書（外部提出用）。案件の中に持つ（新しい保存先は、作らない。共有データでは、案件の 1 件のドキュメントの、1 つの項目として送る）。
+   * いくつかの案件（会場・会期）をまとめた見積書は、初めに選んだ案件に持つ。案件を使わずに作った見積書は、
+   * 見積書の入れ物（domain/quote.ts の isQuoteBox。案件一覧には出さない、特別な案件。ID は、決まった頭 ＋ 乱数）に持つ。
+   * 収支の計算（試算・JCOS の収支）には、使わない。この項目が無い案件には、足さない。
+   */
+  quotes?: Quote[];
 }
 
 // ── アプリ全体 ──────────────────────────────────────────────

@@ -15,12 +15,14 @@ import NumInput from './NumInput';
 import ReportBar from './ReportBar';
 import { PHONE, useMediaQuery } from './useMedia';
 
-type Sheet = 'basic' | 'staff' | 'layout' | 'estimate';
+// estimate＝内部の試算・収支。quote＝取引先に出す見積書（Version 7。内部の収支とは、別のもの）
+type Sheet = 'basic' | 'staff' | 'layout' | 'estimate' | 'quote';
 const SHEETS: { id: Sheet; label: string }[] = [
   { id: 'basic', label: '基本情報' },
   { id: 'staff', label: 'スタッフ配置' },
   { id: 'layout', label: 'レイアウト' },
   { id: 'estimate', label: '試算' },
+  { id: 'quote', label: '見積書' },
 ];
 const STATUSES: ProjectStatus[] = ['計画中', '確定', '実施済', '中止'];
 
@@ -47,6 +49,8 @@ interface Props {
   layoutForeign?: number;
   /** 開いたときに、初めに見せるシート（最初の画面から、レイアウトを直に開くとき。Version 6.4）。指定しなければ、基本情報 */
   initialSheet?: 'basic' | 'layout';
+  /** 「見積書」のシートの中身（Version 7。見積書は、ほかの案件・見積書の入れ物のものも見るので、App.tsx が組み立てて渡す） */
+  quoteSheet: ReactNode;
   onBack: () => void;
 }
 
@@ -63,7 +67,7 @@ function Field({ label, warn, children }: { label: string; warn?: string; childr
 }
 
 export default function ProjectView({
-  project: p, data, space, current, onChange, onSaveVenueTemplate, onSetVenueMap, onSaveVenueBg, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, initialSheet, onBack,
+  project: p, data, space, current, onChange, onSaveVenueTemplate, onSetVenueMap, onSaveVenueBg, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, initialSheet, quoteSheet, onBack,
 }: Props) {
   const [sheet, setSheet] = useState<Sheet>(initialSheet ?? 'basic');
   const [showWarn, setShowWarn] = useState(false);
@@ -477,11 +481,13 @@ export default function ProjectView({
             />
           </div>
         )}
+
+        {sheet === 'quote' && quoteSheet}
       </div>
 
       <nav className="sheettabs">
         {SHEETS.map((s) => (
-          <button key={s.id} className={sheet === s.id ? 'is-on' : ''} onClick={() => setSheet(s.id)}>{s.label}</button>
+          <button key={s.id} className={sheet === s.id ? 'is-on' : ''} onClick={() => setSheet(s.id)} data-sheet={s.id}>{s.label}</button>
         ))}
       </nav>
     </div>
