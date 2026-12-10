@@ -4,6 +4,7 @@ import Grid, { Col } from './components/Grid';
 import LayoutSvg from './components/LayoutSvg';
 import { ContentMaster, PartMaster, StaffMaster, VenueMaster } from './components/Masters';
 import ProjectView from './components/ProjectView';
+import QuoteView from './components/QuoteView';
 import ReportImport, { forgetReportImports } from './components/ReportImport';
 import { MembersPanel, NoticeList, ReportTable, SharedPhasePanel, SpaceBar } from './components/Shared';
 import { PHONE, useMediaQuery } from './components/useMedia';
@@ -16,6 +17,7 @@ import { shownStatus, venueKey, withVenueAlias } from './domain/report';
 import { matchVenue } from './domain/reportImport';
 import { duplicateProject, newProject, newVenue, sampleData } from './domain/seed';
 import { listDates, localDate, shortDate, yen } from './domain/util';
+import { withoutQuoteBox } from './domain/quote';
 import { projectWarnings } from './domain/warnings';
 import { isFirebaseConfigured } from './firebase';
 import { TEAM_GUARD } from './store/paths';
@@ -25,9 +27,10 @@ import { downloadJson, hydrateData, useAppData } from './store/useAppData';
 import { AppData, Project, Venue } from './types';
 import './styles/app.css';
 
-type Tab = 'projects' | 'staff' | 'venues' | 'contents' | 'parts' | 'data' | 'members';
+type Tab = 'projects' | 'quotes' | 'staff' | 'venues' | 'contents' | 'parts' | 'data' | 'members';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'projects', label: '案件' },
+  { id: 'quotes', label: '見積書' },
   { id: 'staff', label: 'スタッフ' },
   { id: 'venues', label: '会場' },
   { id: 'contents', label: 'コンテンツ' },
@@ -65,7 +68,13 @@ const NO_STAFF_NOTE = 'アルバイト代を 0 円で計算しています（配
 
 export default function App() {
   const store = useAppData();
-  const { data, setMaster, space, shared, usable } = store;
+  const { setMaster, space, shared, usable } = store;
+  // 見積書の入れ物（案件を使わずに作った見積書を持つ、特別な 1 件。Version 7）は、案件としては見せない。
+  // 案件一覧・試算・日報・マスタの画面には、入れ物を外したデータ（data）を渡す。入れ物を含むデータ（store.data）を使うのは、見積書の画面と、バックアップの保存だけ
+  const data = useMemo(() => withoutQuoteBox(store.data), [store.data]);
+  const quoteCount = useMemo(() => store.data.projects.reduce((n, p) => n + (p.quotes?.length ?? 0), 0), [store.data.projects]);
+  // 最初の画面の「＋ 見積書を作る」から「見積書」を開いたときは、作る欄を開いておく
+  const [quoteStart, setQuoteStart] = useState(false);
   const { user, signOut } = useAuth();
   const [tab, setTab] = useState<Tab>('projects');
   const [openId, setOpenId] = useState<string | null>(null);
@@ -200,7 +209,8 @@ export default function App() {
   };
 
   // 表示中の置き場所のデータを、そのままファイルに保存する
-  const exportJson = () => downloadJson(`workshop-planner-backup-${onShared ? '共有データ' : 'この端末'}-${localDate()}.json`, data);
+  // 見積書の入れ物（案件を使わずに作った見積書）も、一緒に保存する
+  const exportJson = () => downloadJson(`workshop-planner-backup-${onShared ? '共有データ' : 'この端末'}-${localDate()}.json`, store.data);
   // サンプルの読み込み・バックアップからの復元は、必ず「この端末だけのデータ」に入れる。共有データには触れない
   // （共有データへ入れたいものは、案件一覧の「共有へコピー」で 1 件ずつ移す）
   const intoLocal = (what: string) =>
@@ -209,7 +219,7 @@ export default function App() {
   const importJson = async (file: File) => {
     try {
       const d = hydrateData(JSON.parse(await file.text()));
-      if (intoLocal(`バックアップ（案件 ${d.projects.length} 件）`)) {
+      if (intoLocal(`バックアップ（案件 ${withoutQuoteBox(d).projects.length} 件）`)) {
         setOpenId(null);
         store.replaceLocal(d);
         setTab('projects');
@@ -274,7 +284,7 @@ export default function App() {
       <SpaceBar store={{ ...store, setSpace: changeSpace }} signedIn={signedIn} configured={isFirebaseConfigured} />
       <nav className="app__tabs">
         {tabs.map((t) => (
-          <button key={t.id} className={tab === t.id ? 'is-on' : ''} onClick={() => { setTab(t.id); setOpenId(null); }}>{t.label}</button>
+          <button key={t.id} className={tab === t.id ? 'is-on' : ''} onClick={() => { setTab(t.id); setOpenId(null); setQuoteStart(false); }} data-tab={t.id}>{t.label}</button>
         ))}
       </nav>
 
@@ -309,6 +319,7 @@ export default function App() {
               else if (r.check.reason !== 'already') store.notify('warn', `「${name.trim()}」は、この会場の別の書き方だと確かめられないため、別名には登録していません（登録するときは、「会場」タブで入力してください）。`);
             }}
             onAddVenue={addVenueByName}
+            quoteSheet={<QuoteView data={store.data} projectId={open.id} addProject={store.addProject} updateProject={store.updateProject} />}
           />
         )}
         {tab === 'projects' && !open && (
@@ -346,6 +357,21 @@ export default function App() {
                 </div>
               </>
             )}
+          </section>
+        )}
+        {tab === 'projects' && !open && (
+          <section className="home" data-testid="home-quotes">
+            <h2>見積書<small>取引先に出す見積書を作る・続きを編集する</small></h2>
+            <div className="home__new home__new--row">
+              <button className="primary" onClick={() => { setQuoteStart(true); setTab('quotes'); }} data-testid="home-quote-new">＋ 見積書を作る</button>
+              <button onClick={() => { setQuoteStart(false); setTab('quotes'); }} data-testid="home-quote-list">見積書の一覧（{quoteCount} 件）</button>
+            </div>
+          </section>
+        )}
+        {tab === 'quotes' && (
+          <section data-testid="quotes-screen">
+            <h2>見積書<small>案件（会場・会期）から作る・案件を使わずに作る。A4 縦の PDF で出力します</small></h2>
+            <QuoteView key={`${space}/${quoteStart ? 'new' : 'list'}`} data={store.data} addProject={store.addProject} updateProject={store.updateProject} startNew={quoteStart} />
           </section>
         )}
         {tab === 'projects' && !open && (

@@ -1903,54 +1903,82 @@ add('F15', '共有データでも、会場図（画像）を取り込める。�
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
 
-add('F16', '共有データでも、見積書を作れる（Version 7）。作った見積書は、ほかの端末の「見積書」にも出て、ほかの端末で直した内容も、開いたままの画面に届く。見積書を直しても、ほかの端末のレイアウトの変更は消えず、レイアウトを直しても、見積書は消えない。読み込み直しても、残る', async ({ device: mk }) => {
+add('F16', '共有データでも、見積書を作れる（Version 7）。作った見積書は、ほかの端末の「見積書」にも出て、ほかの端末で直した内容も、開いたままの画面に届く。見積書を直しても、ほかの端末のレイアウトの変更は消えず、レイアウトを直しても、見積書は消えない。案件を使わずに作った見積書（見積書の入れ物）も、ほかの端末に届き、案件の一覧には出ない。読み込み直しても、残る', async ({ device: mk }) => {
   const { A, B, a, b, p0 } = await sharedSampleProject(mk);
   eq(p0.quotes ?? null, null, '前提: 共有の案件に、見積書は、まだ無い');
   const q = (page, id) => page.locator(`[data-testid="${id}"]`);
+  // サーバーの、案件（サンプルの「ikyu」）と、見積書の入れ物（案件を使わずに作った見積書の置き場所。案件と同じ置き場所の 1 件）
+  const project = async () => (await server('v3')).projects.find((x) => x.id === p0.id);
+  const box = async () => (await server('v3')).projects.find((x) => x.id === 'kkl-quote-box');
   await sheet(a, '見積書');
   await sheet(b, '見積書');
-  // A: 見積書を作り、宛先と発行者を入れる（どちらも架空の名前）→ サーバーの案件に入る。案件の、ほかの項目は、そのまま
+  // A: 見積書を作り、取引先と発行者を入れる（どちらも架空の名前）→ サーバーの案件に入る。案件の、ほかの項目は、そのまま
   await q(a, 'quote-new').click();
   await a.waitForSelector('[data-testid="quote-editor"]');
   await q(a, 'quote-toName').fill('架空商事株式会社');
   await q(a, 'quote-issuer-name').fill('テスト工房');
-  let p = await until(firstProject, (x) => x.quotes?.[0]?.toName === '架空商事株式会社' && x.quotes[0].issuer.name === 'テスト工房', 20000);
-  eq([p.quotes.length, p.quotes[0].lines.map((l) => [l.name, l.qty, l.unit, l.unitPrice])], [1, [['運営費', 1, '式', 400000]]], 'サーバーの案件の見積書（明細）');
+  let p = await until(project, (x) => x?.quotes?.[0]?.toName === '架空商事株式会社' && x.quotes[0].issuer.name === 'テスト工房', 20000);
+  // 明細: 見出し（会期：会場）・材料費 2 行（0 円）・人件費 5 日（1 名 × 30,000 円）
+  eq([p.quotes.length, p.quotes[0].no, p.quotes[0].lines.map((l) => (l.kind === 'heading' ? '見出し' : `${l.qty}${l.unit}×${l.unitPrice}`))],
+    [1, '0000001', ['見出し', '1式×0', '1式×0', '1名×30000', '1名×30000', '1名×30000', '1名×30000', '1名×30000']], 'サーバーの案件の見積書（番号・明細）');
   same(p.layout, p0.layout, '見積書を作っても、案件の図は、そのまま');
   eq([p.fixedRevenue, p.assignments.length, p.contents.length], [p0.fixedRevenue, p0.assignments.length, p0.contents.length], '見積書を作っても、収支の元（固定売上・配置・コンテンツ）は、そのまま');
   await saved(a);
-  // B: 何もしなくても、一覧に出る → 開いて、お支払条件を入れる → サーバーに入り、A の入れた内容は、残っている
+  // B: 何もしなくても、一覧に出る → 開いて、支払条件を直す → サーバーに入り、A の入れた内容は、残っている
   eq(await until(() => q(b, 'quote-card').count(), (n) => n === 1, 20000), 1, 'B の一覧に、A の作った見積書が出る');
-  ok((await until(() => q(b, 'quote-card').innerText(), (t) => t.includes('架空商事株式会社'), 20000)).includes('架空商事株式会社'), 'B の一覧の、宛先');
+  ok((await until(() => q(b, 'quote-card').innerText(), (t) => t.includes('架空商事株式会社'), 20000)).includes('架空商事株式会社'), 'B の一覧の、取引先');
   await q(b, 'quote-card').locator('.qcard__open').click();
   eq(await q(b, 'quote-issuer-name').inputValue(), 'テスト工房', 'B の画面の、発行者');
-  await q(b, 'quote-payment').fill('月末締め翌月末払い');
-  p = await until(firstProject, (x) => x.quotes?.[0]?.payment === '月末締め翌月末払い', 20000);
-  eq([p.quotes.length, p.quotes[0].toName, p.quotes[0].issuer.name, p.quotes[0].lines.length], [1, '架空商事株式会社', 'テスト工房', 1], 'B が直したあとも、A の入れた内容は、残っている');
+  await q(b, 'quote-payment').fill('月末締め翌々月10日払い');
+  p = await until(project, (x) => x?.quotes?.[0]?.payment === '月末締め翌々月10日払い', 20000);
+  eq([p.quotes.length, p.quotes[0].toName, p.quotes[0].issuer.name, p.quotes[0].lines.length], [1, '架空商事株式会社', 'テスト工房', 8], 'B が直したあとも、A の入れた内容は、残っている');
   await saved(b);
   // A: 開いたままの編集の画面に、B の変更が届く（書面の下見にも）
-  eq(await until(() => q(a, 'quote-payment').inputValue(), (v) => v === '月末締め翌月末払い', 20000), '月末締め翌月末払い', 'A の画面（開いたまま）に、B の変更が届く');
-  ok((await a.locator('[data-testid="quote-preview"] svg.quote-page text').allTextContents()).includes('月末締め翌月末払い'), 'A の書面の下見にも、B の変更が出る');
+  eq(await until(() => q(a, 'quote-payment').inputValue(), (v) => v === '月末締め翌々月10日払い', 20000), '月末締め翌々月10日払い', 'A の画面（開いたまま）に、B の変更が届く');
+  ok((await a.locator('[data-testid="quote-preview"] svg.quote-page text').allTextContents()).includes('月末締め翌々月10日払い'), 'A の書面の下見にも、B の変更が出る');
   // B: レイアウトで備品を足す → 見積書は、消えない
   const banner0 = countOf(p0, 'pt-banner');
   await sheet(b, 'レイアウト');
   await b.waitForSelector('svg.layout-svg');
   await addBanner(b);
-  p = await until(firstProject, (x) => countOf(x, 'pt-banner') === banner0 + 1, 20000);
-  eq([p.quotes.length, p.quotes[0].payment], [1, '月末締め翌月末払い'], 'B が備品を足したあとの、サーバーの見積書（消えていない）');
+  p = await until(project, (x) => countOf(x, 'pt-banner') === banner0 + 1, 20000);
+  eq([p.quotes.length, p.quotes[0].payment], [1, '月末締め翌々月10日払い'], 'B が備品を足したあとの、サーバーの見積書（消えていない）');
   await saved(b);
-  // A: 見積書の明細を直す → B の足した備品は、消えない
-  await q(a, 'quote-line-price').first().fill('450000');
-  p = await until(firstProject, (x) => x.quotes?.[0]?.lines[0].unitPrice === 450000, 20000);
+  // A: 見積書の明細を直す（材料費（予算分）を 50,000 円に）→ B の足した備品は、消えない
+  await q(a, 'quote-line-price').first().fill('50000');
+  p = await until(project, (x) => x?.quotes?.[0]?.lines[1].unitPrice === 50000, 20000);
   eq(countOf(p, 'pt-banner'), banner0 + 1, 'A が見積書を直したあとの、サーバーの図（B の備品は、消えていない）');
   await saved(a);
-  // A: 読み込み直しても、残る（450,000 円 ＋ 消費税 10% ＝ 495,000 円）
+  // B: 案件を使わずに、見積書を作る → 番号は、続き。取引先・発行者は、引き継ぐ。サーバーに、見積書の入れ物ができる（案件は、そのまま）
+  await tab(b, '見積書');
+  await q(b, 'quote-new').click();
+  await q(b, 'quote-new-blank').click();
+  await b.waitForSelector('[data-testid="quote-editor"]');
+  eq([await q(b, 'quote-no').inputValue(), await q(b, 'quote-toName').inputValue(), await q(b, 'quote-issuer-name').inputValue()], ['0000002', '架空商事株式会社', 'テスト工房'], 'B が、案件を使わずに作った見積書（番号・取引先・発行者）');
+  await q(b, 'quote-line-add').click();
+  await q(b, 'quote-line-name').fill('オプション一式');
+  await q(b, 'quote-line-price').fill('12000');
+  const bx = await until(box, (x) => x?.quotes?.[0]?.lines?.[0]?.unitPrice === 12000 && x.quotes[0].lines[0].name === 'オプション一式', 20000);
+  eq([bx?.name, bx?.quotes.length, bx?.quotes[0].no, bx?.quotes[0].toName], ['見積書（案件なし）', 1, '0000002', '架空商事株式会社'], 'サーバーの、見積書の入れ物');
+  const all = (await server('v3')).projects;
+  eq([all.length, (await project()).quotes.length], [2, 1], 'サーバーの案件の置き場所（案件 1 件 ＋ 見積書の入れ物 1 件）。案件の見積書は、そのまま');
+  await saved(b);
+  // A: 「見積書」のタブに、2 件とも出る（番号の新しいものが上）。案件の一覧には、見積書の入れ物は出ない
+  await tab(a, '見積書');
+  eq(await until(() => q(a, 'quote-card').count(), (n) => n === 2, 20000), 2, 'A の「見積書」のタブ（案件の見積書 ＋ 案件を使わずに作った見積書）');
+  const cards = (await q(a, 'quote-card').allInnerTexts()).map((t) => t.replace(/\s+/g, ' '));
+  ok(cards[0].includes('オプション一式') && cards[0].includes('No. 0000002') && cards[0].includes('¥13,200（税込）') && cards[1].includes('No. 0000001') && cards[1].includes('¥220,000（税込）'), `A の「見積書」のタブの内容: ${cards.join(' ／ ')}`);
+  eq(await projectRows(a), ['ikyu'], 'A の案件の一覧（見積書の入れ物は、出ない）');
+  // A: 読み込み直しても、残る（案件の見積書: 50,000 ＋ 30,000 × 5 ＝ 200,000 円 ＋ 消費税 10% ＝ 220,000 円）
   const a2 = await reopen(A);
+  eq(await projectRows(a2), ['ikyu'], '読み込み直したあとの A の案件の一覧');
+  await tab(a2, '見積書');
+  eq(await until(() => q(a2, 'quote-card').count(), (n) => n === 2, 20000), 2, '読み込み直したあとの A の「見積書」のタブ');
   await openProject(a2, 'ikyu');
   await sheet(a2, '見積書');
-  eq(await until(() => q(a2, 'quote-card').count(), (n) => n === 1, 20000), 1, '読み込み直したあとの A の一覧');
+  eq(await until(() => q(a2, 'quote-card').count(), (n) => n === 1, 20000), 1, '読み込み直したあとの A の、案件の「見積書」のシート');
   const card = (await q(a2, 'quote-card').innerText()).replace(/\s+/g, ' ');
-  ok(card.includes('架空商事株式会社') && card.includes('495,000（税込）'), `読み込み直したあとの A の一覧の内容: ${card}`);
+  ok(card.includes('架空商事株式会社') && card.includes('¥220,000（税込）'), `読み込み直したあとの A の、案件の見積書: ${card}`);
   eq([...(await notices(a2)), ...(await notices(b))].filter((t) => t.includes('反映していません') || t.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);

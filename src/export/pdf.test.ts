@@ -114,9 +114,22 @@ describe('PDF（複数ページ。見積書）', () => {
       expect(Number(/\/Length (\d+)/.exec(draw)![1])).toBe(draw.slice(draw.indexOf('stream\n') + 7, draw.indexOf('\nendstream')).length);
     });
   });
-  it('1 ページなら、配置図の PDF（buildImagePdf）と、1 バイトも変わらない', () => {
-    const jpeg = fakeJpeg(321);
-    expect(buildPagesPdf([{ jpeg, w: 3000, h: 2858 }], ...A4L)).toEqual(buildImagePdf(jpeg, 3000, 2858, ...A4L));
+  it('配置図の PDF（1 ページ）は、見積書の対応（複数ページの関数にまとめた）の前と、1 バイトも変わらない', () => {
+    // 見積書の対応の前の版（Version 6.5）が出していた PDF を、そのまま写したもの（画像の中身は「ABCD」の 4 バイト）。
+    // buildImagePdf は、いまは buildPagesPdf を呼ぶ形なので、2 つを比べるだけでは、変わっていないことの確認にならない
+    const golden = new TextEncoder().encode([
+      '%PDF-1.4', '%\u00e2\u00e3\u00cf\u00d3',
+      '1 0 obj', '<< /Type /Catalog /Pages 2 0 R >>', 'endobj',
+      '2 0 obj', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', 'endobj',
+      '3 0 obj', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 841.89 595.28] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>', 'endobj',
+      '4 0 obj', '<< /Type /XObject /Subtype /Image /Width 3000 /Height 2858 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length 4 >>', 'stream', 'ABCD', 'endstream', 'endobj',
+      '5 0 obj', '<< /Length 45 >>', 'stream', 'q 587.07 0 0 559.28 127.41 18.00 cm /Im0 Do Q', 'endstream', 'endobj',
+      'xref', '0 6', '0000000000 65535 f ', '0000000019 00000 n ', '0000000068 00000 n ', '0000000125 00000 n ', '0000000261 00000 n ', '0000000432 00000 n ',
+      'trailer', '<< /Size 6 /Root 1 0 R >>', 'startxref', '527', '%%EOF', '',
+    ].join('\n'));
+    const jpeg = Uint8Array.from([0x41, 0x42, 0x43, 0x44]);
+    expect(buildImagePdf(jpeg, 3000, 2858, ...A4L)).toEqual(golden);
+    expect(buildPagesPdf([{ jpeg, w: 3000, h: 2858 }], ...A4L)).toEqual(golden);
   });
   it('ページが無ければ、エラーにする（空の PDF を作らない）', () => {
     expect(() => buildPagesPdf([], ...A4_PORTRAIT, 0)).toThrow();

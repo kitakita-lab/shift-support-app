@@ -1,30 +1,36 @@
-// 案件の「見積書」シート。Version 7。
+// 見積書の画面。Version 7。
 //
-// 取引先に出す見積書（外部提出用）を、案件ごとに作る・直す・PDF にする。
-//   - 一覧: この案件の見積書（新しいものが上）。作る・開く・複製・削除
-//   - 編集: 宛先・件名など／明細／消費税と合計／備考／発行者（自社）の情報／書面の下見（PDF は、下見のまま出る）
+// 取引先に出す見積書（外部提出用）を、作る・直す・PDF にする。書式・項目・計算は、オーナーが使っている見積書（Excel）に合わせている。
+//   - 一覧: すべての見積書（最初の画面の「見積書」）／その案件の見積書（案件の「見積書」シート）。作る・開く・複製・削除
+//   - 作る: 案件（会場・会期）を選んで作る（いくつか選ぶと、1 枚にまとめる）／案件を使わずに作る
+//   - 編集: 取引先・日付／明細（税率は、行ごと）／合計／備考／発行者の情報／書面の下見（PDF は、下見のまま出る）
+// 見積書は、案件の中に持つ（Project.quotes）。案件を使わずに作ったものは、見積書の入れ物（domain/quote.ts の QUOTE_BOX_ID）に持つ。
 // 内部の収支（試算・JCOS の収支）とは、別のもの。ここで入れた金額は、収支の計算には使わない。
-// この画面に出すのも、見積書に入っている項目だけ（原価・粗利は、読まない・出さない）。
+// この画面に出すのも、見積書に入っている項目だけ（原価・粗利・実際に配置した人数は、読まない・出さない）。
 import { ReactNode, useMemo, useRef, useState } from 'react';
-import { isJcos } from '../domain/jcos';
 import {
-  QUOTE_LIMITS, ROUNDINGS, TAX_MODES, TO_SUFFIXES, dateJa, draftLines, duplicateQuote, editedAfterIssue, issuerFilled, lineAmount, money, newLine, newQuote,
-  quoteChecks, quoteFileName, quoteTotals, rateText, taxRate,
+  QUOTE_BOX_ID, QUOTE_LIMITS, QuoteClient, QuoteRef, QuoteSource, TO_SUFFIXES, addSection, allQuotes, dateSlash, duplicateQuote, editedAfterIssue, isQuoteBox,
+  issuerContactFilled, lineAmount, money, newHeading, newLine, newQuote, pastClients, quoteCap, quoteChecks, quoteFileName, quoteTotals, quotesOfProject, taxPctOf,
 } from '../domain/quote';
 import { buildQuoteDoc } from '../domain/quoteDoc';
-import { localDate } from '../domain/util';
+import { quoteBoxProject } from '../domain/seed';
+import { localDate, periodText } from '../domain/util';
 import { canShareFile, downloadBlob, shareFile } from '../export/download';
 import { svgPagesToPdf } from '../export/pdf';
-import { AppData, Project, Quote, QuoteIssuer, QuoteLine, QuoteRounding, QuoteTaxMode } from '../types';
+import { AppData, Project, Quote, QuoteIssuer, QuoteLine } from '../types';
 import { n0 } from './Grid';
 import NumInput from './NumInput';
 import QuotePageSvg from './QuoteSvg';
 
 interface Props {
-  project: Project;
-  /** すべての案件（見積番号の連番・発行者の情報の引き継ぎ）と、コンテンツ・会場（下書きの名前） */
+  /** すべてのデータ（見積書の入れ物を含む。見積番号の続き・発行者と取引先の引き継ぎ・案件の一覧に使う） */
   data: AppData;
-  onChange: (fn: (p: Project) => Project) => void;
+  /** 案件の「見積書」シートのとき、その案件（その案件の見積書だけを並べる）。無ければ、すべての見積書 */
+  projectId?: string;
+  addProject: (p: Project) => void;
+  updateProject: (id: string, fn: (p: Project) => Project) => void;
+  /** 開いたときに、「見積書を作る」の欄を開いておく（最初の画面の「＋ 見積書を作る」から来たとき） */
+  startNew?: boolean;
 }
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -37,46 +43,87 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /** 単位の候補（自由に打てる。よく使うものを、選べるようにする） */
-const UNITS = ['式', '日', '個', '名', '回', '時間', '台', '枚'];
+const UNITS = ['式', '名', '日', '個', '回', '時間', '台', '枚'];
 
 const stamp = (ms: number): string => {
   const d = new Date(ms);
   return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
-export default function QuoteView({ project: p, data, onChange }: Props) {
-  const [openId, setOpenId] = useState<string | null>(null);
-  const quotes = p.quotes ?? [];
-  const q = quotes.find((x) => x.id === openId) ?? null;
-  const full = quotes.length >= QUOTE_LIMITS.quotes;
-  const ctx = () => ({ today: localDate(), now: Date.now(), projects: data.projects });
-  const setQuotes = (fn: (qs: Quote[]) => Quote[]) => onChange((x) => ({ ...x, quotes: fn(x.quotes ?? []) }));
+/** 一覧での、見積書の呼び名（見出しの行＝会期と会場。無ければ、初めの明細） */
+function quoteLabel(q: Quote): string {
+  const heads = q.lines.filter((l) => l.kind === 'heading' && l.name.trim() !== '').map((l) => l.name.trim());
+  if (heads.length > 0) return heads.join('／');
+  return q.lines.find((l) => l.name.trim() !== '')?.name.trim() ?? '（明細なし）';
+}
 
-  const create = () => {
-    if (full) return;
-    const made = newQuote(p, { ...ctx(), contents: data.contents, venueName: data.venues.find((v) => v.id === p.venueId)?.name ?? '' });
-    setQuotes((qs) => [...qs, made]);
-    setOpenId(made.id);
-  };
-  const dup = (src: Quote) => {
-    if (full) { window.alert(`見積書は、1 つの案件に ${QUOTE_LIMITS.quotes} 件までです。使わないものを削除してから、もう一度お試しください。`); return; }
-    const made = duplicateQuote(src, ctx());
-    setQuotes((qs) => [...qs, made]);
-    setOpenId(made.id);
-  };
-  const del = (src: Quote) => {
-    if (!window.confirm(`見積書「${src.title || '（件名なし）'}」${src.no ? `（${src.no}）` : ''}を削除します。よろしいですか？\n（出力済みの PDF は、消えません）`)) return;
-    setQuotes((qs) => qs.filter((x) => x.id !== src.id));
-    setOpenId(null);
-  };
+export default function QuoteView({ data, projectId, addProject, updateProject, startNew }: Props) {
+  const [open, setOpen] = useState<{ holderId: string; id: string } | null>(null);
+  const [creating, setCreating] = useState(!!startNew && !projectId);
+  /** 「案件を選んで作る」で選んだ案件（押した順） */
+  const [picked, setPicked] = useState<string[]>([]);
 
-  if (q) {
+  const refs = useMemo(() => allQuotes(data.projects), [data.projects]);
+  const shown = projectId ? quotesOfProject(refs, projectId) : refs;
+  const cur = open ? refs.find((r) => r.holderId === open.holderId && r.quote.id === open.id) ?? null : null;
+  // 案件の候補（見積書の入れ物は、出さない）。会期の新しいものが上（会期の無いものは、下）
+  const projects = useMemo(
+    () => data.projects.filter((p) => !isQuoteBox(p)).sort((a, b) => (b.startDate || '').localeCompare(a.startDate || '')),
+    [data.projects],
+  );
+  const venueName = (p: Project) => data.venues.find((v) => v.id === p.venueId)?.name ?? '';
+  const source = (p: Project): QuoteSource => ({ project: p, venueName: venueName(p) });
+  const projectLabel = (p: Project) => `${venueName(p) || '会場未選択'}（${periodText(p.startDate, p.endDate) || '会期未入力'}）${p.name ? `・${p.name}` : ''}`;
+  const ctx = () => ({ today: localDate(), now: Date.now(), quotes: refs.map((r) => r.quote) });
+
+  /** 見積書を、置き場所（案件・見積書の入れ物）に足して、開く。置き場所がいっぱいなら、足さない */
+  const put = (holderId: string, q: Quote) => {
+    const holder = data.projects.find((p) => p.id === holderId);
+    const cap = quoteCap(holderId);
+    if ((holder?.quotes ?? []).length >= cap) {
+      window.alert(holderId === QUOTE_BOX_ID
+        ? `案件を使わずに作った見積書は、${cap} 件までです。使わないものを削除してから、もう一度お試しください。`
+        : `見積書は、1 つの案件に ${cap} 件までです。使わないものを削除してから、もう一度お試しください。`);
+      return;
+    }
+    // 見積書の入れ物は、初めて使うときに作る
+    if (!holder && holderId === QUOTE_BOX_ID) addProject({ ...quoteBoxProject(), quotes: [q] });
+    else if (holder) updateProject(holderId, (p) => ({ ...p, quotes: [...(p.quotes ?? []), q] }));
+    else return;
+    setOpen({ holderId, id: q.id });
+    setCreating(false);
+    setPicked([]);
+  };
+  /** 選んだ案件から作る（1 件目の案件に置く）。選ばなければ、案件を使わない、空の見積書 */
+  const create = (ids: string[]) => {
+    const src = ids.map((id) => projects.find((p) => p.id === id)).filter((p): p is Project => !!p).map(source);
+    put(src[0]?.project.id ?? QUOTE_BOX_ID, newQuote(ctx(), src));
+  };
+  const dup = (r: QuoteRef) => put(r.holderId, duplicateQuote(r.quote, ctx()));
+  const del = (r: QuoteRef) => {
+    if (!window.confirm(`見積書「${quoteLabel(r.quote)}」${r.quote.no ? `（${r.quote.no}）` : ''}を削除します。よろしいですか？\n（出力済みの PDF は、消えません）`)) return;
+    updateProject(r.holderId, (p) => ({ ...p, quotes: (p.quotes ?? []).filter((x) => x.id !== r.quote.id) }));
+    setOpen(null);
+  };
+  const patch = (r: QuoteRef, fn: (q: Quote) => Quote, touch: boolean) =>
+    updateProject(r.holderId, (p) => ({ ...p, quotes: (p.quotes ?? []).map((x) => (x.id === r.quote.id ? (touch ? { ...fn(x), updatedAt: Date.now() } : fn(x)) : x)) }));
+
+  if (cur) {
     return (
       <QuoteEditor
-        key={q.id} quote={q} draftHint={isJcos(p) ? '請求の条件（人件費・材料費・追加の請求）' : '実施コンテンツ（予定個数 × 参加費）と、固定売上'}
-        onPatch={(fn, touch) => setQuotes((qs) => qs.map((x) => (x.id === q.id ? (touch ? { ...fn(x), updatedAt: Date.now() } : fn(x)) : x)))}
-        onRedraft={() => draftLines(p, data.contents)}
-        onBack={() => setOpenId(null)} onDuplicate={() => dup(q)} onDelete={() => del(q)}
+        key={cur.quote.id} quote={cur.quote}
+        clients={pastClients(refs.filter((r) => r.quote.id !== cur.quote.id).map((r) => r.quote))}
+        sections={projects.map((p) => ({ id: p.id, label: projectLabel(p) }))}
+        onAddSection={(id) => {
+          const p = projects.find((x) => x.id === id);
+          if (!p) return;
+          const r = addSection(cur.quote, source(p));
+          if (r.added === 0) { window.alert(`明細は、${QUOTE_LIMITS.lines} 行までです。使わない行を削除してから、もう一度お試しください。`); return; }
+          patch(cur, () => r.quote, true);
+          if (r.dropped > 0) window.alert(`明細は、${QUOTE_LIMITS.lines} 行までです。入りきらなかった ${r.dropped} 行は、足していません。`);
+        }}
+        onPatch={(fn, touch) => patch(cur, fn, touch)}
+        onBack={() => setOpen(null)} onDuplicate={() => dup(cur)} onDelete={() => del(cur)}
       />
     );
   }
@@ -84,31 +131,62 @@ export default function QuoteView({ project: p, data, onChange }: Props) {
   return (
     <div className="quote" data-testid="quote-list">
       <p className="hint">
-        取引先に出す見積書を作ります。初めの明細は、案件の{isJcos(p) ? '請求の条件' : '実施コンテンツ・固定売上'}から作り、自由に直せます。
-        原価・粗利は、見積書には入りません。ここで作った見積書は、試算・収支の数字には、影響しません。
+        取引先に出す見積書を作ります。案件を選ぶと、会場・会期と、請求の条件（材料費・人件費）から、明細を作ります（自由に直せます）。
+        原価・粗利・アルバイトへの支払いは、見積書には入りません。ここで作った見積書は、試算・収支の数字には、影響しません。
       </p>
       <div className="quote__new">
-        <button className="primary" onClick={create} disabled={full} data-testid="quote-new">＋ 見積書を作る</button>
-        {full && <span className="hint">（1 つの案件に {QUOTE_LIMITS.quotes} 件まで）</span>}
+        {projectId ? (
+          <button className="primary" onClick={() => create([projectId])} data-testid="quote-new">＋ この案件の見積書を作る</button>
+        ) : (
+          <button className="primary" onClick={() => setCreating((v) => !v)} aria-expanded={creating} data-testid="quote-new">＋ 見積書を作る</button>
+        )}
       </div>
-      {quotes.length === 0 ? <p className="hint">この案件の見積書は、まだありません。</p> : (
+      {creating && !projectId && (
+        <div className="panel qnew" data-testid="quote-new-panel">
+          <div className="panel__title">どの案件（会場・会期）の見積書を作りますか？</div>
+          {projects.length === 0 ? <p className="hint">案件が、まだありません（案件を使わずに、作れます）。</p> : (
+            <ul className="qnew__list">
+              {projects.map((p) => (
+                <li key={p.id}>
+                  <label className="qnew__item">
+                    <input
+                      type="checkbox" checked={picked.includes(p.id)} data-testid="quote-pick"
+                      onChange={(e) => setPicked((ids) => (e.target.checked ? [...ids.filter((x) => x !== p.id), p.id] : ids.filter((x) => x !== p.id)))}
+                    />
+                    <span>{projectLabel(p)}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="qnew__ops">
+            <button className="primary" onClick={() => create(picked)} disabled={picked.length === 0} data-testid="quote-new-from">選んだ案件で作る（{picked.length} 件）</button>
+            <button onClick={() => create([])} data-testid="quote-new-blank">案件を使わずに作る</button>
+          </div>
+          <div className="panel__hint">
+            いくつか選ぶと、会場・会期ごとの明細を、1 枚の見積書にまとめます（選んだ順に並びます）。あとから、別の案件の明細を足すこともできます。
+          </div>
+        </div>
+      )}
+      {shown.length === 0 ? <p className="hint">{projectId ? 'この案件の見積書は、まだありません。' : '見積書は、まだありません。'}</p> : (
         <ul className="qlist">
-          {[...quotes].reverse().map((x) => {
+          {shown.map((r) => {
+            const x = r.quote;
             const t = quoteTotals(x);
             return (
-              <li key={x.id} className="qcard" data-testid="quote-card">
-                <button className="qcard__open" onClick={() => setOpenId(x.id)}>
-                  <span className="qcard__title">{x.title || '（件名なし）'}</span>
-                  <span className="qcard__sub">{[x.toName ? `${x.toName}${x.toSuffix ? ` ${x.toSuffix}` : ''}` : '宛先 未入力', x.no, dateJa(x.date)].filter((s) => s !== '').join('・')}</span>
+              <li key={`${r.holderId}/${x.id}`} className="qcard" data-testid="quote-card">
+                <button className="qcard__open" onClick={() => setOpen({ holderId: r.holderId, id: x.id })}>
+                  <span className="qcard__title">{quoteLabel(x)}</span>
+                  <span className="qcard__sub">{[x.toName ? `${x.toName}${x.toSuffix ? ` ${x.toSuffix}` : ''}` : '取引先 未入力', x.no ? `No. ${x.no}` : '', dateSlash(x.date)].filter((s) => s !== '').join('・')}</span>
                   <span className="qcard__total">
-                    {money(t.total)}{t.mode === 'none' ? '' : '（税込）'}
+                    {money(t.total)}（税込）
                     {x.issuedAt != null && <span className={`tag${editedAfterIssue(x) ? '' : ' tag--on'}`}>{editedAfterIssue(x) ? '出力のあとで変更あり' : '出力済み'}</span>}
                   </span>
                 </button>
                 <div className="qcard__actions">
-                  <button onClick={() => setOpenId(x.id)}>開く</button>
-                  <button onClick={() => dup(x)}>複製</button>
-                  <button onClick={() => del(x)}>削除</button>
+                  <button onClick={() => setOpen({ holderId: r.holderId, id: x.id })}>開く</button>
+                  <button onClick={() => dup(r)}>複製</button>
+                  <button onClick={() => del(r)}>削除</button>
                 </div>
               </li>
             );
@@ -121,22 +199,23 @@ export default function QuoteView({ project: p, data, onChange }: Props) {
 
 interface EditorProps {
   quote: Quote;
-  /** 下書きの元（「作り直す」の説明に出す） */
-  draftHint: string;
+  /** これまでの見積書の取引先（選んで入れられる） */
+  clients: QuoteClient[];
+  /** 明細を足せる案件（会場・会期） */
+  sections: { id: string; label: string }[];
+  onAddSection: (projectId: string) => void;
   /** 見積書を書き換える。touch＝内容を直した（最後に直した日時を、いまにする）。出力の記録だけのときは false */
   onPatch: (fn: (q: Quote) => Quote, touch: boolean) => void;
-  /** 案件の内容から作った、明細の下書き */
-  onRedraft: () => QuoteLine[];
   onBack: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
 }
 
-function QuoteEditor({ quote: q, draftHint, onPatch, onRedraft, onBack, onDuplicate, onDelete }: EditorProps) {
+function QuoteEditor({ quote: q, clients, sections, onAddSection, onPatch, onBack, onDuplicate, onDelete }: EditorProps) {
   const [busy, setBusy] = useState(false);
   /** 直前に出力したファイル（端末の「共有」に渡すために持つ）。内容を直したら消す */
   const [exported, setExported] = useState<{ name: string; blob: Blob; shareable: boolean } | null>(null);
-  const [issuerOpen, setIssuerOpen] = useState(() => !issuerFilled(q.issuer));
+  const [issuerOpen, setIssuerOpen] = useState(() => !issuerContactFilled(q.issuer));
   const previewRef = useRef<HTMLDivElement>(null);
 
   const t = useMemo(() => quoteTotals(q), [q]);
@@ -154,12 +233,8 @@ function QuoteEditor({ quote: q, draftHint, onPatch, onRedraft, onBack, onDuplic
     [lines[i], lines[j]] = [lines[j], lines[i]];
     return { ...x, lines };
   });
-  const redraft = () => {
-    const lines = onRedraft();
-    if (lines.length === 0) { window.alert(`案件に、見積書に出せる金額が、まだ入っていません（${draftHint}）。`); return; }
-    if (q.lines.length > 0 && !window.confirm(`明細を、案件の内容（${draftHint}）から作り直します。いまの明細（${q.lines.length} 行）は、消えます。よろしいですか？`)) return;
-    set({ lines });
-  };
+  const addLine = (make: () => QuoteLine) => edit((x) => (x.lines.length >= QUOTE_LIMITS.lines ? x : { ...x, lines: [...x.lines, make()] }));
+  const full = q.lines.length >= QUOTE_LIMITS.lines;
 
   const exportPdf = async () => {
     const svgs = Array.from(previewRef.current?.querySelectorAll<SVGSVGElement>('svg.quote-page') ?? []);
@@ -187,14 +262,38 @@ function QuoteEditor({ quote: q, draftHint, onPatch, onRedraft, onBack, onDuplic
     try { await shareFile(exported.blob, exported.name); } catch { window.alert('共有を開けませんでした。ダウンロードしたファイルを使ってください。'); }
   };
 
-  const text = (key: 'toName' | 'title' | 'no' | 'period' | 'place' | 'validUntil' | 'payment', max: number, placeholder = '') => (
+  const text = (key: 'toName' | 'no' | 'payment', max: number, placeholder = '') => (
     <input value={q[key]} maxLength={max} placeholder={placeholder} onChange={(e) => set({ [key]: e.target.value })} data-testid={`quote-${key}`} />
   );
-  const issuerText = (key: Exclude<keyof QuoteIssuer, 'address'>, placeholder = '') => (
-    <input value={q.issuer[key]} maxLength={QUOTE_LIMITS.issuer} placeholder={placeholder} onChange={(e) => setIssuer({ [key]: e.target.value })} data-testid={`quote-issuer-${key}`} />
+  const date = (key: 'date' | 'delivery' | 'validUntil') => (
+    <input type="date" value={q[key]} onChange={(e) => set({ [key]: e.target.value })} data-testid={`quote-${key}`} />
+  );
+  const issuerText = (key: keyof QuoteIssuer, max: number, placeholder = '') => (
+    <input value={q.issuer[key]} maxLength={max} placeholder={placeholder} onChange={(e) => setIssuer({ [key]: e.target.value })} data-testid={`quote-issuer-${key}`} />
   );
   const pdfButton = (testid: string) => (
     <button className="primary" onClick={exportPdf} disabled={busy} data-testid={testid}>{busy ? 'PDF を作っています…' : 'PDF を出力'}</button>
+  );
+  const lineOps = (l: QuoteLine, i: number) => (
+    <div className="qlines__ops">
+      <button onClick={() => moveLine(i, -1)} disabled={i === 0} aria-label="上へ">↑</button>
+      <button onClick={() => moveLine(i, 1)} disabled={i === q.lines.length - 1} aria-label="下へ">↓</button>
+      {l.kind !== 'heading' && (
+        <button
+          onClick={() => {
+            // iPhone の Safari は、ボタンを押しても、入力欄のフォーカスを外さない。単価の欄に入ったまま押すと、
+            // 欄には、打っている途中の数字（符号を変える前）が残って見えるので、先に、入力を確定させる
+            if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+            edit((x) => ({ ...x, lines: x.lines.map((y) => (y.id === l.id ? { ...y, unitPrice: -y.unitPrice } : y)) }));
+          }}
+          disabled={l.unitPrice === 0}
+          aria-label="単価の、プラスとマイナスを切り替える（値引き）"
+          title="単価の、プラスとマイナスを切り替える（値引き）"
+          data-testid="quote-line-sign"
+        >±</button>
+      )}
+      <button onClick={() => edit((x) => ({ ...x, lines: x.lines.filter((y) => y.id !== l.id) }))} aria-label="この行を削除" data-testid="quote-line-del">×</button>
+    </div>
   );
 
   return (
@@ -220,89 +319,91 @@ function QuoteEditor({ quote: q, draftHint, onPatch, onRedraft, onBack, onDuplic
         </ul>
       )}
 
-      <h3>宛先・件名</h3>
+      <h3>取引先・日付</h3>
       <table className="grid kv">
         <tbody>
-          <Row label="宛先">{text('toName', QUOTE_LIMITS.toName, '例: 株式会社サンプル')}</Row>
+          <Row label="取引先（宛先）">{text('toName', QUOTE_LIMITS.toName, '例: 株式会社サンプル')}</Row>
+          {clients.length > 0 && (
+            <Row label="これまでの取引先">
+              <select
+                value="" data-testid="quote-client"
+                onChange={(e) => { const c = clients[Number(e.target.value)]; if (c) set({ toName: c.toName, toSuffix: c.toSuffix }); }}
+              >
+                <option value="">選んで入れる…</option>
+                {clients.map((c, i) => <option key={c.toName} value={i}>{c.toName}{c.toSuffix ? ` ${c.toSuffix}` : ''}</option>)}
+              </select>
+            </Row>
+          )}
           <Row label="敬称">
             <div className="seg seg--fill">
               {TO_SUFFIXES.map((s) => <button key={s} className={q.toSuffix === s ? 'is-on' : ''} onClick={() => set({ toSuffix: s })}>{s === '' ? '付けない' : s}</button>)}
             </div>
           </Row>
-          <Row label="件名">{text('title', QUOTE_LIMITS.info)}</Row>
-          <Row label="見積日"><input type="date" value={q.date} onChange={(e) => set({ date: e.target.value })} data-testid="quote-date" /></Row>
-          <Row label="見積番号">{text('no', QUOTE_LIMITS.no)}</Row>
-          <Row label="実施期間">{text('period', QUOTE_LIMITS.info)}</Row>
-          <Row label="実施場所">{text('place', QUOTE_LIMITS.info)}</Row>
-          <Row label="有効期限">{text('validUntil', QUOTE_LIMITS.info, '例: 発行日より1か月')}</Row>
-          <Row label="お支払条件">{text('payment', QUOTE_LIMITS.info, '例: 月末締め翌月末払い')}</Row>
+          <Row label="見積日">{date('date')}</Row>
+          <Row label="見積番号">{text('no', QUOTE_LIMITS.no, '例: 0000001')}</Row>
+          <Row label="納期">{date('delivery')}</Row>
+          <Row label="支払条件">{text('payment', QUOTE_LIMITS.info, '例: 月末締め翌月末払い')}</Row>
+          <Row label="有効期限">{date('validUntil')}</Row>
         </tbody>
       </table>
-      <p className="hint">空の項目は、書面に出しません。</p>
 
-      <h3>明細<small>金額 ＝ 数量 × 単価。値引きは、単価をマイナスにします（「±」で切り替え）</small></h3>
+      <h3>明細<small>金額（税抜）＝ 数量 × 単価。税率は、行ごと。値引きは、単価をマイナスにします（「±」で切り替え）</small></h3>
       <table className="grid qlines" data-testid="quote-lines">
         <thead>
-          <tr><th className="grid__corner" /><th>品名</th><th>数量</th><th>単位</th><th>単価</th><th>金額</th><th>操作</th></tr>
+          <tr><th className="grid__corner" /><th>内容</th><th>数量</th><th>単位</th><th>単価（税抜）</th><th>税率</th><th>金額（税抜）</th><th>操作</th></tr>
         </thead>
         <tbody>
-          {q.lines.length === 0 && <tr><td className="grid__empty" colSpan={7}>明細がありません。「＋ 行を追加」で足せます。</td></tr>}
-          {q.lines.map((l, i) => (
+          {q.lines.length === 0 && <tr><td className="grid__empty" colSpan={8}>明細がありません。「＋ 行を追加」「＋ 案件（会場・会期）の明細を追加」で足せます。</td></tr>}
+          {q.lines.map((l, i) => (l.kind === 'heading' ? (
+            <tr key={l.id} className="qlines__heading" data-testid="quote-heading">
+              <th className="grid__rownum">{i + 1}</th>
+              <td data-label="見出し" colSpan={6}>
+                <input value={l.name} maxLength={QUOTE_LIMITS.name} placeholder="例: （2026/01/10-2026/01/12）：会場名" onChange={(e) => setLine(l.id, { name: e.target.value })} data-testid="quote-heading-name" />
+              </td>
+              <td data-label="操作">{lineOps(l, i)}</td>
+            </tr>
+          ) : (
             <tr key={l.id} data-testid="quote-line">
               <th className="grid__rownum">{i + 1}</th>
-              <td data-label="品名"><input value={l.name} maxLength={QUOTE_LIMITS.name} onChange={(e) => setLine(l.id, { name: e.target.value })} data-testid="quote-line-name" /></td>
+              <td data-label="内容"><input value={l.name} maxLength={QUOTE_LIMITS.name} onChange={(e) => setLine(l.id, { name: e.target.value })} data-testid="quote-line-name" /></td>
               <td data-label="数量"><NumInput value={String(l.qty)} onValue={(v) => setLine(l.id, { qty: n0(v) })} style={{ textAlign: 'right' }} data-testid="quote-line-qty" /></td>
               <td data-label="単位"><input value={l.unit} maxLength={QUOTE_LIMITS.unit} list="quote-units" onChange={(e) => setLine(l.id, { unit: e.target.value })} data-testid="quote-line-unit" /></td>
               <td data-label="単価"><NumInput value={String(l.unitPrice)} blankIsZero onValue={(v) => setLine(l.id, { unitPrice: n0(v) })} style={{ textAlign: 'right' }} data-testid="quote-line-price" /></td>
-              <td data-label="金額" className="is-ro"><div className={`grid__ro num${lineAmount(l) < 0 ? ' neg' : ''}`} data-testid="quote-line-amount">{money(lineAmount(l))}</div></td>
-              <td data-label="操作">
-                <div className="qlines__ops">
-                  <button onClick={() => moveLine(i, -1)} disabled={i === 0} aria-label="上へ">↑</button>
-                  <button onClick={() => moveLine(i, 1)} disabled={i === q.lines.length - 1} aria-label="下へ">↓</button>
-                  <button onClick={() => setLine(l.id, { unitPrice: -l.unitPrice })} disabled={l.unitPrice === 0} aria-label="単価の、プラスとマイナスを切り替える（値引き）" title="単価の、プラスとマイナスを切り替える（値引き）" data-testid="quote-line-sign">±</button>
-                  <button onClick={() => edit((x) => ({ ...x, lines: x.lines.filter((y) => y.id !== l.id) }))} aria-label="この行を削除" data-testid="quote-line-del">×</button>
-                </div>
+              <td data-label="税率">
+                <select value={taxPctOf(l)} onChange={(e) => setLine(l.id, { taxPct: Number(e.target.value) === 8 ? 8 : 10 })} data-testid="quote-line-tax">
+                  <option value={10}>10%</option>
+                  <option value={8}>8%（軽減）</option>
+                </select>
               </td>
+              <td data-label="金額" className="is-ro"><div className={`grid__ro num${lineAmount(l) < 0 ? ' neg' : ''}`} data-testid="quote-line-amount">{money(lineAmount(l))}</div></td>
+              <td data-label="操作">{lineOps(l, i)}</td>
             </tr>
-          ))}
+          )))}
         </tbody>
       </table>
       <datalist id="quote-units">{UNITS.map((u) => <option key={u} value={u} />)}</datalist>
       <div className="quote__lineops">
-        <button className="grid__add" onClick={() => edit((x) => (x.lines.length >= QUOTE_LIMITS.lines ? x : { ...x, lines: [...x.lines, newLine()] }))} disabled={q.lines.length >= QUOTE_LIMITS.lines} data-testid="quote-line-add">＋ 行を追加</button>
-        <button className="grid__add" onClick={redraft} data-testid="quote-redraft">案件の内容で、明細を作り直す</button>
-      </div>
-      <p className="hint">数量も単価も 0 の行は、品名だけを書面に出します（見出し・注記に使えます）。</p>
-
-      <h3>消費税・合計</h3>
-      <table className="grid kv">
-        <tbody>
-          <Row label="消費税">
-            <select value={q.taxMode} onChange={(e) => set({ taxMode: e.target.value as QuoteTaxMode })} data-testid="quote-taxmode">
-              {TAX_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-            </select>
-          </Row>
-          {q.taxMode !== 'none' && (
-            <>
-              <Row label="税率（%）"><NumInput value={String(q.taxRatePct)} onValue={(v) => set({ taxRatePct: taxRate(n0(v)) })} style={{ textAlign: 'right' }} data-testid="quote-taxrate" /></Row>
-              <Row label="消費税の 1 円未満">
-                <select value={q.rounding} onChange={(e) => set({ rounding: e.target.value as QuoteRounding })} data-testid="quote-rounding">
-                  {ROUNDINGS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                </select>
-              </Row>
-            </>
-          )}
-        </tbody>
-      </table>
-      <dl className="qtotal" data-testid="quote-totals">
-        {t.mode === 'exclusive' && (
-          <>
-            <div><dt>小計</dt><dd data-testid="quote-subtotal">{money(t.subtotal)}</dd></div>
-            <div><dt>消費税（{rateText(t.ratePct)}）</dt><dd data-testid="quote-tax">{money(t.tax)}</dd></div>
-          </>
+        <button className="grid__add" onClick={() => addLine(newLine)} disabled={full} data-testid="quote-line-add">＋ 行を追加</button>
+        <button className="grid__add" onClick={() => addLine(newHeading)} disabled={full} data-testid="quote-heading-add">＋ 見出しを追加</button>
+        {sections.length > 0 && (
+          <select className="quote__addsection" value="" disabled={full} onChange={(e) => { if (e.target.value) onAddSection(e.target.value); }} data-testid="quote-add-section">
+            <option value="">＋ 案件（会場・会期）の明細を追加…</option>
+            {sections.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+          </select>
         )}
-        <div className="qtotal__main"><dt>{t.mode === 'none' ? '合計' : '合計（税込）'}</dt><dd data-testid="quote-total">{money(t.total)}</dd></div>
-        {t.mode === 'inclusive' && <div><dt>うち消費税（{rateText(t.ratePct)}）</dt><dd data-testid="quote-tax">{money(t.tax)}</dd></div>}
+      </div>
+      <p className="hint">
+        案件の明細は、「見出し（会期：会場）／材料費（予算分）／材料費（予備費）／人件費（日付ごと。数量は、請求する人数）」の並びで入ります。
+        請求する人数・単価は、ここで直します（実際に配置したアルバイトの人数とは、別に持ちます。直しても、収支は変わりません）。
+      </p>
+
+      <h3>合計<small>消費税は、税率ごとに、税抜の合計に掛けて、1 円未満を四捨五入します</small></h3>
+      <dl className="qtotal" data-testid="quote-totals">
+        <div><dt>小計（税抜）</dt><dd data-testid="quote-subtotal">{money(t.subtotal)}</dd></div>
+        {t.buckets.filter((b) => b.pct === 10 || b.base !== 0).map((b) => (
+          <div key={b.pct}><dt>消費税（{b.pct}%対象 {money(b.base)}）</dt><dd data-testid={`quote-tax-${b.pct}`}>{money(b.tax)}</dd></div>
+        ))}
+        <div className="qtotal__main"><dt>合計（税込）</dt><dd data-testid="quote-total">{money(t.total)}</dd></div>
       </dl>
 
       <h3>備考</h3>
@@ -312,18 +413,14 @@ function QuoteEditor({ quote: q, draftHint, onPatch, onRedraft, onBack, onDuplic
       />
 
       <details className="panel panel--map quote__issuer" open={issuerOpen} onToggle={(e) => setIssuerOpen(e.currentTarget.open)} data-testid="quote-issuer">
-        <summary>発行者（自社）の情報<small>{issuerFilled(q.issuer) ? (q.issuer.name || '入力済み') : '未入力'}</small></summary>
+        <summary>発行者の情報<small>{q.issuer.name || '名前 未入力'}{issuerContactFilled(q.issuer) ? '' : '（住所・連絡先 未入力）'}</small></summary>
         <table className="grid kv">
           <tbody>
-            <Row label="社名・屋号">{issuerText('name')}</Row>
-            <Row label="郵便番号">{issuerText('postal', '例: 000-0000')}</Row>
-            <Row label="住所">
-              <textarea rows={2} value={q.issuer.address} maxLength={QUOTE_LIMITS.address} onChange={(e) => setIssuer({ address: e.target.value })} data-testid="quote-issuer-address" />
-            </Row>
-            <Row label="電話番号">{issuerText('tel')}</Row>
-            <Row label="メール">{issuerText('email')}</Row>
-            <Row label="登録番号（インボイス）">{issuerText('regNo', '例: T0000000000000')}</Row>
-            <Row label="担当者">{issuerText('person')}</Row>
+            <Row label="名前（屋号・社名）">{issuerText('name', QUOTE_LIMITS.issuer)}</Row>
+            <Row label="郵便番号">{issuerText('postal', QUOTE_LIMITS.issuer, '例: 000-0000')}</Row>
+            <Row label="住所">{issuerText('address', QUOTE_LIMITS.address)}</Row>
+            <Row label="電話">{issuerText('tel', QUOTE_LIMITS.issuer)}</Row>
+            <Row label="メール">{issuerText('email', QUOTE_LIMITS.issuer)}</Row>
           </tbody>
         </table>
         <p className="hint">一度入れると、次に作る見積書にも、同じ内容が入ります（見積書ごとに直せます）。空の項目は、書面に出しません。</p>
@@ -331,7 +428,7 @@ function QuoteEditor({ quote: q, draftHint, onPatch, onRedraft, onBack, onDuplic
 
       <h3>書面の下見<small>A4 縦・{doc.pages.length} ページ。PDF は、この見た目のまま出ます</small></h3>
       <div className="quote__preview" ref={previewRef} data-testid="quote-preview">
-        {doc.pages.map((page, i) => <QuotePageSvg key={i} page={page} label={`御見積書（${i + 1} / ${doc.pages.length} ページ）`} />)}
+        {doc.pages.map((page, i) => <QuotePageSvg key={i} page={page} label={`見積書（${i + 1} / ${doc.pages.length} ページ）`} />)}
       </div>
       <div className="quote__foot">{pdfButton('quote-pdf-bottom')}</div>
     </div>

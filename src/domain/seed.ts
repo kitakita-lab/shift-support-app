@@ -4,6 +4,7 @@ import {
   AppData, Assignment, Composite, Content, EnvElement, Layout, PartType, PlacedItem, Project, Staff, Venue,
 } from '../types';
 import { DEFAULT_CAPTION, emptyLayout, venueEnv, withFinish } from './layout';
+import { QUOTE_BOX_ID, QUOTE_BOX_NAME } from './quote';
 import { genId } from './util';
 
 const T = 'pt-table', CH = 'pt-chair', CHO = 'pt-chair-other', NEG = 'pt-nego', REG = 'pt-reg', WORK = 'pt-work',
@@ -199,6 +200,15 @@ export function duplicateProject(p: Project): Project {
     layout: { ...copy.layout, version: 1, issued: [] },
     ...(copy.jcos ? { jcos: { ...copy.jcos, days: {} } } : {}),
   };
+}
+
+/**
+ * 見積書の入れ物（Version 7）。案件を使わずに作った見積書を持つ、特別な 1 件（ID は、決まった値。domain/quote.ts の QUOTE_BOX_ID）。
+ * 保存・同期の仕組みからは、ふつうの案件（新しい保存先を、足さない）。画面の案件一覧・試算・日報には、出さない（App.tsx で外す）。
+ * 初めて、案件を使わない見積書を作るときに、1 回だけ作る
+ */
+export function quoteBoxProject(): Project {
+  return { ...newProject(), id: QUOTE_BOX_ID, name: QUOTE_BOX_NAME };
 }
 
 export function newVenue(): Venue {

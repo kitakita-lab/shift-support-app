@@ -1,13 +1,18 @@
 // 見積書の書面（A4 縦）の割り付け。Version 7。
 //
+// 書式は、オーナーが使っている見積書（Excel）に合わせている（オーナーの指示 2026-12-03）。上から:
+//   表題「見積書」／見積日・見積番号／取引先（御中）／発行者（名前・〒・住所・電話・メール）／
+//   「下記の通り、お見積り申し上げます。」／お見積り金額（税込）／納期・支払条件・有効期限／
+//   明細の表（内容・軽減税率・数量・単位・単価（税抜）・税率・金額（税抜））／
+//   税率区分ごとの消費税と金額（税抜）／小計・消費税・合計／備考
 // 見積書（Quote）から、ページごとの「塗り・線・文字」の一覧を作る（純関数。画面にも、ブラウザにも、頼らない）。
 // 画面の下見と、PDF の出力は、同じ一覧を、同じ部品（components/QuoteSvg.tsx）で描く（見たままが、出る）。
 //   - 単位は 0.1mm（A4 縦 ＝ 2100 × 2970）。文字の y は、文字の下の線（ベースライン）
 //   - 文字の幅は、ここでは測れないので、広めに見積もる（textWidth）。折り返しは、見積もった幅で決める
-//   - 明細・合計・備考が 1 ページに収まらなければ、次のページへ続ける（表の見出しは、ページごとに出す）
+//   - 明細は、15 行までは、添付の書式と同じ 1 ページ（空の行で 15 行にそろえる）。それより多ければ、行を足し、入らなければ、次のページへ続ける
 // ここで読むのは、見積書に入っている項目だけ（案件・マスタ・内部の収支は、渡されない）。
 import { Quote } from '../types';
-import { dateJa, lineAmount, money, qtyText, quoteTotals, rateText } from './quote';
+import { dateSlash, lineAmount, money, qtyText, quoteTotals, taxPctOf } from './quote';
 import { num } from './util';
 
 export const PAGE_W = 2100;
@@ -34,40 +39,46 @@ export interface DocRect { x: number; y: number; w: number; h: number; fill: str
 export interface DocPage { rects: DocRect[]; lines: DocLine[]; texts: DocText[] }
 export interface QuoteDoc { pages: DocPage[] }
 
-// ── 色・寸法 ─────────────────────────────────────────────────
+// ── 色・寸法（添付の書式: 見出しのマスは青地に白い字、罫線は細い線） ─────────
 const INK = '#111111';
 const SUB = '#444444';
-const RULE = '#333333';
-const HAIR = '#aaaaaa';
-const SHADE = '#eef0f2';
+const RULE = '#222222';
+const WHITE = '#ffffff';
+const NEG = '#c00000';
+/** 見出しのマスの色（表題・表の見出し・「納期」など） */
+export const DOC_BLUE = '#2864f0';
+/** 明細の、見出しの行（会期：会場）の地の色 */
+const TINT = '#dce6fa';
 
 /** 内容の左端・右端・下端。2 ページ目からの上端 */
-export const DOC_BOX = { left: 180, right: 1920, top: 200, bottom: 2790 } as const;
+export const DOC_BOX = { left: 150, right: 1950, top: 200, bottom: 2820 } as const;
 const L = DOC_BOX.left;
 const R = DOC_BOX.right;
 const W = R - L;
-/** 1 ページ目の、左の欄（宛先・件名など）の右端と、右の欄（発行者）の左端 */
-const LEFT_END = 1050;
-const RIGHT_START = 1140;
-
-/** 明細の表の列（幅の合計 ＝ 内容の幅） */
-const COL = { no: 90, name: 830, qty: 180, unit: 130, price: 240, amount: 270 } as const;
-const X = {
-  no: L,
-  name: L + COL.no,
-  qty: L + COL.no + COL.name,
-  unit: L + COL.no + COL.name + COL.qty,
-  price: L + COL.no + COL.name + COL.qty + COL.unit,
-  amount: L + COL.no + COL.name + COL.qty + COL.unit + COL.price,
+/** 列の区切り（添付の書式の列 B〜P の幅の比を、内容の幅に当てはめたもの） */
+const X = { B: 150, C: 300, D: 390, F: 626, H: 870, I: 992, J: 1122, K: 1238, L: 1360, M: 1462, N: 1590, O: 1706, END: 1950 } as const;
+/** 明細の表の列（左端・幅） */
+const COL = {
+  name: { x: X.B, w: X.I - X.B },
+  reduced: { x: X.I, w: X.J - X.I },
+  qty: { x: X.J, w: X.K - X.J },
+  unit: { x: X.K, w: X.L - X.K },
+  price: { x: X.L, w: X.N - X.L },
+  rate: { x: X.N, w: X.O - X.N },
+  amount: { x: X.O, w: X.END - X.O },
 } as const;
-const HEAD_H = 62;
 const ROW_H = 58;
 const ROW_LH = 42;
-const CELL_PAD = 18;
+const CELL_PAD = 16;
 const BODY = 30;
+const LINE_W = 2;
+/** 1 ページのときに、空の行で、そろえる行の数（添付の書式の、明細の行の数） */
+export const FORM_ROWS = 15;
 const NOTE_SIZE = 27;
 const NOTE_LH = 40;
-const NOTE_PAD = 22;
+const NOTE_PAD = 20;
+/** 備考の枠の、高さの下限（添付の書式の 3 行分） */
+const NOTE_MIN_H = ROW_H * 3;
 /** 備考の行数の上限（これを超える分は、書面に出さない。最後の行を「…」で終える） */
 export const NOTE_MAX_LINES = 60;
 
@@ -82,14 +93,16 @@ function charEm(ch: string): number {
   if (c < 0x20 || c === 0x7f) return 0;
   if (c === 0x20) return 0.35;
   if (c < 0x7f) {
-    if (c >= 0x30 && c <= 0x39) return 0.62;
-    if ('MW@%mw'.includes(ch)) return 0.95;
-    if (c >= 0x41 && c <= 0x5a) return 0.74;
-    if (c >= 0x61 && c <= 0x7a) return 0.6;
+    if (c >= 0x30 && c <= 0x39) return 0.64;
+    if ('W@'.includes(ch)) return 1.02;
+    if ('M%mw'.includes(ch)) return 0.95;
+    if (c >= 0x41 && c <= 0x5a) return 0.8;
+    if (c >= 0x61 && c <= 0x7a) return 0.62;
     if (",.:;'!|il".includes(ch)) return 0.35;
+    if ('+#<>=~^&$?'.includes(ch)) return 0.85;
     return 0.62;
   }
-  if (c <= 0xff) return 0.62;                                   // ¥ など
+  if (c <= 0xff) return 1;                                      // ¥ × ÷ ± など（フォントによって、幅が広い）
   if (c >= 0xff61 && c <= 0xff9f) return 0.55;                  // 半角カナ
   if ((c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || c === 0x3099 || c === 0x309a) return 0;   // 幅の無い文字
   return 1;
@@ -127,13 +140,16 @@ export function wrapText(text: string, width: number, size: number, maxLines = N
       const cw = charEm(ch) * size;
       if (line.length > 0 && w + cw > width) {
         let carry: string[] = [];
-        if (NO_START.has(ch) && line.length > 1) {
-          carry = [line.pop()!];
-        } else if (isWord(ch) && isWord(line[line.length - 1])) {
-          let k = line.length;
+        const prevWord = isWord(line[line.length - 1]);
+        if ((NO_START.has(ch) && line.length > 1) || (isWord(ch) && prevWord)) {
+          // 英数字の並び（金額など）の途中・直後では、並びの頭から、次の行へ送る（「1,234,567円」が「1,23」「4,567円」に分かれないように）
+          let k = prevWord ? line.length : line.length - 1;
           while (k > 0 && isWord(line[k - 1])) k--;
           if (k > 0) carry = line.splice(k);
+          else if (NO_START.has(ch) && line.length > 1) carry = [line.pop()!];
         }
+        // 送る分と、この 1 文字が、1 行に入らないとき（1 行より長い並び）は、送らずに、ここで折り返す
+        if (carry.length > 0 && textWidth(carry.join(''), size) + cw > width) { line.push(...carry); carry = []; }
         flush();
         line = carry;
         w = textWidth(carry.join(''), size);
@@ -153,9 +169,6 @@ export function wrapText(text: string, width: number, size: number, maxLines = N
   return out;
 }
 
-/** 表の中の数（桁区切り。小数は、入れたとおり）。円の記号は、付けない（合計の欄だけに付ける） */
-const cellNumber = (n: number): string => num(n).toLocaleString('ja-JP', { maximumFractionDigits: 6 });
-
 // ── 割り付け ─────────────────────────────────────────────────
 
 /** 文字が 1 行のとき、枠（上端 top・高さ h）の、上下の中央に置くための y */
@@ -172,213 +185,205 @@ export function buildQuoteDoc(q: Quote): QuoteDoc {
     if (text === '') return;
     page.texts.push({ x, y: yy, text, size, ...o, ...(avail !== undefined && textWidth(text, size) + (o.spacing ?? 0) * text.length > avail ? { fit: avail } : {}) });
   };
-  const hline = (x1: number, x2: number, yy: number, w: number, stroke: string) => page.lines.push({ x1, y1: yy, x2, y2: yy, w, stroke });
-  const vline = (x: number, y1: number, y2: number, w: number, stroke: string) => page.lines.push({ x1: x, y1, x2: x, y2, w, stroke });
-  const shade = (x: number, yy: number, w: number, h: number) => page.rects.push({ x, y: yy, w, h, fill: SHADE });
-  const frame = (x: number, top: number, w: number, bottom: number, sw: number, stroke: string) => {
-    hline(x, x + w, top, sw, stroke);
-    hline(x, x + w, bottom, sw, stroke);
-    vline(x, top, bottom, sw, stroke);
-    vline(x + w, top, bottom, sw, stroke);
+  const hline = (x1: number, x2: number, yy: number) => page.lines.push({ x1, y1: yy, x2, y2: yy, w: LINE_W, stroke: RULE });
+  const vline = (x: number, y1: number, y2: number) => page.lines.push({ x1: x, y1, x2: x, y2, w: LINE_W, stroke: RULE });
+  const fill = (x: number, yy: number, w: number, h: number, color: string) => page.rects.push({ x, y: yy, w, h, fill: color });
+  const frame = (x: number, top: number, w: number, bottom: number) => {
+    hline(x, x + w, top);
+    hline(x, x + w, bottom);
+    vline(x, top, bottom);
+    vline(x + w, top, bottom);
   };
+  /** 青地に白い字の、見出しのマス（文字は、中央） */
+  const label = (x: number, top: number, w: number, h: number, text: string, size = BODY) => {
+    fill(x, top, w, h, DOC_BLUE);
+    put(x + w / 2, midY(top, h, size), text, size, { anchor: 'middle', fill: WHITE }, w - 12);
+  };
+  /** 金額（マイナスは、赤い字） */
+  const yen = (x: number, yy: number, v: number, size: number, avail: number) =>
+    put(x, yy, money(v), size, { anchor: 'end', fill: v < 0 ? NEG : INK }, avail);
 
-  // ── 1 ページ目の頭: 表題・番号と日付・宛先・件名など・合計・発行者 ──
+  // ── 1 ページ目の頭 ──
   addPage();
-  put(PAGE_W / 2 + 10, 262, '御見積書', 76, { bold: true, anchor: 'middle', spacing: 20, fill: INK });
-  hline(L, R, 300, 4, RULE);
+  // 表題
+  fill(L, 150, W, 93, DOC_BLUE);
+  put(PAGE_W / 2 + 6, midY(150, 93, 64), '見積書', 64, { anchor: 'middle', fill: WHITE, spacing: 12 });
+  // 見積日・見積番号（右上）
+  const metaX = (X.L + X.N) / 2;
+  put(metaX, midY(273, 55, BODY), '見積日', BODY, { anchor: 'middle', fill: INK });
+  put(X.N + 10, midY(273, 55, BODY), dateSlash(oneLine(q.date)), BODY, { fill: INK }, X.END - X.N - 10);
+  put(metaX, midY(328, 55, BODY), '見積番号', BODY, { anchor: 'middle', fill: INK });
+  put(X.N + 10, midY(328, 55, BODY), no, BODY, { fill: INK }, X.END - X.N - 10);
 
-  let metaY = 372;
-  const date = oneLine(q.date);
-  for (const m of [no ? `見積番号：${no}` : '', date ? `見積日：${dateJa(date)}` : '']) {
-    if (m === '') continue;
-    put(R, metaY, m, 27, { anchor: 'end', fill: INK }, R - RIGHT_START);
-    metaY += 42;
-  }
-
-  // 左の欄: 宛先（敬称）
-  const leftW = LEFT_END - L;
+  // 取引先（敬称）。宛先が空のあいだは、敬称も出さない（「御中」だけが残った書面にしない）
+  const leftW = X.I - L;
   const toName = oneLine(q.toName);
   const suffix = oneLine(q.toSuffix);
-  // 宛先が空のあいだは、敬称も出さない（「御中」だけが残った書面にしない）
-  const to = toName === '' ? '' : [toName, suffix].filter((s) => s !== '').join('　');
-  let ly = 404;
-  if (to !== '') {
-    const lines = wrapText(to, leftW - 12, 46, 4);
-    lines.forEach((s, i) => put(L + 6, ly + i * 62, s, 46, { bold: true, fill: INK }, leftW - 12));
-    ly += (lines.length - 1) * 62 + 22;
-    hline(L, LEFT_END, ly, 3, RULE);
-  } else {
-    ly += 22;
-  }
-  ly += 60;
-  put(L + 6, ly, '下記のとおり、御見積り申し上げます。', 27, { fill: SUB });
+  const to = toName === '' ? '' : [toName, suffix].filter((s) => s !== '').join(' ');
+  wrapText(to, leftW - 12, 46, 2).forEach((s, i) => put(L + 6, midY(383, 55, 46) + i * 58, s, 46, { fill: INK }, leftW - 12));
 
-  // 左の欄: 件名・実施期間・実施場所・有効期限・お支払条件（入っているものだけ）
-  const infos: [string, string][] = ([
-    ['件名', q.title], ['実施期間', q.period], ['実施場所', q.place], ['有効期限', q.validUntil], ['お支払条件', q.payment],
-  ] as [string, string][]).map(([k, v]) => [k, oneLine(v)] as [string, string]).filter(([, v]) => v !== '');
-  let top = ly + 34;
-  if (infos.length > 0) hline(L, LEFT_END, top, 2, RULE);
-  for (const [label, value] of infos) {
-    const lines = wrapText(value, LEFT_END - (L + 196) - 8, 29, 4);
-    const h = lines.length * ROW_LH + 20;
-    put(L + 6, top + 39, label, 25, { fill: SUB });
-    lines.forEach((s, i) => put(L + 196, top + 39 + i * ROW_LH, s, 29, { fill: INK }, LEFT_END - (L + 196) - 8));
-    top += h;
-    hline(L, LEFT_END, top, 2, HAIR);
-  }
-
-  // 左の欄: 御見積金額（相手に出す合計）
-  top += 34;
-  const BOX_H = 124;
-  const LABEL_W = 300;
-  shade(L, top, LABEL_W, BOX_H);
-  if (t.mode === 'none') {
-    put(L + LABEL_W / 2, midY(top, BOX_H, 30), '御見積金額', 30, { bold: true, anchor: 'middle', fill: INK });
-  } else {
-    put(L + LABEL_W / 2, top + 58, '御見積金額', 30, { bold: true, anchor: 'middle', fill: INK });
-    put(L + LABEL_W / 2, top + 96, '（税込）', 24, { anchor: 'middle', fill: SUB });
-  }
-  put(LEFT_END - 30, top + 86, money(t.total), 66, { bold: true, anchor: 'end', fill: INK }, leftW - LABEL_W - 60);
-  frame(L, top, leftW, top + BOX_H, 4, RULE);
-  vline(L + LABEL_W, top, top + BOX_H, 2, RULE);
-  const leftBottom = top + BOX_H;
-
-  // 右の欄: 発行者（入っている項目だけ）
-  const rightW = R - RIGHT_START;
-  let ry = Math.max(500, metaY + 44);
-  const issuer = q.issuer ?? { name: '', postal: '', address: '', tel: '', email: '', regNo: '', person: '' };
-  const issuerName = oneLine(issuer.name);
-  if (issuerName !== '') {
-    const lines = wrapText(issuerName, rightW, 36, 3);
-    lines.forEach((s, i) => put(RIGHT_START, ry + i * 50, s, 36, { bold: true, fill: INK }, rightW));
-    ry += lines.length * 50 + 6;
-  }
+  // 発行者（右。入っている項目だけ）
+  const issuer = q.issuer ?? { name: '', postal: '', address: '', tel: '', email: '' };
+  const rightW = X.END - X.K;
+  put(X.K, midY(477, 60, 39), oneLine(issuer.name), 39, { fill: INK }, rightW);
   const postal = oneLine(issuer.postal);
-  const small: [string, number][] = [
-    [postal === '' ? '' : postal.startsWith('〒') ? postal : `〒${postal}`, 1],
-    [multiLine(issuer.address), 6],
-    [oneLine(issuer.tel) === '' ? '' : `TEL：${oneLine(issuer.tel)}`, 2],
-    [oneLine(issuer.email), 2],
-    [oneLine(issuer.regNo) === '' ? '' : `登録番号：${oneLine(issuer.regNo)}`, 2],
-    [oneLine(issuer.person) === '' ? '' : `担当：${oneLine(issuer.person)}`, 2],
-  ];
-  for (const [value, max] of small) {
-    if (value === '') continue;
-    for (const s of wrapText(value, rightW, 27, max)) {
-      put(RIGHT_START, ry, s, 27, { fill: INK }, rightW);
-      ry += 41;
-    }
-  }
-  const rightBottom = ry - 41 + 12;
+  put(X.K, midY(537, 53, BODY), postal === '' ? '' : postal.startsWith('〒') ? postal : `〒${postal}`, BODY, { fill: INK }, rightW);
+  let ry = 590;
+  const valueW = X.END - X.L;
+  const contact = (name: string, value: string, maxLines: number, first: number) => {
+    const lines = value === '' ? [] : wrapText(value, valueW, BODY, maxLines);
+    if (lines.length === 0) return;
+    const h = Math.max(first, lines.length * 44 + 14);
+    const base = lines.length === 1 ? midY(ry, h, BODY) : ry + 38;
+    put(X.K, base, name, BODY, { fill: INK });
+    lines.forEach((s, i) => put(X.L, base + i * 44, s, BODY, { fill: INK }, valueW));
+    ry += h;
+  };
+  contact('住所：', oneLine(issuer.address), 2, 67);
+  contact('電話：', oneLine(issuer.tel), 1, 53);
+  contact('メール：', oneLine(issuer.email), 1, 53);
 
-  y = Math.max(leftBottom, rightBottom) + 64;
+  // 「下記の通り…」と、お見積り金額（税込）
+  put(L + 6, midY(590, 67, BODY), '下記の通り、お見積り申し上げます。', BODY, { fill: INK });
+  label(L, 657, leftW, 53, 'お見積り金額（税込）');
+  yen(X.I - 24, midY(710, 109, 56), t.total, 56, leftW - 48);
+  frame(L, 657, leftW, 819);
+  hline(L, X.I, 710);
+
+  // 納期・支払条件・有効期限
+  const infos: [string, string][] = [['納期', dateSlash(oneLine(q.delivery))], ['支払条件', oneLine(q.payment)], ['有効期限', dateSlash(oneLine(q.validUntil))]];
+  const INFO_H = 64;
+  const infoTop = 875;
+  infos.forEach(([name, value], i) => {
+    const top = infoTop + i * INFO_H;
+    label(L, top, X.C - L, INFO_H, name);
+    put(X.C + 14, midY(top, INFO_H, BODY), value, BODY, { fill: INK }, X.I - X.C - 28);
+    if (i > 0) hline(L, X.I, top);
+  });
+  frame(L, infoTop, leftW, infoTop + infos.length * INFO_H);
+  vline(X.C, infoTop, infoTop + infos.length * INFO_H);
+  y = infoTop + infos.length * INFO_H + 106;
 
   // ── 明細の表 ──
-  // 数量も単価も 0 の行は、品名だけを出す（見出し・注記の行として使える）。番号は、金額のある行だけに振る
-  let seq = 0;
-  const rows = (q.lines ?? []).map((l) => {
-    const note = num(l.qty) === 0 && num(l.unitPrice) === 0;
-    const nameLines = wrapText(oneLine(l.name), COL.name - CELL_PAD * 2, BODY, 12);
-    return {
-      no: note ? '' : String(++seq),
-      nameLines,
-      qty: note ? '' : qtyText(l.qty),
-      unit: note ? '' : oneLine(l.unit),
-      price: note ? '' : cellNumber(l.unitPrice),
-      amount: note ? '' : cellNumber(lineAmount(l)),
-      h: Math.max(ROW_H, nameLines.length * ROW_LH + 16),
-    };
+  interface Row { heading: boolean; nameLines: string[]; reduced: string; qty: string; unit: string; price: number | null; rate: string; amount: number | null; h: number }
+  const blank = (): Row => ({ heading: false, nameLines: [], reduced: '', qty: '', unit: '', price: null, rate: '', amount: null, h: ROW_H });
+  const rows: Row[] = (q.lines ?? []).map((l) => {
+    const heading = l.kind === 'heading';
+    const nameLines = wrapText(oneLine(l.name), COL.name.w - CELL_PAD * 2, BODY, 12);
+    const h = Math.max(ROW_H, nameLines.length * ROW_LH + 16);
+    if (heading) return { ...blank(), heading, nameLines, h };
+    const pct = taxPctOf(l);
+    return { heading, nameLines, reduced: pct === 8 ? '※' : '', qty: qtyText(l.qty), unit: oneLine(l.unit), price: num(l.unitPrice), rate: `${pct}%`, amount: lineAmount(l), h };
   });
-  if (rows.length === 0) rows.push({ no: '', nameLines: [''], qty: '', unit: '', price: '', amount: '', h: ROW_H });
+
+  // 表のあとに続くもの（税率ごとの表と合計・備考）の高さ。1 ページに収まるあいだは、空の行で、添付の書式の行数にそろえる
+  const TOTALS_H = ROW_H * 4;
+  const NOTE_GAP = 92;
+  const note = multiLine(q.note);
+  const noteLines = note === '' ? [] : wrapText(note, W - NOTE_PAD * 2, NOTE_SIZE, NOTE_MAX_LINES);
+  const noteBodyH = Math.max(NOTE_MIN_H, noteLines.length * NOTE_LH + NOTE_PAD * 2);
+  const footH = TOTALS_H + NOTE_GAP + ROW_H + noteBodyH;
+  let used = y + ROW_H + rows.reduce((s, r) => s + r.h, 0);
+  while (rows.length < FORM_ROWS && used + ROW_H + footH <= DOC_BOX.bottom) { rows.push(blank()); used += ROW_H; }
+  if (rows.length === 0) rows.push(blank());
 
   let tableTop = y;
   const startTable = () => {
     tableTop = y;
-    shade(L, y, W, HEAD_H);
-    const head: [string, number, number][] = [['No.', X.no, COL.no], ['品名', X.name, COL.name], ['数量', X.qty, COL.qty], ['単位', X.unit, COL.unit], ['単価', X.price, COL.price], ['金額', X.amount, COL.amount]];
-    for (const [label, x, w] of head) put(x + w / 2, midY(y, HEAD_H, 27), label, 27, { bold: true, anchor: 'middle', fill: INK });
-    y += HEAD_H;
-    hline(L, R, y, 2, RULE);
+    fill(L, y, W, ROW_H, DOC_BLUE);
+    put(COL.name.x + CELL_PAD, midY(y, ROW_H, BODY), '内容', BODY, { fill: WHITE });
+    const heads: [string, { x: number; w: number }][] = [['軽減税率', COL.reduced], ['数量', COL.qty], ['単位', COL.unit], ['単価（税抜）', COL.price], ['税率', COL.rate], ['金額（税抜）', COL.amount]];
+    for (const [name, c] of heads) put(c.x + c.w / 2, midY(y, ROW_H, 27), name, 27, { anchor: 'middle', fill: WHITE }, c.w - 10);
+    y += ROW_H;
   };
   const closeTable = () => {
-    for (const x of [X.name, X.qty, X.unit, X.price, X.amount]) vline(x, tableTop, y, 2, HAIR);
-    frame(L, tableTop, W, y, 4, RULE);
+    for (const c of [COL.reduced, COL.qty, COL.unit, COL.price, COL.rate, COL.amount]) vline(c.x, tableTop, y);
+    frame(L, tableTop, W, y);
   };
   // 表の見出しと、初めの行が入らなければ、次のページから始める
-  if (y + HEAD_H + rows[0].h > DOC_BOX.bottom) addPage();
+  if (y + ROW_H + rows[0].h > DOC_BOX.bottom) addPage();
   startTable();
-  rows.forEach((r, i) => {
+  for (const r of rows) {
     if (y + r.h > DOC_BOX.bottom) {
       closeTable();
       addPage();
       startTable();
-    } else if (i > 0) {
-      hline(L, R, y, 2, HAIR);
     }
+    hline(L, R, y);
+    if (r.heading) fill(L, y, W, r.h, TINT);
     const base = y + 40;
-    put(X.no + COL.no / 2, base, r.no, 26, { anchor: 'middle', fill: SUB }, COL.no - 16);
-    r.nameLines.forEach((s, k) => put(X.name + CELL_PAD, base + k * ROW_LH, s, BODY, { fill: INK }, COL.name - CELL_PAD * 2));
-    put(X.qty + COL.qty - CELL_PAD, base, r.qty, BODY, { anchor: 'end', fill: INK }, COL.qty - CELL_PAD * 2);
-    put(X.unit + COL.unit / 2, base, r.unit, 27, { anchor: 'middle', fill: INK }, COL.unit - 16);
-    put(X.price + COL.price - CELL_PAD, base, r.price, BODY, { anchor: 'end', fill: INK }, COL.price - CELL_PAD * 2);
-    put(X.amount + COL.amount - CELL_PAD, base, r.amount, BODY, { anchor: 'end', fill: INK }, COL.amount - CELL_PAD * 2);
+    r.nameLines.forEach((s, k) => put(COL.name.x + CELL_PAD, base + k * ROW_LH, s, BODY, { fill: INK }, COL.name.w - CELL_PAD * 2));
+    put(COL.reduced.x + COL.reduced.w / 2, base, r.reduced, BODY, { anchor: 'middle', fill: INK });
+    put(COL.qty.x + COL.qty.w - CELL_PAD, base, r.qty, BODY, { anchor: 'end', fill: INK }, COL.qty.w - CELL_PAD * 2);
+    put(COL.unit.x + COL.unit.w / 2, base, r.unit, 27, { anchor: 'middle', fill: INK }, COL.unit.w - 12);
+    if (r.price !== null) yen(COL.price.x + COL.price.w - CELL_PAD, base, r.price, BODY, COL.price.w - CELL_PAD * 2);
+    put(COL.rate.x + COL.rate.w / 2, base, r.rate, BODY, { anchor: 'middle', fill: INK });
+    if (r.amount !== null) yen(COL.amount.x + COL.amount.w - CELL_PAD, base, r.amount, BODY, COL.amount.w - CELL_PAD * 2);
     y += r.h;
-  });
+  }
   closeTable();
 
-  // ── 合計（表の右下に続ける。入らなければ、次のページへ） ──
-  const rate = rateText(t.ratePct);
-  const totals: { label: string; value: string; bold?: boolean }[] =
-    t.mode === 'exclusive' ? [{ label: '小計', value: money(t.subtotal) }, { label: `消費税（${rate}）`, value: money(t.tax) }, { label: '合計', value: money(t.total), bold: true }]
-    : t.mode === 'inclusive' ? [{ label: '合計（税込）', value: money(t.total), bold: true }, { label: `うち消費税（${rate}）`, value: money(t.tax) }]
-    : [{ label: '合計', value: money(t.total), bold: true }];
-  if (y + totals.length * ROW_H > DOC_BOX.bottom) addPage();
-  const totalsTop = y;
-  const TX = X.unit;                // 合計の欄の左端（単位の列から）
-  const labelW = X.amount - TX;
-  shade(TX, y, labelW, totals.length * ROW_H);
-  totals.forEach((row, i) => {
-    if (i > 0) hline(TX, R, y, 2, HAIR);
-    put(TX + labelW / 2, midY(y, ROW_H, 27), row.label, 27, { anchor: 'middle', fill: INK, bold: row.bold }, labelW - 16);
-    put(R - CELL_PAD, midY(y, ROW_H, BODY), row.value, BODY, { anchor: 'end', fill: INK, bold: row.bold }, COL.amount - CELL_PAD * 2);
-    y += ROW_H;
+  // ── 税率ごとの消費税・金額（左）と、小計・消費税・合計（右）。入らなければ、次のページへ ──
+  if (y + TOTALS_H > DOC_BOX.bottom) addPage();
+  const fy = y;
+  put(L + 6, midY(fy, ROW_H, 27), '※は軽減税率対象です。', 27, { fill: INK });
+  // 左: 税率区分｜消費税｜金額（税抜）
+  const tcol = [{ x: X.B, w: X.D - X.B }, { x: X.D, w: X.F - X.D }, { x: X.F, w: X.H - X.F }];
+  ['税率区分', '消費税', '金額（税抜）'].forEach((name, i) => label(tcol[i].x, fy + ROW_H, tcol[i].w, ROW_H, name, 27));
+  t.buckets.forEach((b, i) => {
+    const top = fy + ROW_H * (2 + i);
+    put(tcol[0].x + tcol[0].w / 2, midY(top, ROW_H, BODY), `${b.pct}%対象`, BODY, { anchor: 'middle', fill: INK });
+    yen(tcol[1].x + tcol[1].w - CELL_PAD, midY(top, ROW_H, BODY), b.tax, BODY, tcol[1].w - CELL_PAD * 2);
+    yen(tcol[2].x + tcol[2].w - CELL_PAD, midY(top, ROW_H, BODY), b.base, BODY, tcol[2].w - CELL_PAD * 2);
+    hline(X.B, X.H, top);
   });
-  vline(X.amount, totalsTop, y, 2, HAIR);
-  frame(TX, totalsTop, R - TX, y, 4, RULE);
+  frame(X.B, fy + ROW_H, X.H - X.B, fy + ROW_H * 4);
+  vline(X.D, fy + ROW_H, fy + ROW_H * 4);
+  vline(X.F, fy + ROW_H, fy + ROW_H * 4);
+  // 右: 小計・消費税・合計
+  const sums: [string, number][] = [['小計', t.subtotal], ['消費税', t.tax], ['合計', t.total]];
+  sums.forEach(([name, v], i) => {
+    const top = fy + ROW_H * i;
+    label(X.M, top, X.O - X.M, ROW_H, name);
+    yen(X.END - CELL_PAD, midY(top, ROW_H, BODY), v, BODY, X.END - X.O - CELL_PAD * 2);
+    if (i > 0) hline(X.M, X.END, top);
+  });
+  frame(X.M, fy, X.END - X.M, fy + ROW_H * 3);
+  vline(X.O, fy, fy + ROW_H * 3);
+  y = fy + TOTALS_H;
 
-  // ── 備考（長ければ、ページをまたぐ） ──
-  const note = multiLine(q.note);
-  if (note !== '') {
-    const lines = wrapText(note, W - NOTE_PAD * 2, NOTE_SIZE, NOTE_MAX_LINES);
-    y += 56;
-    // 見出しと、初めの 2 行が入らなければ、次のページから始める
-    if (y + 42 + NOTE_PAD * 2 + Math.min(2, lines.length) * NOTE_LH > DOC_BOX.bottom) addPage();
-    put(L, y + 27, '備考', 27, { bold: true, fill: INK });
-    y += 42;
-    let i = 0;
-    while (i < lines.length) {
-      const room = Math.floor((DOC_BOX.bottom - y - NOTE_PAD * 2) / NOTE_LH);
-      if (room < 1) { addPage(); continue; }
-      const take = Math.min(room, lines.length - i);
-      const bottom = y + NOTE_PAD * 2 + take * NOTE_LH;
-      for (let k = 0; k < take; k++) put(L + NOTE_PAD, y + NOTE_PAD + 29 + k * NOTE_LH, lines[i + k], NOTE_SIZE, { fill: INK }, W - NOTE_PAD * 2);
-      frame(L, y, W, bottom, 2, HAIR);
-      y = bottom;
-      i += take;
-      if (i < lines.length) addPage();
-    }
+  // ── 備考（見出しのマスと、枠。長ければ、ページをまたぐ） ──
+  y += NOTE_GAP;
+  // 見出しと、初めの枠（3 行分・または、初めの 2 行）が入らなければ、次のページから始める
+  if (y + ROW_H + Math.min(noteBodyH, NOTE_PAD * 2 + 2 * NOTE_LH) > DOC_BOX.bottom) addPage();
+  label(L, y, W, ROW_H, '備考');
+  frame(L, y, W, y + ROW_H);
+  y += ROW_H;
+  let i = 0;
+  for (;;) {
+    const room = Math.floor((DOC_BOX.bottom - y - NOTE_PAD * 2) / NOTE_LH);
+    if (room < 1) { addPage(); continue; }
+    const take = Math.min(room, noteLines.length - i);
+    const last = i + take >= noteLines.length;
+    // 終わりの枠は、3 行分より小さくしない（ページに入る範囲で）
+    const bottom = Math.min(DOC_BOX.bottom, Math.max(y + NOTE_PAD * 2 + take * NOTE_LH, last ? y + NOTE_MIN_H : 0));
+    for (let k = 0; k < take; k++) put(L + NOTE_PAD, y + NOTE_PAD + 29 + k * NOTE_LH, noteLines[i + k], NOTE_SIZE, { fill: INK }, W - NOTE_PAD * 2);
+    frame(L, y, W, bottom);
+    y = bottom;
+    i += take;
+    if (last) break;
+    addPage();
   }
 
   // ── 2 ページ以上のとき: ページ番号と、2 ページ目からの頭（どの見積書の続きかが、分かるように） ──
   if (pages.length > 1) {
-    pages.forEach((p, i) => {
+    pages.forEach((p, n) => {
       page = p;
-      put(PAGE_W / 2, 2880, `${i + 1} / ${pages.length}`, 24, { anchor: 'middle', fill: SUB });
-      if (i === 0) return;
-      put(L, 140, '御見積書（続き）', 24, { fill: SUB });
+      put(PAGE_W / 2, 2890, `${n + 1} / ${pages.length}`, 24, { anchor: 'middle', fill: SUB });
+      if (n === 0) return;
+      put(L, 140, '見積書（続き）', 24, { fill: SUB });
       if (no !== '') put(R, 140, `見積番号：${no}`, 24, { anchor: 'end', fill: SUB }, 900);
-      hline(L, R, 160, 2, HAIR);
+      hline(L, R, 160);
     });
   }
   return { pages };

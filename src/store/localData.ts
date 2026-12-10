@@ -4,7 +4,7 @@ import { hydrateMap } from '../domain/figure';
 import { hydrateJcos } from '../domain/jcos';
 import { hydrateLayout } from '../domain/layout';
 import { FACT_BASES } from '../domain/layoutFile';
-import { hydrateQuotes } from '../domain/quote';
+import { hydrateQuotes, quoteCap } from '../domain/quote';
 import { hydrateReportSync } from '../domain/report';
 import { emptyData } from '../domain/seed';
 import { genId } from '../domain/util';
@@ -49,8 +49,9 @@ export function hydrateProject(p: Project): Project {
     const r = raw.reportPeriod as { startDate?: unknown; endDate?: unknown } | null;
     put('reportPeriod', r && typeof r === 'object' && typeof r.startDate === 'string' && typeof r.endDate === 'string' ? { startDate: r.startDate, endDate: r.endDate } : undefined);
   }
-  // Version 7 の項目: 見積書（形の正しいものだけを残す。配列でなければ、項目ごと外す。domain/quote.ts の hydrateQuotes）
-  if (raw.quotes !== undefined) put('quotes', hydrateQuotes(raw.quotes));
+  // Version 7 の項目: 見積書（形の正しいものだけを残す。配列でなければ、項目ごと外す。domain/quote.ts の hydrateQuotes）。
+  // 持てる数は、置き場所によって違う（ふつうの案件／案件を使わずに作った見積書の入れ物）
+  if (raw.quotes !== undefined) put('quotes', hydrateQuotes(raw.quotes, quoteCap(typeof raw.id === 'string' ? raw.id : '')));
   return out;
 }
 

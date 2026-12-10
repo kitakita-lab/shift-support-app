@@ -300,9 +300,9 @@ describe('置き場所をまたぐ案件のコピー', () => {
   });
   it('見積書（Version 7）は、案件と一緒に写る（写しは、元とは別のもの）。金額・名前は、架空の値', () => {
     const quote: Quote = {
-      id: 'q1', no: '20261204-01', date: '2026-12-04', toName: '架空商事株式会社', toSuffix: '御中', title: 'ワークショップ運営', period: '', place: '', validUntil: '', payment: '',
-      lines: [{ id: 'l1', name: '運営費', qty: 1, unit: '式', unitPrice: 50000 }], taxMode: 'exclusive', taxRatePct: 10, rounding: 'floor', note: '',
-      issuer: { name: 'テスト工房', postal: '', address: '', tel: '', email: '', regNo: '', person: '' }, updatedAt: 1000, issuedAt: 2000,
+      id: 'q1', no: '0000012', date: '2026-12-04', toName: '架空商事株式会社', toSuffix: '御中', delivery: '2026-12-20', payment: '月末締め翌月末払い', validUntil: '2027-01-31',
+      lines: [{ id: 'l1', name: '運営費', qty: 1, unit: '式', unitPrice: 50000, taxPct: 10 }], note: '',
+      issuer: { name: 'テスト工房', postal: '', address: '', tel: '', email: '' }, updatedAt: 1000, issuedAt: 2000,
     };
     const src = clone(source) as AppData;
     src.projects[1] = { ...src.projects[1], quotes: [quote] };

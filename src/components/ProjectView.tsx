@@ -12,7 +12,6 @@ import Grid, { Col, n0, nNull } from './Grid';
 import JcosView from './JcosView';
 import LayoutEditor from './LayoutEditor';
 import NumInput from './NumInput';
-import QuoteView from './QuoteView';
 import ReportBar from './ReportBar';
 import { PHONE, useMediaQuery } from './useMedia';
 
@@ -50,6 +49,8 @@ interface Props {
   layoutForeign?: number;
   /** 開いたときに、初めに見せるシート（最初の画面から、レイアウトを直に開くとき。Version 6.4）。指定しなければ、基本情報 */
   initialSheet?: 'basic' | 'layout';
+  /** 「見積書」のシートの中身（Version 7。見積書は、ほかの案件・見積書の入れ物のものも見るので、App.tsx が組み立てて渡す） */
+  quoteSheet: ReactNode;
   onBack: () => void;
 }
 
@@ -66,7 +67,7 @@ function Field({ label, warn, children }: { label: string; warn?: string; childr
 }
 
 export default function ProjectView({
-  project: p, data, space, current, onChange, onSaveVenueTemplate, onSetVenueMap, onSaveVenueBg, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, initialSheet, onBack,
+  project: p, data, space, current, onChange, onSaveVenueTemplate, onSetVenueMap, onSaveVenueBg, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, initialSheet, quoteSheet, onBack,
 }: Props) {
   const [sheet, setSheet] = useState<Sheet>(initialSheet ?? 'basic');
   const [showWarn, setShowWarn] = useState(false);
@@ -481,7 +482,7 @@ export default function ProjectView({
           </div>
         )}
 
-        {sheet === 'quote' && <QuoteView project={p} data={data} onChange={onChange} />}
+        {sheet === 'quote' && quoteSheet}
       </div>
 
       <nav className="sheettabs">

@@ -2,9 +2,10 @@
 // 手で直したバックアップ・ほかの版のアプリ・ほかの人が書いたデータを読んでも、画面が落ちないこと。
 import { describe, expect, it } from 'vitest';
 import { defaultJcos, jcosEstimate, withJcosDay } from '../domain/jcos';
-import { emptyIssuer, newQuote, quoteTotals } from '../domain/quote';
+import { QUOTE_BOX_ID, QUOTE_LIMITS, emptyIssuer, newQuote, quoteTotals, withoutQuoteBox } from '../domain/quote';
 import { unmatchedGaps, usableReportDays } from '../domain/report';
 import { makeMap } from '../domain/figure';
+import { quoteBoxProject } from '../domain/seed';
 import { mkContent, mkData, mkProject, venue1 } from '../domain/testkit';
 import { projectWarnings } from '../domain/warnings';
 import { AppData, Project, ReportSync } from '../types';
@@ -141,27 +142,45 @@ describe('会場図（会場の行に持つ、背景の画像）と、その置�
 
 describe('見積書（案件の中に持つ。Version 7）', () => {
   const quote = () => ({
-    ...newQuote(mkProject({ fixedRevenue: 80000 }), { today: '2026-12-04', now: 1000, projects: [], contents: mkData().contents, venueName: '会場1' }),
-    toName: 'サンプル商事株式会社', issuer: { ...emptyIssuer(), name: 'サンプル工房' },
+    ...newQuote({ today: '2026-12-04', now: 1000, quotes: [] }, [{ project: mkProject({ jcos: defaultJcos() }), venueName: '会場1' }]),
+    toName: 'サンプル商事株式会社', issuer: { ...emptyIssuer(), tel: '000-0000-0000' },
   });
   it('見積書の無い案件には、項目を足さない（保存済みのデータの形を、変えない）', () => {
     expect('quotes' in hydrateProject(mkProject())).toBe(false);
   });
   it('アプリが書いた見積書は、そのまま読める（保存 → 読み込みで、変わらない）。空の一覧は、空のまま', () => {
     const p = mkProject({ quotes: [quote(), { ...quote(), issuedAt: 2000 }] });
+    expect(p.quotes![0].lines.length).toBeGreaterThan(3);   // 見出し・材料費・日ごとの人件費が、入っている
     expect(hydrateProject(JSON.parse(JSON.stringify(p)))).toEqual(p);
     expect(hydrateProject(mkProject({ quotes: [] })).quotes).toEqual([]);
   });
-  it('一覧でないものは、項目ごと外す。形の違う見積書は外し、欠けた項目は初めの値にする。案件の、ほかの項目は、そのまま', () => {
+  it('一覧でないものは、項目ごと外す。形の違う見積書は外し、欠けた項目は空にする。案件の、ほかの項目は、そのまま', () => {
     for (const quotes of [null, 'x', 3, {}]) {
       const h = hydrateProject(broken({ quotes, memo: '搬入は前日' }));
       expect('quotes' in h, JSON.stringify(quotes)).toBe(false);
       expect(h).toEqual(mkProject({ memo: '搬入は前日' }));
     }
-    const h = hydrateProject(broken({ quotes: [null, 'x', { no: 'ID が無い' }, { id: 'q1', lines: [{ name: '運営費', qty: 1, unitPrice: 50000 }, 7], taxMode: '?', issuer: 5 }] }));
+    const h = hydrateProject(broken({ quotes: [null, 'x', { no: 'ID が無い' }, { id: 'q1', lines: [{ name: '運営費', qty: 1, unitPrice: 50000 }, 7], issuer: 5 }] }));
     expect(h.quotes).toHaveLength(1);
-    expect(h.quotes![0]).toMatchObject({ id: 'q1', taxMode: 'exclusive', taxRatePct: 10, rounding: 'floor', toName: '', issuer: emptyIssuer(), updatedAt: 0 });
-    expect(quoteTotals(h.quotes![0])).toMatchObject({ sum: 50000, tax: 5000, total: 55000 });
+    expect(h.quotes![0]).toMatchObject({ id: 'q1', toName: '', payment: '', issuer: { name: '', postal: '', address: '', tel: '', email: '' }, updatedAt: 0 });
+    // 税率の無い行（以前の形）は、10%
+    expect(h.quotes![0].lines.map((l) => l.taxPct)).toEqual([10]);
+    expect(quoteTotals(h.quotes![0])).toMatchObject({ subtotal: 50000, tax: 5000, total: 55000 });
     expect(() => usable(h)).not.toThrow();
+  });
+  it('持てる見積書の数: ふつうの案件は 20 件。見積書の入れ物（案件を使わずに作った見積書）は 40 件', () => {
+    const many = Array.from({ length: QUOTE_LIMITS.boxQuotes + 5 }, (_, i) => ({ ...quote(), id: `q${i}` }));
+    expect(hydrateProject(mkProject({ quotes: many })).quotes).toHaveLength(QUOTE_LIMITS.quotes);
+    const box = hydrateProject({ ...quoteBoxProject(), quotes: many });
+    expect([box.id, box.quotes?.length]).toEqual([QUOTE_BOX_ID, QUOTE_LIMITS.boxQuotes]);
+  });
+  it('見積書の入れ物は、保存データ・バックアップの読み込みで、ほかの案件と一緒に残る。案件の画面に渡すときだけ、外す', () => {
+    const box = { ...quoteBoxProject(), quotes: [quote()], updatedAt: 0 };
+    const saved: AppData = mkData({ projects: [mkProject(), box] });
+    const loaded = hydrateData(JSON.parse(JSON.stringify(saved)));
+    expect(loaded.projects.map((p) => p.id)).toEqual(['p1', QUOTE_BOX_ID]);
+    expect(loaded.projects[1].quotes).toEqual(box.quotes);
+    expect(withoutQuoteBox(loaded).projects.map((p) => p.id)).toEqual(['p1']);
+    expect(() => usable(loaded.projects[1])).not.toThrow();
   });
 });
