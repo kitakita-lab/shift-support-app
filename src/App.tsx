@@ -69,7 +69,7 @@ const NO_STAFF_NOTE = 'アルバイト代を 0 円で計算しています（配
 export default function App() {
   const store = useAppData();
   const { setMaster, space, shared, usable } = store;
-  // 見積書の入れ物（案件を使わずに作った見積書を持つ、特別な 1 件。Version 7）は、案件としては見せない。
+  // 見積書の入れ物（案件を使わずに作った見積書を持つ、特別な案件。Version 7）は、案件としては見せない。
   // 案件一覧・試算・日報・マスタの画面には、入れ物を外したデータ（data）を渡す。入れ物を含むデータ（store.data）を使うのは、見積書の画面と、バックアップの保存だけ
   const data = useMemo(() => withoutQuoteBox(store.data), [store.data]);
   const quoteCount = useMemo(() => store.data.projects.reduce((n, p) => n + (p.quotes?.length ?? 0), 0), [store.data.projects]);
@@ -205,7 +205,10 @@ export default function App() {
     if (p.assignments.length > 0) store.notify('info', `案件「${p.name || '名称未設定'}（コピー）」を作りました。コンテンツ・費用・レイアウトを複製しています（スタッフ配置 ${p.assignments.length} 件は引き継いでいません）。`);
   };
   const remove = (p: Project) => {
-    if (window.confirm(`案件「${p.name || '名称未設定'}」を削除します。元に戻せません。よろしいですか？`)) store.removeProject(p.id);
+    // 見積書は、案件の中に持つので、案件を消すと、一緒に消える（いくつかの会場をまとめた見積書も、1 件目の案件に置いている）
+    const quotes = p.quotes?.length ?? 0;
+    const withQuotes = quotes > 0 ? `\nこの案件に置いている見積書 ${quotes} 件も、一緒に消えます（出力済みの PDF は、消えません）。\n\n` : '';
+    if (window.confirm(`案件「${p.name || '名称未設定'}」を削除します。元に戻せません。${withQuotes}よろしいですか？`)) store.removeProject(p.id);
   };
 
   // 表示中の置き場所のデータを、そのままファイルに保存する

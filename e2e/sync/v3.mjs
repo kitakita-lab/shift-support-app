@@ -1903,13 +1903,14 @@ add('F15', '共有データでも、会場図（画像）を取り込める。�
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
 
-add('F16', '共有データでも、見積書を作れる（Version 7）。作った見積書は、ほかの端末の「見積書」にも出て、ほかの端末で直した内容も、開いたままの画面に届く。見積書を直しても、ほかの端末のレイアウトの変更は消えず、レイアウトを直しても、見積書は消えない。案件を使わずに作った見積書（見積書の入れ物）も、ほかの端末に届き、案件の一覧には出ない。読み込み直しても、残る', async ({ device: mk }) => {
+add('F16', '共有データでも、見積書を作れる（Version 7）。作った見積書は、ほかの端末の「見積書」にも出て、ほかの端末で直した内容も、開いたままの画面に届く。見積書を直しても、ほかの端末のレイアウトの変更は消えず、レイアウトを直しても、見積書は消えない。案件を使わずに作った見積書（見積書の入れ物）も、ほかの端末に届き、案件の一覧には出ない。読み込み直しても、残る。入れ物がまだ届いていない端末（圏外）で、案件を使わない見積書を作っても、ほかの端末で作った見積書は、消えない（入れ物は、端末ごとに別の ID で作られ、一覧には、すべて出る）', async ({ device: mk }) => {
   const { A, B, a, b, p0 } = await sharedSampleProject(mk);
   eq(p0.quotes ?? null, null, '前提: 共有の案件に、見積書は、まだ無い');
   const q = (page, id) => page.locator(`[data-testid="${id}"]`);
-  // サーバーの、案件（サンプルの「ikyu」）と、見積書の入れ物（案件を使わずに作った見積書の置き場所。案件と同じ置き場所の 1 件）
+  // サーバーの、案件（サンプルの「ikyu」）と、見積書の入れ物（案件を使わずに作った見積書の置き場所。案件と同じ置き場所にある。ID は、決まった頭 ＋ 乱数）
   const project = async () => (await server('v3')).projects.find((x) => x.id === p0.id);
-  const box = async () => (await server('v3')).projects.find((x) => x.id === 'kkl-quote-box');
+  const boxes = async () => (await server('v3')).projects.filter((x) => x.id.startsWith('kkl-quote-box-'));
+  const box = async () => (await boxes())[0];
   await sheet(a, '見積書');
   await sheet(b, '見積書');
   // A: 見積書を作り、取引先と発行者を入れる（どちらも架空の名前）→ サーバーの案件に入る。案件の、ほかの項目は、そのまま
@@ -1949,6 +1950,8 @@ add('F16', '共有データでも、見積書を作れる（Version 7）。作�
   p = await until(project, (x) => x?.quotes?.[0]?.lines[1].unitPrice === 50000, 20000);
   eq(countOf(p, 'pt-banner'), banner0 + 1, 'A が見積書を直したあとの、サーバーの図（B の備品は、消えていない）');
   await saved(a);
+  // A を、圏外にする（このあと、B が作る見積書の入れ物は、A には届かない）
+  await A.offline(true);
   // B: 案件を使わずに、見積書を作る → 番号は、続き。取引先・発行者は、引き継ぐ。サーバーに、見積書の入れ物ができる（案件は、そのまま）
   await tab(b, '見積書');
   await q(b, 'quote-new').click();
@@ -1963,17 +1966,51 @@ add('F16', '共有データでも、見積書を作れる（Version 7）。作�
   const all = (await server('v3')).projects;
   eq([all.length, (await project()).quotes.length], [2, 1], 'サーバーの案件の置き場所（案件 1 件 ＋ 見積書の入れ物 1 件）。案件の見積書は、そのまま');
   await saved(b);
-  // A: 「見積書」のタブに、2 件とも出る（番号の新しいものが上）。案件の一覧には、見積書の入れ物は出ない
+  // A（圏外。B の作った入れ物は、届いていない）: 案件を使わずに、見積書を作る → つながっても、B の作った入れ物を、置き換えない
+  // （入れ物の ID は、入れ物ごとに別。同じ ID で「作る」と、ほかの端末で作った見積書が、丸ごと消える）
   await tab(a, '見積書');
-  eq(await until(() => q(a, 'quote-card').count(), (n) => n === 2, 20000), 2, 'A の「見積書」のタブ（案件の見積書 ＋ 案件を使わずに作った見積書）');
+  eq(await q(a, 'quote-card').count(), 1, '前提: 圏外の A には、B の作った見積書は、届いていない');
+  await q(a, 'quote-new').click();
+  await q(a, 'quote-new-blank').click();
+  await a.waitForSelector('[data-testid="quote-editor"]');
+  eq(await q(a, 'quote-no').inputValue(), '0000002', '圏外の A が作った見積書の番号（B の見積書が見えていないので、同じ番号になる。番号は、手で直せる）');
+  await q(a, 'quote-no').fill('0000003');
+  await q(a, 'quote-line-add').click();
+  await q(a, 'quote-line-name').fill('圏外で作った行');
+  await q(a, 'quote-line-price').fill('7000');
+  await until(() => syncLabel(a), (t) => t.includes('未送信'), 8000);
+  await sleep(1200);
+  eq((await boxes()).length, 1, '前提: 圏外の間は、A の作った見積書は、届いていない');
+  await A.offline(false);
+  const two = await until(boxes, (xs) => xs.length === 2 && xs.every((x) => x.quotes?.length === 1) && xs.some((x) => x.quotes[0].lines?.[0]?.unitPrice === 7000), 45000);
+  eq(two.map((x) => [x.name, x.quotes[0].no, x.quotes[0].lines[0]?.name, x.quotes[0].lines[0]?.unitPrice]).sort((m, n) => m[1].localeCompare(n[1])),
+    [['見積書（案件なし）', '0000002', 'オプション一式', 12000], ['見積書（案件なし）', '0000003', '圏外で作った行', 7000]],
+    'サーバーの、見積書の入れ物（2 つ。B の作った見積書は、消えていない）');
+  eq([(await server('v3')).projects.length, (await project()).quotes.length], [3, 1], 'サーバーの案件の置き場所（案件 1 件 ＋ 見積書の入れ物 2 つ）。案件の見積書は、そのまま');
+  await saved(a);
+  // A・B: 「見積書」のタブに、3 件とも出る（番号の新しいものが上）。案件の一覧には、見積書の入れ物は出ない
+  await q(a, 'quote-back').click();
+  eq(await until(() => q(a, 'quote-card').count(), (n) => n === 3, 20000), 3, 'A の「見積書」のタブ（案件の見積書 ＋ 案件を使わずに作った見積書 2 件）');
   const cards = (await q(a, 'quote-card').allInnerTexts()).map((t) => t.replace(/\s+/g, ' '));
-  ok(cards[0].includes('オプション一式') && cards[0].includes('No. 0000002') && cards[0].includes('¥13,200（税込）') && cards[1].includes('No. 0000001') && cards[1].includes('¥220,000（税込）'), `A の「見積書」のタブの内容: ${cards.join(' ／ ')}`);
+  ok(cards[0].includes('圏外で作った行') && cards[0].includes('No. 0000003') && cards[0].includes('¥7,700（税込）')
+    && cards[1].includes('オプション一式') && cards[1].includes('No. 0000002') && cards[1].includes('¥13,200（税込）')
+    && cards[2].includes('No. 0000001') && cards[2].includes('¥220,000（税込）'), `A の「見積書」のタブの内容: ${cards.join(' ／ ')}`);
   eq(await projectRows(a), ['ikyu'], 'A の案件の一覧（見積書の入れ物は、出ない）');
+  await q(b, 'quote-back').click();
+  eq(await until(() => q(b, 'quote-card').count(), (n) => n === 3, 20000), 3, 'B の「見積書」のタブにも、A が圏外で作った見積書が出る');
+  // B: 次に、案件を使わずに作る見積書は、空きのある入れ物に入る（入れ物は、増えない）。番号は、続き
+  await q(b, 'quote-new').click();
+  await q(b, 'quote-new-blank').click();
+  await b.waitForSelector('[data-testid="quote-editor"]');
+  eq(await q(b, 'quote-no').inputValue(), '0000004', 'B が、続けて作った見積書の番号');
+  const after = await until(boxes, (xs) => xs.reduce((n, x) => n + (x.quotes?.length ?? 0), 0) === 3, 20000);
+  eq([after.length, after.map((x) => x.quotes.length).sort()], [2, [1, 2]], 'サーバーの、見積書の入れ物（2 つのまま。空きのある入れ物に、足される）');
+  await saved(b);
   // A: 読み込み直しても、残る（案件の見積書: 50,000 ＋ 30,000 × 5 ＝ 200,000 円 ＋ 消費税 10% ＝ 220,000 円）
   const a2 = await reopen(A);
   eq(await projectRows(a2), ['ikyu'], '読み込み直したあとの A の案件の一覧');
   await tab(a2, '見積書');
-  eq(await until(() => q(a2, 'quote-card').count(), (n) => n === 2, 20000), 2, '読み込み直したあとの A の「見積書」のタブ');
+  eq(await until(() => q(a2, 'quote-card').count(), (n) => n === 4, 20000), 4, '読み込み直したあとの A の「見積書」のタブ');
   await openProject(a2, 'ikyu');
   await sheet(a2, '見積書');
   eq(await until(() => q(a2, 'quote-card').count(), (n) => n === 1, 20000), 1, '読み込み直したあとの A の、案件の「見積書」のシート');

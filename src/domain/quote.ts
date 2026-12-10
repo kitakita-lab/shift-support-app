@@ -113,6 +113,14 @@ export function money(n: number): string {
   const v = Math.round(num(n));
   return `¥${v < 0 ? '-' : ''}${Math.abs(v).toLocaleString('ja-JP')}`;
 }
+/**
+ * 単価の表記。円未満のある単価は、入れたとおりに出す（丸めて出すと、書面の「数量 × 単価」が、金額と合わなくなる）。例: ¥12.5
+ */
+export function priceText(n: number): string {
+  const v = num(n);
+  if (Number.isInteger(v)) return money(v);
+  return `¥${v < 0 ? '-' : ''}${Math.abs(v).toLocaleString('ja-JP', { maximumFractionDigits: 6 })}`;
+}
 /** 数量の表記（桁区切り。小数は、入れたとおり） */
 export function qtyText(n: number): string {
   return num(n).toLocaleString('ja-JP', { maximumFractionDigits: 6 });
@@ -120,18 +128,26 @@ export function qtyText(n: number): string {
 
 // ── 見積書の置き場所 ─────────────────────────────────────────
 // 見積書は、案件の中に持つ（Project.quotes）。案件を使わずに作った見積書は、「見積書の入れ物」に持つ。
-// 入れ物は、決まった ID の、特別な案件 1 件（保存・同期の仕組みからは、ふつうの案件。画面の案件一覧・試算・日報には、出さない）。
+// 入れ物は、ID が決まった頭で始まる、特別な案件（保存・同期の仕組みからは、ふつうの案件。画面の案件一覧・試算・日報には、出さない）。
 // 新しい保存先（Firestore のコレクション）を足さずに、案件に付かない見積書を持つための形。
 
+/**
+ * 見積書の入れ物の ID の頭。入れ物ごとに、後ろに、乱数を付ける（newQuoteBoxId）。
+ * 決まった 1 つの ID にしない理由: 共有データでは、案件を「作る」書き込みは、同じ ID のものを、丸ごと置き換える。
+ * 入れ物がまだ届いていない端末（圏外・つないだ直後）が、同じ ID で入れ物を作ると、ほかの端末で作った見積書が、すべて消える。
+ * 入れ物は、いくつあってもよい（どれも、案件の画面には出さない。見積書の一覧には、すべての中身を並べる）
+ */
 export const QUOTE_BOX_ID = 'kkl-quote-box';
 export const QUOTE_BOX_NAME = '見積書（案件なし）';
-export const isQuoteBox = (p: Pick<Project, 'id'>): boolean => p.id === QUOTE_BOX_ID;
-/** 見積書の入れ物を外したデータ（案件一覧・試算・日報などの画面に渡す）。入れ物が無ければ、同じものを返す */
+export const isQuoteBoxId = (id: string): boolean => id === QUOTE_BOX_ID || id.startsWith(`${QUOTE_BOX_ID}-`);
+export const isQuoteBox = (p: Pick<Project, 'id'>): boolean => isQuoteBoxId(p.id);
+export const newQuoteBoxId = (): string => `${QUOTE_BOX_ID}-${genId()}`;
+/** 案件の画面（一覧・試算・日報・マスタ）に渡すデータ: 見積書の入れ物を、外したもの */
 export function withoutQuoteBox(d: AppData): AppData {
   return d.projects.some(isQuoteBox) ? { ...d, projects: d.projects.filter((p) => !isQuoteBox(p)) } : d;
 }
 /** 置き場所ごとの、持てる見積書の数 */
-export const quoteCap = (holderId: string): number => (holderId === QUOTE_BOX_ID ? QUOTE_LIMITS.boxQuotes : QUOTE_LIMITS.quotes);
+export const quoteCap = (holderId: string): number => (isQuoteBoxId(holderId) ? QUOTE_LIMITS.boxQuotes : QUOTE_LIMITS.quotes);
 
 type HasQuotes = Pick<Project, 'id' | 'quotes'>;
 /** 見積書と、その置き場所（案件の ID。案件を使わずに作ったものは、入れ物の ID） */
@@ -160,11 +176,14 @@ export const issuerContactFilled = (i: QuoteIssuer): boolean => [i.postal, i.add
 const byNewest = (quotes: Quote[]): Quote[] => [...quotes].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
 /**
- * 新しい見積書に引き継ぐ、発行者の情報。発行者の情報が入っている見積書のうち、最後に直したもの。無ければ、初めの値（名前だけ）。
- * （アプリ全体の設定の入れ物は、持たない。一度入れれば、次からは、入った状態で始まる）
+ * 新しい見積書に引き継ぐ、発行者の情報。住所・連絡先の入っている見積書のうち、最後に直したもの。
+ * 無ければ、名前の入っている見積書のうち、最後に直したもの。それも無ければ、初めの値（名前だけ）。
+ * （アプリ全体の設定の入れ物は、持たない。一度入れれば、次からは、入った状態で始まる。
+ *   住所・連絡先を入れる前に作った、古い見積書を、あとから直しても、登録した住所・連絡先は、引き継がれる）
  */
 export function latestIssuer(quotes: Quote[]): QuoteIssuer {
-  const hit = byNewest(quotes).find((q) => q.issuer && (filled(q.issuer.name) || issuerContactFilled(q.issuer)));
+  const sorted = byNewest(quotes).filter((q) => !!q.issuer);
+  const hit = sorted.find((q) => issuerContactFilled(q.issuer)) ?? sorted.find((q) => filled(q.issuer.name));
   return hit ? { ...hit.issuer } : emptyIssuer();
 }
 
@@ -237,7 +256,8 @@ export function sectionTitle(p: Pick<Project, 'name' | 'startDate' | 'endDate'>,
  * 初めの値は、案件の請求の条件から取る（JCOS の収支を使っている案件）。どれも、見積書の上で直せる:
  *   - 材料費（予算分）＝ 材料費の日額 × 請求する日数
  *   - 材料費（予備費）＝ 追加の請求のうち、名前に「予備」が入っているものの合計（無ければ 0 円。使わなければ、行を削除する）
- *   - 人件費 ＝ 請求する日ごとに 1 行。数量は、請求する人数（人件費の日額 ÷ 30,000 円が、きりのよい人数のとき、その人数。ほかは 1 名）、単価は 30,000 円
+ *   - 人件費 ＝ 請求する日ごとに 1 行。人件費の日額 ÷ 30,000 円が、きりのよい人数なら「その人数 × 30,000 円」。
+ *     ほか（45,000 円・0 円 など）は「1 名 × その日額」（どちらでも、作った直後の小計は、案件の請求の条件と、同じになる）
  * 請求する人数は、実際に配置したアルバイトの人数（JcosDay.partTimers）とは、別のもの（こちらは、読まない）。
  * JCOS の収支を使っていない案件は、会期のすべての日に 1 名、材料費は 0 円から始める。
  */
@@ -247,13 +267,14 @@ export function projectSection(p: SectionSource, venueName: string): QuoteLine[]
   const extras = (terms?.extraBillings ?? []).filter((o) => num(o.amount) !== 0);
   const isReserve = (o: { name: string }) => (o.name ?? '').includes('予備');
   const reserve = extras.filter(isReserve).reduce((s, o) => s + num(o.amount), 0);
-  const perDay = terms ? num(terms.billLaborPerDay) / QUOTE_DEFAULTS.laborUnitPrice : 1;
-  const heads = Number.isInteger(perDay) && perDay >= 1 ? perDay : 1;
+  const daily = terms ? num(terms.billLaborPerDay) : QUOTE_DEFAULTS.laborUnitPrice;
+  const perDay = daily / QUOTE_DEFAULTS.laborUnitPrice;
+  const [heads, laborPrice] = Number.isInteger(perDay) && perDay >= 1 ? [perDay, QUOTE_DEFAULTS.laborUnitPrice] : [1, roundHalfUp(daily)];
   return [
     heading(sectionTitle(p, venueName)),
     line('材料費（予算分）', 1, '式', terms ? roundHalfUp(num(terms.billMaterialPerDay) * dates.length) : 0),
     line('材料費（予備費）', 1, '式', roundHalfUp(reserve)),
-    ...dates.map((d) => line(`人件費（${dateSlash(d)}）`, heads, QUOTE_DEFAULTS.laborUnit, QUOTE_DEFAULTS.laborUnitPrice)),
+    ...dates.map((d) => line(`人件費（${dateSlash(d)}）`, heads, QUOTE_DEFAULTS.laborUnit, laborPrice)),
     ...extras.filter((o) => !isReserve(o)).map((o) => line((o.name ?? '').trim() || '追加の請求', 1, '式', roundHalfUp(num(o.amount)))),
   ];
 }
@@ -270,6 +291,11 @@ export interface QuoteContext {
 }
 /** 明細の元にする案件（会場名は、会場マスタの名前） */
 export interface QuoteSource { project: SectionSource & Pick<Project, 'id'>; venueName: string }
+
+/** 元にする案件から作る明細の、行の数（上限で切る前）。上限（QUOTE_LIMITS.lines）を超える分は、newQuote が落とすので、画面で知らせる */
+export function sourceLineCount(sources: QuoteSource[]): number {
+  return sources.slice(0, QUOTE_LIMITS.sources).reduce((n, s) => n + projectSection(s.project, s.venueName).length, 0);
+}
 
 /**
  * 新しい見積書。元にする案件があれば、案件ごとに、見出しと明細を並べる（いくつかの会場・会期を、1 枚にまとめられる）。無ければ、明細は空。

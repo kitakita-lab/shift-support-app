@@ -12,7 +12,7 @@
 //   - 明細は、15 行までは、添付の書式と同じ 1 ページ（空の行で 15 行にそろえる）。それより多ければ、行を足し、入らなければ、次のページへ続ける
 // ここで読むのは、見積書に入っている項目だけ（案件・マスタ・内部の収支は、渡されない）。
 import { Quote } from '../types';
-import { dateSlash, lineAmount, money, qtyText, quoteTotals, taxPctOf } from './quote';
+import { dateSlash, lineAmount, money, priceText, qtyText, quoteTotals, taxPctOf } from './quote';
 import { num } from './util';
 
 export const PAGE_W = 2100;
@@ -169,6 +169,20 @@ export function wrapText(text: string, width: number, size: number, maxLines = N
   return out;
 }
 
+/**
+ * 1 行を、少し超えるだけの文字（この倍率まで）は、折り返さずに、字を詰めて 1 行に収める
+ * （メールアドレス・電話番号が、あと数文字のために、2 行に分かれないように）
+ */
+const SQUEEZE = 1.3;
+/**
+ * 途中で切らずに、幅に収める行（取引先・発行者の情報。連絡先や敬称が、欠けた書面を出さない）。
+ * 1 行を少し超えるだけなら、1 行のまま（描くときに、字を詰める）。それより長ければ、折り返す
+ */
+export function fitLines(text: string, width: number, size: number): string[] {
+  if (text === '') return [];
+  return textWidth(text, size) <= width * SQUEEZE ? [text] : wrapText(text, width, size);
+}
+
 // ── 割り付け ─────────────────────────────────────────────────
 
 /** 文字が 1 行のとき、枠（上端 top・高さ h）の、上下の中央に置くための y */
@@ -220,18 +234,27 @@ export function buildQuoteDoc(q: Quote): QuoteDoc {
   const toName = oneLine(q.toName);
   const suffix = oneLine(q.toSuffix);
   const to = toName === '' ? '' : [toName, suffix].filter((s) => s !== '').join(' ');
-  wrapText(to, leftW - 12, 46, 2).forEach((s, i) => put(L + 6, midY(383, 55, 46) + i * 58, s, 46, { fill: INK }, leftW - 12));
+  // 取引先は、途中で切らない（敬称が、欠けないように）。大きい字で 2 行に入らなければ、字を小さくして、行を増やす
+  // （上限いっぱいの長さでも、「下記の通り…」の行までに収まる。4 行を超える分だけは、出さない）
+  const toBig = fitLines(to, leftW - 12, 46);
+  const [toLines, toSize, toPitch] = toBig.length <= 2 ? [toBig, 46, 58] : [wrapText(to, leftW - 12, 36, 4), 36, 46];
+  toLines.forEach((s, i) => put(L + 6, midY(383, 55, toSize) + i * toPitch, s, toSize, { fill: INK }, leftW - 12));
 
-  // 発行者（右。入っている項目だけ）
+  // 発行者（右。入っている項目だけ）。どの項目も、途中で切らない（長ければ、折り返して、下へ伸ばす。
+  // 右の欄は、明細の表まで空いている。それでも足りないほど長いときは、明細の表を、下げる）
   const issuer = q.issuer ?? { name: '', postal: '', address: '', tel: '', email: '' };
   const rightW = X.END - X.K;
-  put(X.K, midY(477, 60, 39), oneLine(issuer.name), 39, { fill: INK }, rightW);
+  let ry = 477;
+  const issuerName = fitLines(oneLine(issuer.name), rightW, 39);
+  issuerName.forEach((s, i) => put(X.K, midY(ry, 60, 39) + i * 52, s, 39, { fill: INK }, rightW));
+  ry += 60 + Math.max(0, issuerName.length - 1) * 52;
   const postal = oneLine(issuer.postal);
-  put(X.K, midY(537, 53, BODY), postal === '' ? '' : postal.startsWith('〒') ? postal : `〒${postal}`, BODY, { fill: INK }, rightW);
-  let ry = 590;
+  const postalLines = fitLines(postal === '' ? '' : postal.startsWith('〒') ? postal : `〒${postal}`, rightW, BODY);
+  postalLines.forEach((s, i) => put(X.K, midY(ry, 53, BODY) + i * 44, s, BODY, { fill: INK }, rightW));
+  ry += 53 + Math.max(0, postalLines.length - 1) * 44;
   const valueW = X.END - X.L;
-  const contact = (name: string, value: string, maxLines: number, first: number) => {
-    const lines = value === '' ? [] : wrapText(value, valueW, BODY, maxLines);
+  const contact = (name: string, value: string, first: number) => {
+    const lines = fitLines(value, valueW, BODY);
     if (lines.length === 0) return;
     const h = Math.max(first, lines.length * 44 + 14);
     const base = lines.length === 1 ? midY(ry, h, BODY) : ry + 38;
@@ -239,9 +262,9 @@ export function buildQuoteDoc(q: Quote): QuoteDoc {
     lines.forEach((s, i) => put(X.L, base + i * 44, s, BODY, { fill: INK }, valueW));
     ry += h;
   };
-  contact('住所：', oneLine(issuer.address), 2, 67);
-  contact('電話：', oneLine(issuer.tel), 1, 53);
-  contact('メール：', oneLine(issuer.email), 1, 53);
+  contact('住所：', oneLine(issuer.address), 67);
+  contact('電話：', oneLine(issuer.tel), 53);
+  contact('メール：', oneLine(issuer.email), 53);
 
   // 「下記の通り…」と、お見積り金額（税込）
   put(L + 6, midY(590, 67, BODY), '下記の通り、お見積り申し上げます。', BODY, { fill: INK });
@@ -262,7 +285,8 @@ export function buildQuoteDoc(q: Quote): QuoteDoc {
   });
   frame(L, infoTop, leftW, infoTop + infos.length * INFO_H);
   vline(X.C, infoTop, infoTop + infos.length * INFO_H);
-  y = infoTop + infos.length * INFO_H + 106;
+  // 明細の表は、納期などの下から（添付の書式の位置）。発行者の情報が、そこまで伸びているときは、その下から
+  y = Math.max(infoTop + infos.length * INFO_H + 106, ry + 40);
 
   // ── 明細の表 ──
   interface Row { heading: boolean; nameLines: string[]; reduced: string; qty: string; unit: string; price: number | null; rate: string; amount: number | null; h: number }
@@ -316,7 +340,7 @@ export function buildQuoteDoc(q: Quote): QuoteDoc {
     put(COL.reduced.x + COL.reduced.w / 2, base, r.reduced, BODY, { anchor: 'middle', fill: INK });
     put(COL.qty.x + COL.qty.w - CELL_PAD, base, r.qty, BODY, { anchor: 'end', fill: INK }, COL.qty.w - CELL_PAD * 2);
     put(COL.unit.x + COL.unit.w / 2, base, r.unit, 27, { anchor: 'middle', fill: INK }, COL.unit.w - 12);
-    if (r.price !== null) yen(COL.price.x + COL.price.w - CELL_PAD, base, r.price, BODY, COL.price.w - CELL_PAD * 2);
+    if (r.price !== null) put(COL.price.x + COL.price.w - CELL_PAD, base, priceText(r.price), BODY, { anchor: 'end', fill: r.price < 0 ? NEG : INK }, COL.price.w - CELL_PAD * 2);
     put(COL.rate.x + COL.rate.w / 2, base, r.rate, BODY, { anchor: 'middle', fill: INK });
     if (r.amount !== null) yen(COL.amount.x + COL.amount.w - CELL_PAD, base, r.amount, BODY, COL.amount.w - CELL_PAD * 2);
     y += r.h;

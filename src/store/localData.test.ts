@@ -2,7 +2,7 @@
 // 手で直したバックアップ・ほかの版のアプリ・ほかの人が書いたデータを読んでも、画面が落ちないこと。
 import { describe, expect, it } from 'vitest';
 import { defaultJcos, jcosEstimate, withJcosDay } from '../domain/jcos';
-import { QUOTE_BOX_ID, QUOTE_LIMITS, emptyIssuer, newQuote, quoteTotals, withoutQuoteBox } from '../domain/quote';
+import { QUOTE_LIMITS, emptyIssuer, isQuoteBox, newQuote, quoteTotals, withoutQuoteBox } from '../domain/quote';
 import { unmatchedGaps, usableReportDays } from '../domain/report';
 import { makeMap } from '../domain/figure';
 import { quoteBoxProject } from '../domain/seed';
@@ -168,17 +168,20 @@ describe('見積書（案件の中に持つ。Version 7）', () => {
     expect(quoteTotals(h.quotes![0])).toMatchObject({ subtotal: 50000, tax: 5000, total: 55000 });
     expect(() => usable(h)).not.toThrow();
   });
-  it('持てる見積書の数: ふつうの案件は 20 件。見積書の入れ物（案件を使わずに作った見積書）は 40 件', () => {
+  it('読み込みで残す見積書の数は、どの案件も、見積書の入れ物と同じ 40 件まで（共有に反映できなかった入れ物の「控え」は、ふつうの案件として残る。そこで、切り捨てない）', () => {
     const many = Array.from({ length: QUOTE_LIMITS.boxQuotes + 5 }, (_, i) => ({ ...quote(), id: `q${i}` }));
-    expect(hydrateProject(mkProject({ quotes: many })).quotes).toHaveLength(QUOTE_LIMITS.quotes);
     const box = hydrateProject({ ...quoteBoxProject(), quotes: many });
-    expect([box.id, box.quotes?.length]).toEqual([QUOTE_BOX_ID, QUOTE_LIMITS.boxQuotes]);
+    expect([isQuoteBox(box), box.quotes?.length]).toEqual([true, QUOTE_LIMITS.boxQuotes]);
+    // 入れ物の控え（ID も名前も、ふつうの案件）: 入れ物にあった 40 件が、そのまま残る
+    const stash = hydrateProject(mkProject({ id: 'p-stash', quotes: many.slice(0, QUOTE_LIMITS.boxQuotes) }));
+    expect(stash.quotes?.map((q) => q.id)).toEqual(many.slice(0, QUOTE_LIMITS.boxQuotes).map((q) => q.id));
+    expect(hydrateProject(mkProject({ quotes: many })).quotes).toHaveLength(QUOTE_LIMITS.boxQuotes);
   });
   it('見積書の入れ物は、保存データ・バックアップの読み込みで、ほかの案件と一緒に残る。案件の画面に渡すときだけ、外す', () => {
     const box = { ...quoteBoxProject(), quotes: [quote()], updatedAt: 0 };
     const saved: AppData = mkData({ projects: [mkProject(), box] });
     const loaded = hydrateData(JSON.parse(JSON.stringify(saved)));
-    expect(loaded.projects.map((p) => p.id)).toEqual(['p1', QUOTE_BOX_ID]);
+    expect(loaded.projects.map((p) => p.id)).toEqual(['p1', box.id]);
     expect(loaded.projects[1].quotes).toEqual(box.quotes);
     expect(withoutQuoteBox(loaded).projects.map((p) => p.id)).toEqual(['p1']);
     expect(() => usable(loaded.projects[1])).not.toThrow();

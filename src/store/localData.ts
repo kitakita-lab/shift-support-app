@@ -4,7 +4,7 @@ import { hydrateMap } from '../domain/figure';
 import { hydrateJcos } from '../domain/jcos';
 import { hydrateLayout } from '../domain/layout';
 import { FACT_BASES } from '../domain/layoutFile';
-import { hydrateQuotes, quoteCap } from '../domain/quote';
+import { QUOTE_LIMITS, hydrateQuotes } from '../domain/quote';
 import { hydrateReportSync } from '../domain/report';
 import { emptyData } from '../domain/seed';
 import { genId } from '../domain/util';
@@ -50,8 +50,9 @@ export function hydrateProject(p: Project): Project {
     put('reportPeriod', r && typeof r === 'object' && typeof r.startDate === 'string' && typeof r.endDate === 'string' ? { startDate: r.startDate, endDate: r.endDate } : undefined);
   }
   // Version 7 の項目: 見積書（形の正しいものだけを残す。配列でなければ、項目ごと外す。domain/quote.ts の hydrateQuotes）。
-  // 持てる数は、置き場所によって違う（ふつうの案件／案件を使わずに作った見積書の入れ物）
-  if (raw.quotes !== undefined) put('quotes', hydrateQuotes(raw.quotes, quoteCap(typeof raw.id === 'string' ? raw.id : '')));
+  // 読み込みでは、どの案件も、見積書の入れ物と同じ数まで残す（共有に反映できなかった入れ物の「控え」は、ふつうの案件として残る。そこで、切り捨てない）。
+  // 案件 1 件に持てる数（quoteCap）は、見積書を足すときに、画面で守る（components/QuoteView.tsx）
+  if (raw.quotes !== undefined) put('quotes', hydrateQuotes(raw.quotes, QUOTE_LIMITS.boxQuotes));
   return out;
 }
 

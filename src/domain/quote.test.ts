@@ -13,8 +13,9 @@ import { estimate } from './calc';
 import { defaultJcos, jcosEstimate, markNotHeld, projectMoney, withJcosDay } from './jcos';
 import {
   QUOTE_BOX_ID, QUOTE_BOX_NAME, QUOTE_DEFAULTS, QUOTE_LIMITS, QuoteContext, addSection, allQuotes, dateSlash, duplicateQuote, editedAfterIssue, emptyIssuer,
-  endOfNextMonth, hydrateQuotes, isQuoteBox, issuerContactFilled, latestIssuer, lineAmount, money, newHeading, newLine, newQuote, nextQuoteNo, pastClients,
-  projectSection, qtyText, quoteCap, quoteChecks, quoteFileName, quoteTotals, quotesOfProject, roundTax, sectionTitle, taxPctOf, withoutQuoteBox,
+  endOfNextMonth, hydrateQuotes, isQuoteBox, isQuoteBoxId, issuerContactFilled, latestIssuer, lineAmount, money, newHeading, newLine, newQuote, newQuoteBoxId, nextQuoteNo,
+  pastClients, priceText, projectSection, qtyText, quoteCap, quoteChecks, quoteFileName, quoteTotals, quotesOfProject, roundTax, sectionTitle, sourceLineCount, taxPctOf,
+  withoutQuoteBox,
 } from './quote';
 import { duplicateProject, quoteBoxProject } from './seed';
 import { mkData, mkProject, rng } from './testkit';
@@ -173,6 +174,16 @@ describe('発行者の情報の引き継ぎ', () => {
     expect(latestIssuer([old, recent, blank]).tel).toBe('000-3333-4444');
     expect(latestIssuer([recent, old]).tel).toBe('000-3333-4444');
   });
+  it('住所・連絡先の入っている見積書を、先に使う（住所を入れる前に作った、名前だけの見積書を、あとから直しても、登録した住所・連絡先は、引き継がれる）', () => {
+    const NAME_ONLY = { name: 'きたきた', postal: '', address: '', tel: '', email: '' };
+    const withContact = mkQuote({ id: 'a', updatedAt: 300, issuer: { ...ISSUER, tel: '000-3333-4444' } });
+    const nameOnlyLater = mkQuote({ id: 'b', updatedAt: 900, issuer: NAME_ONLY });
+    expect(latestIssuer([nameOnlyLater, withContact])).toEqual(withContact.issuer);
+    // 住所・連絡先の入っている見積書が、1 つも無ければ、名前の入っている見積書のうち、最後に直したもの
+    const renamed = mkQuote({ id: 'c', updatedAt: 500, issuer: { ...NAME_ONLY, name: 'テスト工房' } });
+    expect(latestIssuer([renamed, nameOnlyLater]).name).toBe('きたきた');
+    expect(latestIssuer([renamed, mkQuote({ id: 'd', updatedAt: 100, issuer: NAME_ONLY })]).name).toBe('テスト工房');
+  });
   it('返したものを書き換えても、元の見積書は変わらない', () => {
     const q = mkQuote();
     latestIssuer([q]).name = '書き換え';
@@ -263,9 +274,17 @@ describe('案件の明細: JCOS の収支を使っている案件', () => {
       ['人件費（2026/12/06）', 1, '名', 30000],
     ]);
   });
-  it('請求する人数は、人件費の日額 ÷ 30,000 円が、きりのよい人数のときだけ。ほかは 1 名（単価は、いつも 30,000 円）', () => {
+  it('人件費の日額 ÷ 30,000 円が、きりのよい人数なら「その人数 × 30,000 円」。ほかは「1 名 × その日額」（どちらも、行の金額は、案件の人件費の日額と同じ）', () => {
     const heads = (billLaborPerDay: number) => projectSection(mkProject({ ...base, endDate: '2026-12-05', jcos: terms({ billLaborPerDay }) }), '会場')[3];
-    expect([30000, 90000, 45000, 0, 20000, -30000].map((v) => [heads(v).qty, heads(v).unitPrice])).toEqual([[1, 30000], [3, 30000], [1, 30000], [1, 30000], [1, 30000], [1, 30000]]);
+    expect([30000, 90000, 45000, 0, 20000].map((v) => [heads(v).qty, heads(v).unitPrice])).toEqual([[1, 30000], [3, 30000], [1, 45000], [1, 0], [1, 20000]]);
+    for (const v of [30000, 90000, 45000, 0, 20000, 61000]) expect(lineAmount(heads(v)), String(v)).toBe(v);
+  });
+  it('作った直後の小計は、案件の請求の条件（人件費 ＋ 材料費 ＋ 追加の請求）の合計と同じ（人件費の日額が、30,000 円の倍数でなくても）', () => {
+    for (const [labor, material] of [[45000, 12500], [30000, 10000], [0, 8000], [100000, 0]]) {
+      const t = terms({ billLaborPerDay: labor, billMaterialPerDay: material, extraBillings: [{ id: 'x1', name: '材料予備費', amount: 17000 }, { id: 'x2', name: '交通費', amount: 8000 }] });
+      const lines = projectSection(mkProject({ ...base, jcos: t }), '会場');      // 5 日
+      expect(quoteTotals({ lines }).subtotal, `${labor}/${material}`).toBe((labor + material) * 5 + 17000 + 8000);
+    }
   });
   it('予備費がいくつかあれば、合計する。会期が無ければ、人件費の行は作らない', () => {
     const t = terms({ extraBillings: [{ id: 'a', name: '予備費（材料）', amount: 10000 }, { id: 'b', name: '予備', amount: 2500 }] });
@@ -351,10 +370,14 @@ describe('新しい見積書', () => {
     q.issuer.tel = '書き換え';
     expect(prev[1].issuer.tel).toBe('000-3333-4444');
   });
-  it('明細は、上限（50 行）まで', () => {
+  it('明細は、上限（50 行）まで。入りきらなかった行の数は、作る前の行の数（sourceLineCount）から分かる（画面で知らせる）', () => {
     const long = mkProject({ id: 'pL', startDate: '2026-12-01', endDate: '2026-12-30' });   // 見出し 1 ＋ 材料費 2 ＋ 30 日 ＝ 33 行
-    const q = newQuote(ctx(), [{ project: long, venueName: '会場 1' }, { project: long, venueName: '会場 2' }]);
+    const src = [{ project: long, venueName: '会場 1' }, { project: long, venueName: '会場 2' }];
+    const q = newQuote(ctx(), src);
     expect(q.lines).toHaveLength(QUOTE_LIMITS.lines);
+    expect(sourceLineCount(src)).toBe(66);
+    expect([sourceLineCount([]), sourceLineCount([src[0]])]).toEqual([0, 33]);
+    expect(sourceLineCount([src[0]])).toBe(newQuote(ctx(), [src[0]]).lines.length);
   });
   it('空の行は、数量 1・単価 0・税率 10%。空の見出しは、見出しの行', () => {
     expect(bare([newLine()])).toEqual([{ name: '', qty: 1, unit: '', unitPrice: 0, taxPct: 10 }]);
@@ -457,7 +480,7 @@ describe('読み込みの整え（hydrateQuotes）', () => {
   it('数・長さは、上限に収める（持てる見積書の数は、置き場所ごと）', () => {
     const many = Array.from({ length: QUOTE_LIMITS.boxQuotes + 5 }, (_, i) => ({ id: `q${i}` }));
     expect(hydrateQuotes(many)).toHaveLength(QUOTE_LIMITS.quotes);
-    expect(hydrateQuotes(many, quoteCap(QUOTE_BOX_ID))).toHaveLength(QUOTE_LIMITS.boxQuotes);
+    expect(hydrateQuotes(many, quoteCap(newQuoteBoxId()))).toHaveLength(QUOTE_LIMITS.boxQuotes);
     const long = 'あ'.repeat(3000);
     const [q] = hydrateQuotes([{
       id: 'a', no: long, date: long, toName: long, toSuffix: long, delivery: long, payment: long, validUntil: long, note: long,
@@ -490,7 +513,7 @@ describe('読み込みの整え（hydrateQuotes）', () => {
     expect([inProject.length, inProject[0].lines.length]).toEqual([QUOTE_LIMITS.quotes, QUOTE_LIMITS.lines]);
     expect(bytes(inProject)).toBeGreaterThan(100 * 1024);            // 確かめる対象が、空でないこと
     expect(bytes(inProject)).toBeLessThan((1024 * 1024) / 2);
-    const inBox = hydrateQuotes(raw, quoteCap(QUOTE_BOX_ID))!;
+    const inBox = hydrateQuotes(raw, quoteCap(newQuoteBoxId()))!;
     expect(inBox).toHaveLength(QUOTE_LIMITS.boxQuotes);
     expect(bytes({ ...quoteBoxProject(), quotes: inBox })).toBeLessThan(1024 * 1024 * 0.9);
   });
@@ -498,12 +521,29 @@ describe('読み込みの整え（hydrateQuotes）', () => {
 
 // ── 6. 見積書の置き場所 ──────────────────────────────────────
 describe('見積書の入れ物（案件を使わずに作った見積書）', () => {
-  it('決まった ID の、特別な案件 1 件。持てる見積書の数は、ふつうの案件より多い', () => {
+  it('ID が、決まった頭で始まる、特別な案件。持てる見積書の数は、ふつうの案件より多い', () => {
     const box = quoteBoxProject();
-    expect([box.id, box.name]).toEqual([QUOTE_BOX_ID, QUOTE_BOX_NAME]);
+    expect(box.name).toBe(QUOTE_BOX_NAME);
+    expect(box.id.startsWith(`${QUOTE_BOX_ID}-`)).toBe(true);
     expect([isQuoteBox(box), isQuoteBox(mkProject())]).toEqual([true, false]);
-    expect([quoteCap(QUOTE_BOX_ID), quoteCap('p1')]).toEqual([QUOTE_LIMITS.boxQuotes, QUOTE_LIMITS.quotes]);
+    expect([quoteCap(box.id), quoteCap('p1')]).toEqual([QUOTE_LIMITS.boxQuotes, QUOTE_LIMITS.quotes]);
     expect(QUOTE_LIMITS.boxQuotes).toBeGreaterThan(QUOTE_LIMITS.quotes);
+  });
+  it('入れ物の ID は、作るたびに別（同じ ID で作ると、共有データで、ほかの端末の入れ物を、丸ごと置き換えてしまう）', () => {
+    const ids = Array.from({ length: 50 }, () => quoteBoxProject().id);
+    expect(new Set(ids).size).toBe(50);
+    expect(ids.every(isQuoteBoxId)).toBe(true);
+    expect(newQuoteBoxId()).not.toBe(newQuoteBoxId());
+    // 頭だけの ID も、入れ物。頭が同じでも、区切りの無い別の ID・ふつうの案件の ID は、入れ物ではない
+    expect([QUOTE_BOX_ID, `${QUOTE_BOX_ID}-abc`, `${QUOTE_BOX_ID}x`, `x-${QUOTE_BOX_ID}-abc`, 'p1', ''].map(isQuoteBoxId)).toEqual([true, true, false, false, false, false]);
+  });
+  it('入れ物が、いくつあっても、案件の画面に渡すデータからは、すべて外し、見積書の一覧には、すべての中身を並べる', () => {
+    const p1 = mkProject({ id: 'p1' });
+    const boxA = { ...quoteBoxProject(), quotes: [mkQuote({ id: 'a', updatedAt: 100 })] };
+    const boxB = { ...quoteBoxProject(), quotes: [mkQuote({ id: 'b', updatedAt: 200 })] };
+    const data = mkData({ projects: [boxA, p1, boxB] });
+    expect(withoutQuoteBox(data).projects).toEqual([p1]);
+    expect(allQuotes(data.projects).map((r) => [r.quote.id, r.holderId])).toEqual([['b', boxB.id], ['a', boxA.id]]);
   });
   it('案件の画面に渡すデータからは、外す（ほかの案件・マスタは、そのまま）。入れ物が無ければ、同じものを返す', () => {
     const p1 = mkProject({ id: 'p1' });
@@ -566,6 +606,10 @@ describe('表記', () => {
     expect(money(Number.NaN)).toBe('¥0');
     expect(qtyText(1200)).toBe('1,200');
     expect(qtyText(1.5)).toBe('1.5');
+  });
+  it('単価: 円未満のある単価は、入れたとおり（丸めない）。ほかは、金額と同じ表記', () => {
+    expect([priceText(30000), priceText(-5000), priceText(0), priceText(Number.NaN)]).toEqual(['¥30,000', '¥-5,000', '¥0', '¥0']);
+    expect([priceText(12.5), priceText(1234.75), priceText(-0.5)]).toEqual(['¥12.5', '¥1,234.75', '¥-0.5']);
   });
   it('初めの値（オーナーの指示）: 発行者・外税 10%・人件費 30,000 円・支払条件・7 桁の番号', () => {
     expect(QUOTE_DEFAULTS).toMatchObject({ issuerName: 'きたきた', taxPct: 10, laborUnitPrice: 30000, payment: '月末締め翌月末払い', noDigits: 7, toSuffix: '御中' });

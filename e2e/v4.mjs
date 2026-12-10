@@ -3493,7 +3493,7 @@ add('M3', '明細を、足す・直す・並べ替える・消すと、金額と
   eq(await quoteTotalsNow(page), [['小計（税抜）', 0], ['消費税（10%対象 ¥0）', 0], ['合計（税込）', 0]], '明細が無いときの合計');
 });
 
-add('M4', 'スマホ幅: 「PDF を出力」で、見積書の PDF（A4 縦）を保存できる。保存名は「見積書_取引先_見積番号.pdf」。出力すると「出力済み」になり、あとで直すと「出力のあとで、変更があります」に変わる。保存用の URL は、3 秒たっても破棄されていない。明細が多いと、次のページに続き、PDF も、同じページ数になる', async ({ page }) => {
+add('M4', 'スマホ幅: 「PDF を出力」で、見積書の PDF（A4 縦）を保存できる。保存名は「見積書_取引先_見積番号.pdf」。出力すると「出力済み」になり、あとで直すと「出力のあとで、変更があります」に変わる。保存用の URL は、3 秒たっても破棄されていない。明細が多いと、次のページに続き、PDF も、同じページ数になる。出力済みの、いちばん新しい番号の見積書を消すときは、次の見積書の番号が戻ることを、確認の窓で知らせる', async ({ page, dialogs }) => {
   await setup(page);
   await quoteNew(page);
   await tid(page, 'quote-toName').fill('架空商事株式会社');
@@ -3534,9 +3534,16 @@ add('M4', 'スマホ幅: 「PDF を出力」で、見積書の PDF（A4 縦）�
   const bytes2 = await saved(dl2);
   eq(pdfShape(bytes2), { head: '%PDF-', pages: 2, boxes: ['0 0 595.28 841.89'], images: ['2100x2970'] }, 'PDF の形（下見と同じページ数）');
   ok(/^出力済み（/.test(await tid(page, 'quote-state').innerText()), '出力し直すと、また「出力済み」');
+  // 出力済みの、いちばん新しい番号の見積書を消すと、次に作る見積書が、同じ番号になる → 削除の確認の窓で、知らせる
+  dialogs.confirm = false;
+  await tid(page, 'quote-del').evaluate((b) => b.click());
+  const warn = dialogs.log.filter((d) => d.type === 'confirm' && d.message.includes('を削除します')).pop()?.message ?? '';
+  ok(warn.includes('PDF を出力済みです') && warn.includes('次に作る見積書の番号が「0000001」に戻り'), `出力済みの見積書の、削除の確認の窓: ${warn.replace(/\n/g, ' ')}`);
+  eq(await tid(page, 'quote-editor').count(), 1, '削除を取りやめたあと（編集の画面のまま）');
+  dialogs.confirm = true;
 }, { ...phone, init: TRACK_BLOBS });
 
-add('M5', '案件を使わずに、見積書を作れる（「見積書」のタブ →「＋ 見積書を作る」→「案件を使わずに作る」）。見積番号は、打った番号の続きになる。取引先・発行者の情報は、次に作る見積書に入る（取引先は、これまでのものから、選んで入れることもできる）。複製は、新しい番号・未出力で作る。削除は、確認してから。読み込み直しても、入れた内容は残る。案件を使わずに作った見積書は、案件の一覧には出ない', async ({ page, dialogs }) => {
+add('M5', '案件を使わずに、見積書を作れる（「見積書」のタブ →「＋ 見積書を作る」→「案件を使わずに作る」）。見積番号は、打った番号の続きになる。取引先・発行者の情報は、次に作る見積書に入る（取引先は、これまでのものから、選んで入れることもできる）。複製は、新しい番号・未出力で作る。削除は、確認してから。読み込み直しても、入れた内容は残る。案件を使わずに作った見積書は、案件の一覧には出ない。続けて作っても・複製しても、見積書の入れ物は、増えない', async ({ page, dialogs }) => {
   await loadSample(page);
   await tab(page, '見積書');
   await page.waitForSelector('[data-testid="quote-list"]');
@@ -3591,7 +3598,7 @@ add('M5', '案件を使わずに、見積書を作れる（「見積書」のタ
   const openable = page.locator('.grid tbody tr').filter({ has: page.getByRole('button', { name: '開く', exact: true }) });
   eq([await openable.count(), (await page.locator('body').innerText()).includes('見積書（案件なし）'), await tid(page, 'home-quote-list').innerText()], [2, false, '見積書の一覧（2 件）'], '案件の一覧（見積書の入れ物は、出ない）');
   const stored = await until(() => appData(page), (d) => d.projects.filter((p) => (p.quotes ?? []).length === 1).length === 2 && d.projects.some((p) => (p.quotes ?? [])[0]?.toName === 'サンプル商事株式会社'));
-  eq(stored.projects.map((p) => [p.id === 'kkl-quote-box' ? '見積書の入れ物' : p.name, (p.quotes ?? []).length]).sort(), [['ikyu', 0], ['ikyu（デモ）', 1], ['見積書の入れ物', 1]], '保存したデータの中の、見積書の置き場所');
+  eq(stored.projects.map((p) => [p.id.startsWith('kkl-quote-box-') ? '見積書の入れ物' : p.name, (p.quotes ?? []).length]).sort(), [['ikyu', 0], ['ikyu（デモ）', 1], ['見積書の入れ物', 1]], '保存したデータの中の、見積書の置き場所');
   // 読み込み直しても、残っている。一覧は、番号の新しいものが上
   await page.reload();
   await page.waitForSelector('text=案件一覧');
@@ -3608,6 +3615,8 @@ add('M5', '案件を使わずに、見積書を作れる（「見積書」のタ
   eq([await v('no'), await v('toName'), await v('date'), await tid(page, 'quote-state').innerText()], ['0000122', '架空商事株式会社', today, '未出力'], '複製（番号・取引先・見積日・状態）');
   eq(await quoteLines(page), [['ワークショップ運営一式', '1', '式', '80000', 80000]], '複製の明細');
   eq(await tid(page, 'quote-client').locator('option').allTextContents(), ['選んで入れる…', 'サンプル商事株式会社 様', '架空商事株式会社 御中'], '複製の「これまでの取引先」の候補（最後に直したものが先）');
+  const boxesNow = (d) => d.projects.filter((p) => p.id.startsWith('kkl-quote-box-')).map((p) => (p.quotes ?? []).length);
+  eq(boxesNow(await until(() => appData(page), (d) => boxesNow(d).join() === '2')), [2], '複製のあとの、見積書の入れ物（空きのある入れ物に足す。入れ物は、増えない）');
   // 削除: 取りやめると残る ／ 進めると消えて、一覧に戻る
   dialogs.confirm = false;
   await tid(page, 'quote-del').click();
@@ -3618,6 +3627,7 @@ add('M5', '案件を使わずに、見積書を作れる（「見積書」のタ
   eq((await cardTexts()).map((c) => c[1].split('・')[1]), ['No. 0000121', 'No. 0000120'], '削除したあとの一覧');
   const asked = dialogs.log.filter((d) => d.type === 'confirm' && d.message.includes('を削除します'));
   ok(asked.length === 2 && asked[0].message.includes('見積書「ワークショップ運営一式」（0000122）を削除します'), `削除の確認の窓: ${asked.map((d) => d.message.split('\n')[0]).join(' ／ ')}`);
+  ok(asked.every((d) => !d.message.includes('出力済みです')), '出力していない見積書の削除では、番号の注意は出さない');
   // 案件の「見積書」のシートには、その案件の見積書だけが出る
   await tab(page, '案件');
   await openProject(page, '12/5');
@@ -3662,7 +3672,7 @@ add('M6', '見積書は、収支に入らない・案件の複製には付いて
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'バックアップを保存（JSON）' }).click()]);
   const file = await saved(dl);
   const json = JSON.parse(file.toString('utf8'));
-  const own = json.projects.find((p) => p.name === 'ikyu'), box = json.projects.find((p) => p.id === 'kkl-quote-box');
+  const own = json.projects.find((p) => p.name === 'ikyu'), box = json.projects.find((p) => p.id.startsWith('kkl-quote-box-'));
   eq([json.projects.length, own?.quotes.length, own?.quotes[0].toName, own?.quotes[0].lines[0].kind, own?.quotes[0].lines[1].unitPrice], [4, 1, '架空商事株式会社', 'heading', 987654], 'バックアップの中の、案件の見積書');
   eq([box?.name, box?.quotes.length, box?.quotes[0].lines[0].name, box?.quotes[0].lines[0].unitPrice], ['見積書（案件なし）', 1, 'オプション一式', 12345], 'バックアップの中の、案件を使わずに作った見積書');
   await page.getByRole('button', { name: 'サンプルデータを読み込む' }).click();
@@ -3686,7 +3696,7 @@ add('M6', '見積書は、収支に入らない・案件の複製には付いて
   eq(await headProfit(page), '利益 ¥66,850', '復元したあとの、利益の表示');
 });
 
-add('M7', 'いくつかの案件（会場・会期）を選ぶと、1 枚の見積書にまとめる。明細は、選んだ順に、会期と会場の見出しごとに並ぶ。納期の初めの値は、いちばん早い会期の初日。まとめた見積書は、選んだどの案件の「見積書」のシートにも出て、どちらから直しても、同じ 1 枚', async ({ page }) => {
+add('M7', 'いくつかの案件（会場・会期）を選ぶと、1 枚の見積書にまとめる。明細は、選んだ順に、会期と会場の見出しごとに並ぶ。納期の初めの値は、いちばん早い会期の初日。まとめた見積書は、選んだどの案件の「見積書」のシートにも出て、どちらから直しても、同じ 1 枚。明細が上限（50 行）を超えるときは、入りきらなかった行の数を知らせる。見積書を置いている案件を消すときは、見積書も消えることを、確認の窓で知らせる', async ({ page, dialogs }) => {
   await loadSample(page);
   await tid(page, 'home-quote-new').click();
   await page.waitForSelector('[data-testid="quote-new-panel"]');
@@ -3723,6 +3733,30 @@ add('M7', 'いくつかの案件（会場・会期）を選ぶと、1 枚の見�
   eq(await tid(page, 'home-quote-list').count(), 0, '案件を開いているあいだ、最初の画面の入口は出ない');
   await back(page);
   eq(await tid(page, 'home-quote-list').innerText(), '見積書の一覧（1 件）', '最初の画面の、見積書の数（まとめた見積書は、1 件）');
+  // 明細が、上限（50 行）を超えるときは、黙って落とさずに、入りきらなかった行の数を知らせる
+  // （ikyu の会期を、11/13〜1/5 の 54 日にする: 見出し 1 ＋ 材料費 2 ＋ 人件費 54 ＝ 57 行 → 7 行が、入りきらない）
+  await openProject(page);
+  await sheet(page, '基本情報');
+  await kv(page, '終了日').fill('2027-01-05');
+  await back(page);
+  await tid(page, 'home-quote-new').click();
+  await page.waitForSelector('[data-testid="quote-new-panel"]');
+  await quotePick(page, '11/13').check();
+  let n = dialogs.log.length;
+  await tid(page, 'quote-new-from').click();
+  await page.waitForSelector('[data-testid="quote-editor"]');
+  const dropped = await until(() => dialogs.log[n], (d) => !!d);
+  ok(dropped.type === 'alert' && dropped.message.includes('明細は、50 行までです。入りきらなかった 7 行は、入っていません'), `上限を超えたときの知らせ: ${dropped.message.replace(/\n/g, ' ')}`);
+  eq(await page.locator('[data-testid="quote-lines"] tbody tr').count(), 50, '上限を超えたときの、表の行数');
+  // 見積書を置いている案件を消すとき: 確認の窓で、見積書も消えることを知らせる（取りやめると、残る）
+  await tab(page, '案件');
+  n = dialogs.log.length;
+  dialogs.confirm = false;
+  await page.locator('.grid tbody tr', { hasText: '11/13' }).first().locator('button[title="削除"]').click();
+  const ask = await until(() => dialogs.log[n], (d) => !!d);
+  ok(ask.type === 'confirm' && ask.message.includes('この案件に置いている見積書 1 件も、一緒に消えます'), `見積書を置いている案件の、削除の確認の窓: ${ask.message.replace(/\n/g, ' ')}`);
+  eq(await tid(page, 'home-quote-list').innerText(), '見積書の一覧（2 件）', '取りやめたあとの、見積書の数');
+  dialogs.confirm = true;
 });
 
 // ── 実行 ────────────────────────────────────────────────────

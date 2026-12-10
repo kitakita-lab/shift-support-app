@@ -247,17 +247,66 @@ describe('書面に出る内容（添付の書式と同じ項目）', () => {
     expect(texts).toContain('上記には、設営・撤去の費用を含みます。');
     expect(texts).toContain('会期が変わるときは、あらためてお見積りいたします。');
   });
-  it('桁の多い金額・長い取引先は、枠の幅に詰めて収める（はみ出さない）', () => {
-    const doc = buildQuoteDoc(mkQuote({ lines: [L('大きな金額', 99999, 9999999)], toName: '漢'.repeat(QUOTE_LIMITS.toName) }));
+  it('桁の多い金額は、枠の幅に詰めて収める（はみ出さない）', () => {
+    const doc = buildQuoteDoc(mkQuote({ lines: [L('大きな金額', 99999, 9999999)] }));
     // 表・合計のマスの金額（999,989,900,001 円・税込 1,099,988,890,001 円）は、マスの幅に詰める。お見積り金額（大きい文字）は、枠が広いので、そのまま入る
     const cells = doc.pages[0].texts.filter((t) => t.size === 30 && (t.text.includes('999,989,900,001') || t.text.includes('1,099,988,890,001')));
     expect(cells).toHaveLength(4);   // 明細の金額・10% 対象の金額（税抜）・小計・合計
     for (const t of cells) expect(t.fit, t.text).toBeGreaterThan(0);
-    // 長い取引先は、2 行まで（入らない分は「…」）
-    const to = doc.pages[0].texts.filter((t) => t.size === 46);
-    expect(to).toHaveLength(2);
-    expect(to[1].text.endsWith('…')).toBe(true);
     expectInside(doc.pages, '桁の多い金額');
+  });
+  it('円未満のある単価は、入れたとおりに出す（丸めた単価を出すと、数量 × 単価が、金額と合わない）', () => {
+    const texts = all(mkQuote({ lines: [L('見本のシール', 100, 12.5, '枚')] }));
+    for (const want of ['¥12.5', '¥1,250', '¥125', '¥1,375']) expect(texts, want).toContain(want);
+    expect(texts).not.toContain('¥13');
+  });
+  it('長い取引先は、途中で切らない（敬称まで出す）: 2 行までは、大きい字。それより長ければ、字を小さくして、行を増やす', () => {
+    const squash = (s: string) => s.replace(/\s/g, '');
+    const two = 'サンプル商事株式会社 架空事業本部 見本営業部';
+    const p2 = buildQuoteDoc(mkQuote({ toName: two })).pages[0];
+    const big = p2.texts.filter((t) => t.size === 46);
+    expect(big).toHaveLength(2);
+    expect(squash(big.map((t) => t.text).join(''))).toBe(squash(`${two}御中`));
+    const long = '漢'.repeat(QUOTE_LIMITS.toName);
+    const p3 = buildQuoteDoc(mkQuote({ toName: long, toSuffix: '御中' })).pages[0];
+    expect(p3.texts.filter((t) => t.size === 46)).toHaveLength(0);
+    const small = p3.texts.filter((t) => t.size === 36);
+    expect(small.length).toBeGreaterThan(2);
+    expect(squash(small.map((t) => t.text).join(''))).toBe(`${long}御中`);
+    // 取引先は、「下記の通り…」の行より上に収まる
+    expect(Math.max(...small.map((t) => t.y))).toBeLessThan(yOf(p3, '下記の通り、お見積り申し上げます。') - 30);
+    for (const p of [p2, p3]) expect(p.texts.some((t) => t.text.includes('…'))).toBe(false);
+    expectInside([p2, p3], '長い取引先');
+  });
+  it('発行者の住所・電話・メールは、途中で切らない: 1 行を少し超えるだけなら、字を詰めて 1 行に。長ければ、折り返す', () => {
+    const squash = (s: string) => s.replace(/\s/g, '');
+    const email = 'workshop-reception.desk@example.co.jp';      // 値の欄（幅 590）を、少し超える長さ
+    expect(textWidth(email, 30)).toBeGreaterThan(590);
+    expect(textWidth(email, 30)).toBeLessThanOrEqual(590 * 1.3);
+    const address = '架空県架空市見本町大字サンプル 1234 番地 5 架空ビルディング 6 階 607 号室';
+    const page = buildQuoteDoc(mkQuote({ issuer: { name: 'きたきた', postal: '000-0000', address, tel: '000-0000-0000', email } })).pages[0];
+    const mail = page.texts.filter((t) => t.text === email);
+    expect(mail.map((t) => t.fit)).toEqual([590]);
+    const addr = page.texts.filter((t) => t.x === mail[0].x && t.y >= yOf(page, '住所：') && t.y < yOf(page, '電話：')).map((t) => t.text);
+    expect(addr.length).toBeGreaterThan(1);
+    expect(squash(addr.join(''))).toBe(squash(address));
+    expect(page.texts.some((t) => t.text.includes('…'))).toBe(false);
+    // ふつうの長さなら、明細の表の位置は、添付の書式のまま（発行者の情報が、空でも、入っていても、同じ）
+    expect(yOf(page, '内容')).toBe(yOf(buildQuoteDoc(mkQuote({ issuer: NO_ISSUER })).pages[0], '内容'));
+    expectInside([page], '長い連絡先');
+  });
+  it('上限いっぱいの長さの、発行者の情報: どの文字も欠けない。発行者の欄が伸びた分だけ、明細の表が下がる', () => {
+    const M = QUOTE_LIMITS;
+    // 書式の見出し・ほかの項目に、出てこない文字で埋める
+    const issuer = { name: '甲'.repeat(M.issuer), postal: 'p'.repeat(M.issuer), address: '乙'.repeat(M.address), tel: 't'.repeat(M.issuer), email: 'm'.repeat(M.issuer) };
+    const page = buildQuoteDoc(mkQuote({ issuer })).pages[0];
+    const count = (ch: string) => page.texts.reduce((n, t) => n + (t.text.split(ch).length - 1), 0);
+    expect([count('甲'), count('p'), count('乙'), count('t'), count('m')]).toEqual([M.issuer, M.issuer, M.address, M.issuer, M.issuer]);
+    expect(page.texts.some((t) => t.text.includes('…'))).toBe(false);
+    const issuerBottom = Math.max(...page.texts.filter((t) => t.text.includes('m')).map((t) => t.y));
+    expect(yOf(page, '内容')).toBeGreaterThan(issuerBottom + 30);
+    expect(yOf(page, '内容')).toBeGreaterThan(yOf(buildQuoteDoc(mkQuote()).pages[0], '内容'));
+    expectInside([page], '上限いっぱいの発行者');
   });
 });
 

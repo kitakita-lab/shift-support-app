@@ -4,13 +4,14 @@
 //   - 一覧: すべての見積書（最初の画面の「見積書」）／その案件の見積書（案件の「見積書」シート）。作る・開く・複製・削除
 //   - 作る: 案件（会場・会期）を選んで作る（いくつか選ぶと、1 枚にまとめる）／案件を使わずに作る
 //   - 編集: 取引先・日付／明細（税率は、行ごと）／合計／備考／発行者の情報／書面の下見（PDF は、下見のまま出る）
-// 見積書は、案件の中に持つ（Project.quotes）。案件を使わずに作ったものは、見積書の入れ物（domain/quote.ts の QUOTE_BOX_ID）に持つ。
+// 見積書は、案件の中に持つ（Project.quotes）。案件を使わずに作ったものは、見積書の入れ物（domain/quote.ts の isQuoteBox）に持つ。
 // 内部の収支（試算・JCOS の収支）とは、別のもの。ここで入れた金額は、収支の計算には使わない。
 // この画面に出すのも、見積書に入っている項目だけ（原価・粗利・実際に配置した人数は、読まない・出さない）。
 import { ReactNode, useMemo, useRef, useState } from 'react';
 import {
-  QUOTE_BOX_ID, QUOTE_LIMITS, QuoteClient, QuoteRef, QuoteSource, TO_SUFFIXES, addSection, allQuotes, dateSlash, duplicateQuote, editedAfterIssue, isQuoteBox,
-  issuerContactFilled, lineAmount, money, newHeading, newLine, newQuote, pastClients, quoteCap, quoteChecks, quoteFileName, quoteTotals, quotesOfProject, taxPctOf,
+  QUOTE_LIMITS, QuoteClient, QuoteRef, QuoteSource, TO_SUFFIXES, addSection, allQuotes, dateSlash, duplicateQuote, editedAfterIssue, isQuoteBox,
+  issuerContactFilled, lineAmount, money, newHeading, newLine, newQuote, nextQuoteNo, pastClients, quoteCap, quoteChecks, quoteFileName, quoteTotals, quotesOfProject,
+  sourceLineCount, taxPctOf,
 } from '../domain/quote';
 import { buildQuoteDoc } from '../domain/quoteDoc';
 import { quoteBoxProject } from '../domain/seed';
@@ -76,32 +77,59 @@ export default function QuoteView({ data, projectId, addProject, updateProject, 
   const projectLabel = (p: Project) => `${venueName(p) || '会場未選択'}（${periodText(p.startDate, p.endDate) || '会期未入力'}）${p.name ? `・${p.name}` : ''}`;
   const ctx = () => ({ today: localDate(), now: Date.now(), quotes: refs.map((r) => r.quote) });
 
-  /** 見積書を、置き場所（案件・見積書の入れ物）に足して、開く。置き場所がいっぱいなら、足さない */
-  const put = (holderId: string, q: Quote) => {
-    const holder = data.projects.find((p) => p.id === holderId);
-    const cap = quoteCap(holderId);
-    if ((holder?.quotes ?? []).length >= cap) {
-      window.alert(holderId === QUOTE_BOX_ID
-        ? `案件を使わずに作った見積書は、${cap} 件までです。使わないものを削除してから、もう一度お試しください。`
-        : `見積書は、1 つの案件に ${cap} 件までです。使わないものを削除してから、もう一度お試しください。`);
-      return;
+  /**
+   * 見積書を、置き場所に足して、開く。holderId ＝ 置く案件の ID。null ＝ 案件を使わない（見積書の入れ物に置く）。足せたら true。
+   *   - 案件: いっぱい（quoteCap）なら、足さない
+   *   - 見積書の入れ物: 空きのある入れ物に足す。無ければ、新しい入れ物を作る。入れ物の ID は、入れ物ごとに別なので、
+   *     入れ物がまだ届いていない端末（圏外・つないだ直後）で作っても、ほかの端末で作った入れ物を、上書きしない
+   */
+  const put = (holderId: string | null, q: Quote): boolean => {
+    const add = (id: string) => updateProject(id, (p) => ({ ...p, quotes: [...(p.quotes ?? []), q] }));
+    let at: string;
+    if (holderId === null) {
+      const box = data.projects.find((p) => isQuoteBox(p) && (p.quotes ?? []).length < quoteCap(p.id));
+      if (box) {
+        at = box.id;
+        add(at);
+      } else {
+        const fresh = { ...quoteBoxProject(), quotes: [q] };
+        at = fresh.id;
+        addProject(fresh);
+      }
+    } else {
+      const holder = data.projects.find((p) => p.id === holderId);
+      if (!holder) return false;
+      const cap = quoteCap(holderId);
+      if ((holder.quotes ?? []).length >= cap) {
+        window.alert(`見積書は、1 つの案件に ${cap} 件までです。使わないものを削除してから、もう一度お試しください。`);
+        return false;
+      }
+      at = holderId;
+      add(at);
     }
-    // 見積書の入れ物は、初めて使うときに作る
-    if (!holder && holderId === QUOTE_BOX_ID) addProject({ ...quoteBoxProject(), quotes: [q] });
-    else if (holder) updateProject(holderId, (p) => ({ ...p, quotes: [...(p.quotes ?? []), q] }));
-    else return;
-    setOpen({ holderId, id: q.id });
+    setOpen({ holderId: at, id: q.id });
     setCreating(false);
     setPicked([]);
+    return true;
   };
   /** 選んだ案件から作る（1 件目の案件に置く）。選ばなければ、案件を使わない、空の見積書 */
   const create = (ids: string[]) => {
     const src = ids.map((id) => projects.find((p) => p.id === id)).filter((p): p is Project => !!p).map(source);
-    put(src[0]?.project.id ?? QUOTE_BOX_ID, newQuote(ctx(), src));
+    // 明細は、上限（QUOTE_LIMITS.lines）まで。入りきらなかった行があれば、黙って落とさずに、知らせる
+    const dropped = sourceLineCount(src) - QUOTE_LIMITS.lines;
+    if (put(src[0]?.project.id ?? null, newQuote(ctx(), src)) && dropped > 0) {
+      window.alert(`明細は、${QUOTE_LIMITS.lines} 行までです。入りきらなかった ${dropped} 行は、入っていません。\n会場・会期を分けて、別の見積書にしてください（入った分は、そのまま使えます）。`);
+    }
   };
-  const dup = (r: QuoteRef) => put(r.holderId, duplicateQuote(r.quote, ctx()));
+  // 複製は、元と同じ置き場所に置く（案件を使わない見積書は、空きのある入れ物に）
+  const dup = (r: QuoteRef) => put(isQuoteBox({ id: r.holderId }) ? null : r.holderId, duplicateQuote(r.quote, ctx()));
   const del = (r: QuoteRef) => {
-    if (!window.confirm(`見積書「${quoteLabel(r.quote)}」${r.quote.no ? `（${r.quote.no}）` : ''}を削除します。よろしいですか？\n（出力済みの PDF は、消えません）`)) return;
+    // 見積番号は、残っている見積書の、いちばん大きい番号の続き。出力済みで、いちばん大きい番号の見積書を消すと、次に作る見積書が、同じ番号になる
+    const rest = nextQuoteNo(refs.filter((x) => x.quote.id !== r.quote.id).map((x) => x.quote));
+    const reuse = r.quote.issuedAt !== undefined && rest !== nextQuoteNo(refs.map((x) => x.quote))
+      ? `\n\n※ この見積書は、PDF を出力済みです。削除すると、次に作る見積書の番号が「${rest}」に戻り、出力済みの番号と重なることがあります（番号は、見積書ごとに直せます）。`
+      : '';
+    if (!window.confirm(`見積書「${quoteLabel(r.quote)}」${r.quote.no ? `（${r.quote.no}）` : ''}を削除します。よろしいですか？\n（出力済みの PDF は、消えません）${reuse}`)) return;
     updateProject(r.holderId, (p) => ({ ...p, quotes: (p.quotes ?? []).filter((x) => x.id !== r.quote.id) }));
     setOpen(null);
   };
@@ -236,10 +264,15 @@ function QuoteEditor({ quote: q, clients, sections, onAddSection, onPatch, onBac
   const addLine = (make: () => QuoteLine) => edit((x) => (x.lines.length >= QUOTE_LIMITS.lines ? x : { ...x, lines: [...x.lines, make()] }));
   const full = q.lines.length >= QUOTE_LIMITS.lines;
 
+  /** いまの「最後に直した日時」（PDF を作っている間に、内容を直したかを、見分ける） */
+  const latest = useRef(q.updatedAt);
+  latest.current = q.updatedAt;
+
   const exportPdf = async () => {
     const svgs = Array.from(previewRef.current?.querySelectorAll<SVGSVGElement>('svg.quote-page') ?? []);
     if (busy || svgs.length === 0) return;
     setBusy(true);
+    const stamp = q.updatedAt;
     // 出力するのは、押した時点の内容（書面は、svgPagesToPdf が、初めに写し取る）。出力の日時も、押した時点にする
     // （PDF を作っている間に直した分は、「出力のあとで、変更があります」になる）。
     // 「最後に直した日時」が、この端末の時計より先（時計の進んだ、ほかの端末で直した）でも、出力の直後は「出力済み」になるよう、大きいほうを取る
@@ -250,7 +283,8 @@ function QuoteEditor({ quote: q, clients, sections, onAddSection, onPatch, onBac
       downloadBlob(blob, name);
       // 出力した日時を覚える（内容は変えない＝「最後に直した日時」は、動かさない）
       onPatch((x) => ({ ...x, issuedAt: at }), false);
-      setExported({ name, blob, shareable: canShareFile(blob, name) });
+      // PDF を作っている間に内容を直したときは、直す前のファイルを「共有」に出さない（ダウンロードは、押した時点の内容で、済んでいる）
+      if (latest.current === stamp) setExported({ name, blob, shareable: canShareFile(blob, name) });
     } catch (err) {
       window.alert(err instanceof Error && err.message !== '配置図の画像化に失敗しました' ? err.message : 'PDF の出力に失敗しました。もう一度お試しください。');
     } finally {
