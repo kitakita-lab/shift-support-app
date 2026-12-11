@@ -31,7 +31,7 @@
 //   文字の向き・大きさは、パーツの傾きとは別に決められる。案件名・会期を、この画面から直せる（基本情報と同じデータ）
 // - 版の表示と PDF 出力は、図の内容の指紋（domain/figure.ts）で決める。出力後に、エディタの外（案件名・会場名・会期・
 //   パーツマスタ）で図が変わった場合は、次の版（未出力）として表示し、次に出力した時点でその版として記録する（作業ログ D-21）
-import { ChangeEvent, KeyboardEvent, MutableRefObject, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { CSSProperties, ChangeEvent, KeyboardEvent, MutableRefObject, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { countParts } from '../domain/calc';
 import { FigureContext, Fingerprint, IMG_TOTAL_MAX, SECTION_LABEL, figureBg, figureModel, figureState, fingerprint, imagesSize, issue, pdfFileName, pngFileName } from '../domain/figure';
 import {
@@ -147,6 +147,8 @@ const MOUSE_SLOP = 4;
 const AXIS_RATIO = 0.25;
 /** 図を縦に並べる幅（狭い画面）。この幅では、選んだものへの操作を、画面の下に固定して出す（app.css の並び替えと同じ幅） */
 const COMPACT = '(max-width: 900px)';
+/** スマホの幅で、図を 1 画面に収めるために狭めるときの、いちばん狭い幅（図の欄の幅に対する割合） */
+const FIG_MIN_SHARE = 0.6;
 /** 指で触れる端末か（大きさを変えるつまみの、触れる範囲を広げる） */
 const COARSE = '(pointer: coarse)';
 /** マウスの左ボタン・指・ペン（右クリックなどでは、図の操作を始めない。離した合図が届かずに、操作が残るのを避ける） */
@@ -373,6 +375,28 @@ export default function LayoutEditor({
     const hit = (coarse ? 22 : 12) * px;
     return { r: (coarse ? 9 : 6) * px, hit, off: hit / Math.SQRT2 };
   }, [vb.w, svgWidth, coarse]);
+  // スマホの幅: 「追加」の欄・拡大縮小・図の全体を、1 画面に収める（Version 6.6）。「追加」の欄に図形の行を足したぶん・縦に長い図（A4 縦など）でも、
+  // 図の下端が、下のタブに隠れないように、図の幅を狭めて、高さを収める（図そのものを小さくするので、押した位置と図面の位置は、ずれない）。狭めすぎない（幅の 6 割まで）
+  const [figW, setFigW] = useState<number | null>(null);
+  const figRatio = vb.w / vb.h;
+  useLayoutEffect(() => {
+    const fit = () => {
+      const svg = svgRef.current, el = canvasRef.current;
+      let next: number | null = null;
+      if (compact && svg && el && figRatio > 0) {
+        const above = svg.getBoundingClientRect().top - el.getBoundingClientRect().top;      // 図の上にあるもの（「追加」の欄・拡大縮小）の高さ
+        const tabs = document.querySelector('.sheettabs')?.getBoundingClientRect();
+        const below = tabs && tabs.top > window.innerHeight / 2 ? window.innerHeight - tabs.top : 0;   // 画面の下に固定されたタブ
+        const room = window.innerHeight - stickyBottom() - 2 - above - below - 1;
+        const w = Math.floor(Math.max(el.clientWidth * FIG_MIN_SHARE, room * figRatio));
+        if (w < el.clientWidth) next = w;
+      }
+      setFigW((cur) => (cur === next ? cur : next));
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  });
   // スマホの幅で、案件のレイアウトを開いたら、図（の上の「追加」の欄）を、画面の上端に合わせる（図を、すぐに見える所に。
   // それまでは、案件の見出し・ツールバーの下にあって、開くたびに、図まで送る必要があった）。上に固定している見出し・帯の下に合わせる。
   // 開く前の画面（案件の一覧・基本情報）を、下まで送っていた場合も、同じ位置に合わせる（送った位置が残って、図が、画面の上に隠れないように）
@@ -966,7 +990,7 @@ export default function LayoutEditor({
       // 会場情報は、いまの行に足す（同じ内容の行は足さない。いまの行は、消さない）
       const incoming = now.facts ? factsFromFile(res.file) : [];
       const added = now.facts ? mergeFacts(now.facts, incoming).length - now.facts.length : 0;
-      const extra = [n.zones + n.items > 0 ? `ファイルにある区画・動線・この案件だけの図形とテキストと画像・パーツ（${n.zones + n.items} 個）は、雛形には入れません。` : '',
+      const extra = [n.zones + n.items > 0 ? `ファイルにある区画・動線・パーツ・案件ごとの図形（${n.zones + n.items} 個）は、雛形には入れません。` : '',
         added > 0 ? `ファイルの会場情報 ${added} 件を、いまの会場情報に足します（いまの行は消しません）。足した会場情報は「元に戻す」では戻りません。不要なら、下の「会場情報」の表で消してください。` : '',
       ].filter(Boolean).join('\n');
       if (!window.confirm(`${from}ファイルを、会場「${venueName || '（名称未設定）'}」の雛形として読み込みます。\nいまの雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）は、ファイルの内容に置き換わります。会場名・会場費・別名は変わりません。${extra ? `\n\n${extra}` : ''}${mapNote}\n\nよろしいですか？（雛形は「元に戻す」で戻せます）`)) return;
@@ -1750,12 +1774,6 @@ export default function LayoutEditor({
             : <button onClick={() => commit(rotateItem(layout, selItem.id, partTypes))} data-testid="bar-rotate" aria-label="選んだパーツを 90° 回す">⟳ 回転</button>
         )}
         <button onClick={turn45} data-testid="bar-turn45" aria-label="選んだものを 45° 傾ける">45°</button>
-        {(selItem || selFree) && (
-          <>
-            <button onClick={() => flip('x')} disabled={!canFlip('x')} data-testid="bar-flip-x" aria-label="選んだものを、左右に反転する">左右反転</button>
-            <button onClick={() => flip('y')} disabled={!canFlip('y')} data-testid="bar-flip-y" aria-label="選んだものを、上下に反転する">上下反転</button>
-          </>
-        )}
         <button onClick={duplicate} data-testid="bar-duplicate" aria-label="選んだものを、もう 1 つ作る">複製</button>
         {/* 選択枠のとおりに消す（グループを選んでいれば、グループごと。Delete キーと同じ。1 台だけ消すのは、「選択中」の欄の「この 1 台を削除」） */}
         <button onClick={() => { if (sel.type !== 'bg') commit(sel.type === 'item' ? removeItems(layout, sel.ids) : removeEnv(layout, sel.id)); }} data-testid="bar-delete" aria-label={selGroup ? '選んだグループを消す' : '選んだものを消す'}>{selGroup ? 'グループ削除' : '削除'}</button>
@@ -1764,6 +1782,14 @@ export default function LayoutEditor({
         <button onClick={() => nudge(0, -1)} data-testid="bar-up" aria-label={`${step}cm 上へ`}>↑</button>
         <button onClick={() => nudge(0, 1)} data-testid="bar-down" aria-label={`${step}cm 下へ`}>↓</button>
         <button onClick={() => nudge(1, 0)} data-testid="bar-right" aria-label={`${step}cm 右へ`}>→</button>
+        {/* 反転（Version 6.6）: 回転・複製・削除・微調整より、使う回数が少ないので、その後ろ（帯を、横に送った先）に置く。回転・複製・削除は、送らなくても押せるまま */}
+        {(selItem || selFree) && (
+          <>
+            <span className="selbar__sep" aria-hidden="true" />
+            <button onClick={() => flip('x')} disabled={!canFlip('x')} data-testid="bar-flip-x" aria-label="選んだものを、左右に反転する">左右反転</button>
+            <button onClick={() => flip('y')} disabled={!canFlip('y')} data-testid="bar-flip-y" aria-label="選んだものを、上下に反転する">上下反転</button>
+          </>
+        )}
         <span className="selbar__sep" aria-hidden="true" />
         <button onClick={toSelPanel} data-testid="bar-detail" aria-label="数値・名前の欄へ">数値・名前</button>
         <button onClick={() => setSel(null)} data-testid="bar-close" aria-label="選ぶのをやめる">✕</button>
@@ -2033,7 +2059,7 @@ export default function LayoutEditor({
           </div>
         </aside>
 
-        <div className="editor__canvas" ref={canvasRef} onPointerDownCapture={onCanvasDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
+        <div className="editor__canvas" ref={canvasRef} style={figW ? ({ '--fig-w': `${figW}px` } as CSSProperties) : undefined} onPointerDownCapture={onCanvasDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
           {layoutWarnings.length > 0 && (
             <ul className="warnlist">{layoutWarnings.map((w, i) => <li key={i} className={`warnlist__${w.severity}`}>⚠ {w.message}</li>)}</ul>
           )}

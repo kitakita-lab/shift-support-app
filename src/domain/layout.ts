@@ -611,10 +611,12 @@ export function flipItems(layout: Layout, ids: string[], axis: 'x' | 'y', partTy
   const bb = bbox(src, partTypes);
   const cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
   const snap = edgeSnap(src);
+  // 1 台だけのときは、その場で映す（位置は、変えない。傾けたものを囲む枠は 0.01cm に丸めてあるので、そこから軸を出すと、位置が 0.01cm ずれる）
+  const move = src.length > 1;
   let changed = false;
   const byId = new Map(src.map((i) => {
     const sz = itemSize(i, partTypes.find((t) => t.id === i.partTypeId));
-    const x = axis === 'x' ? snap(2 * cx - i.x - sz.w) : i.x, y = axis === 'y' ? snap(2 * cy - i.y - sz.h) : i.y;
+    const x = move && axis === 'x' ? snap(2 * cx - i.x - sz.w) : i.x, y = move && axis === 'y' ? snap(2 * cy - i.y - sz.h) : i.y;
     let next = withAngle({ ...i, x, y }, 180 - normAngle(i.angle));
     if (normAngle(i.textAngle, 360) !== 0) next = withTextAngle(next, -normAngle(i.textAngle, 360));
     if (x !== i.x || y !== i.y || next.angle !== i.angle || next.textAngle !== i.textAngle) changed = true;
