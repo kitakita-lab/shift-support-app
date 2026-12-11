@@ -1851,59 +1851,8 @@ add('F14', '共有データでも、図のそばの「追加」の欄・数値�
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
 
-/** 架空の会場図（1200×800px の市松）。実際の会場図は、検査に使わない */
-const checkerPng = async (page) => Buffer.from(await page.evaluate(() => {
-  const c = document.createElement('canvas'); c.width = 1200; c.height = 800;
-  const x = c.getContext('2d');
-  for (let j = 0; j < 8; j++) for (let i = 0; i < 12; i++) { x.fillStyle = (i + j) % 2 ? 'rgb(60,60,230)' : 'rgb(230,60,60)'; x.fillRect(i * 100, j * 100, 100, 100); }
-  return c.toDataURL('image/png').split(',')[1];
-}), 'base64');
-
-add('F15', '共有データでも、会場図（画像）を取り込める。画像は、会場の行に、置き方は、案件の図と、会場の雛形に保存され、ほかの端末の図にも出る。ほかの端末が備品を足しても、会場図は消えない。読み込み直しても、残る', async ({ device: mk }) => {
-  const { A, B, a, b, p0 } = await bothOnLayout(mk);
-  ok(p0.venueId, '前提: 共有の案件に、会場が選ばれている');
-  const venueOf = async () => (await server('v3')).venues.find((v) => v.id === p0.venueId);
-  const bgCount = (page) => page.locator('svg.layout-svg [data-testid="figure-bg"]').count();
-  const bgShown = (page) => page.locator('svg.layout-svg [data-testid="figure-bg"]').getAttribute('data-bg');
-  eq([(await venueOf()).map ?? null, p0.layout.bg ?? null, await bgCount(a), await bgCount(b)], [null, null, 0, 0], '前提: 会場図は、まだ無い');
-  const banner0 = countOf(p0, 'pt-banner');
-  // A: 画像を取り込む → 会場の行に画像、案件の図に置き方（サーバー）
-  await a.locator('[data-testid="map-input"]').setInputFiles({ name: 'floor.png', mimeType: 'image/png', buffer: await checkerPng(a) });
-  const v1 = await until(venueOf, (v) => !!v?.map, 20000);
-  ok(v1.map.src.startsWith('data:image/jpeg;base64,') && v1.map.src.length <= 300000 && v1.map.w === 1200 && v1.map.h === 800 && typeof v1.map.id === 'string',
-    `サーバーの会場の行の画像（${v1.map.src.slice(0, 30)}… ${v1.map.src.length} 字・${v1.map.w}×${v1.map.h}）`);
-  let p = await until(firstProject, (x) => !!x.layout.bg, 20000);
-  ok(p.layout.bg.w > 0 && p.layout.bg.h > 0 && p.layout.items.length === p0.layout.items.length, `サーバーの案件の図の、会場図の置き方（${JSON.stringify(p.layout.bg)}）。備品は、そのまま`);
-  // A: 固定する（置き方を、会場の雛形にも保存する。確認の窓には、OK で答える）
-  await a.locator('[data-testid="map-lock"]').first().click();
-  const v2 = await until(venueOf, (v) => !!v?.template?.bg, 20000);
-  same(v2.template.bg, p.layout.bg, 'サーバーの会場の雛形の置き方（案件の図と同じ）');
-  same(v2.map, v1.map, '雛形を保存しても、会場の画像は、そのまま');
-  ok(A.dialogs.some((t) => t.includes('雛形')), `固定するときに、雛形にも保存するかを聞く（窓: ${JSON.stringify(A.dialogs)}）`);
-  await saved(a);
-  // B: 何もしなくても、同じ会場図が、同じ置き方で出る
-  eq(await until(() => bgCount(b), (n) => n === 1, 20000), 1, 'B の図にも、会場図が出る');
-  eq(await bgShown(b), await bgShown(a), 'B の図の会場図の置き方（A と同じ）');
-  ok((await b.locator('svg.layout-svg [data-testid="figure-bg"]').getAttribute('href')) === v1.map.src, 'B の図の会場図の画像（サーバーの画像と同じ）');
-  // B: 備品を足す → サーバーの図に、会場図の置き方が残っている。A の図にも、会場図が出たまま
-  await addBanner(b);
-  p = await until(firstProject, (x) => countOf(x, 'pt-banner') === banner0 + 1, 20000);
-  same(p.layout.bg, v2.template.bg, 'B が備品を足したあとの、サーバーの図の置き方（消えていない）');
-  await saved(b);
-  eq(await until(() => partCount(a, 'pt-banner'), (n) => n === banner0 + 1, 20000), banner0 + 1, 'A の画面に、B の備品が届く');
-  eq(await bgCount(a), 1, 'A の図の会場図は、出たまま');
-  // A: 読み込み直しても、残る
-  const a2 = await reopen(A);
-  await openProject(a2, 'ikyu');
-  await sheet(a2, 'レイアウト');
-  await a2.waitForSelector('svg.layout-svg');
-  eq(await until(() => bgCount(a2), (n) => n === 1, 20000), 1, '読み込み直したあとの A の図にも、会場図が出る');
-  same((await venueOf()).map, v1.map, '読み込み直したあとも、サーバーの会場の画像は、そのまま');
-  eq([...(await notices(a2)), ...(await notices(b))].filter((t) => t.includes('反映していません') || t.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
-  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
-}, V3);
-
-add('F16', '共有データでも、フリーパーツ（図形・画像）を置ける。画像は、案件の行に、置き方は、案件の図に保存され、ほかの端末の図にも出る。ほかの端末が備品を足しても、消えない。画像のパーツを消すと、画像も案件の行から外れ、「元に戻す」で、画像ごと戻る。読み込み直しても、残る', async ({ device: mk }) => {
+// （F16 は、見積書の確認項目が使う。この項目で使う checkerPng は、すぐ下で定義している）
+add('F17', '共有データでも、フリーパーツ（図形・画像）を置ける。画像は、案件の行に、置き方は、案件の図に保存され、ほかの端末の図にも出る。ほかの端末が備品を足しても、消えない。画像のパーツを消すと、画像も案件の行から外れ、「元に戻す」で、画像ごと戻る。読み込み直しても、残る', async ({ device: mk }) => {
   const { A, B, a, b, p0 } = await bothOnLayout(mk);
   const banner0 = countOf(p0, 'pt-banner'), env0 = p0.layout.env.length;
   const freeOf = (p, kind) => p.layout.env.filter((e) => e.kind === kind);
@@ -1954,6 +1903,59 @@ add('F16', '共有データでも、フリーパーツ（図形・画像）を�
   eq(await until(async () => [await imgCount(a2), await rectCount(a2)], (v) => v[0] === 1 && v[1] === 1, 20000), [1, 1], '読み込み直したあとの A の図にも、画像と四角形が出る');
   p = await firstProject();
   same([p.images, freeOf(p, 'image').length, freeOf(p, 'rect').length, countOf(p, 'pt-banner')], [{ [el.img]: im }, 1, 1, banner0 + 1], '読み込み直したあとも、サーバーの案件は、そのまま');
+  eq([...(await notices(a2)), ...(await notices(b))].filter((t) => t.includes('反映していません') || t.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+
+/** 架空の会場図（1200×800px の市松）。実際の会場図は、検査に使わない */
+const checkerPng = async (page) => Buffer.from(await page.evaluate(() => {
+  const c = document.createElement('canvas'); c.width = 1200; c.height = 800;
+  const x = c.getContext('2d');
+  for (let j = 0; j < 8; j++) for (let i = 0; i < 12; i++) { x.fillStyle = (i + j) % 2 ? 'rgb(60,60,230)' : 'rgb(230,60,60)'; x.fillRect(i * 100, j * 100, 100, 100); }
+  return c.toDataURL('image/png').split(',')[1];
+}), 'base64');
+
+add('F15', '共有データでも、会場図（画像）を取り込める。画像は、会場の行に、置き方は、案件の図と、会場の雛形に保存され、ほかの端末の図にも出る。ほかの端末が備品を足しても、会場図は消えない。読み込み直しても、残る', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  ok(p0.venueId, '前提: 共有の案件に、会場が選ばれている');
+  const venueOf = async () => (await server('v3')).venues.find((v) => v.id === p0.venueId);
+  const bgCount = (page) => page.locator('svg.layout-svg [data-testid="figure-bg"]').count();
+  const bgShown = (page) => page.locator('svg.layout-svg [data-testid="figure-bg"]').getAttribute('data-bg');
+  eq([(await venueOf()).map ?? null, p0.layout.bg ?? null, await bgCount(a), await bgCount(b)], [null, null, 0, 0], '前提: 会場図は、まだ無い');
+  const banner0 = countOf(p0, 'pt-banner');
+  // A: 画像を取り込む → 会場の行に画像、案件の図に置き方（サーバー）
+  await a.locator('[data-testid="map-input"]').setInputFiles({ name: 'floor.png', mimeType: 'image/png', buffer: await checkerPng(a) });
+  const v1 = await until(venueOf, (v) => !!v?.map, 20000);
+  ok(v1.map.src.startsWith('data:image/jpeg;base64,') && v1.map.src.length <= 300000 && v1.map.w === 1200 && v1.map.h === 800 && typeof v1.map.id === 'string',
+    `サーバーの会場の行の画像（${v1.map.src.slice(0, 30)}… ${v1.map.src.length} 字・${v1.map.w}×${v1.map.h}）`);
+  let p = await until(firstProject, (x) => !!x.layout.bg, 20000);
+  ok(p.layout.bg.w > 0 && p.layout.bg.h > 0 && p.layout.items.length === p0.layout.items.length, `サーバーの案件の図の、会場図の置き方（${JSON.stringify(p.layout.bg)}）。備品は、そのまま`);
+  // A: 固定する（置き方を、会場の雛形にも保存する。確認の窓には、OK で答える）
+  await a.locator('[data-testid="map-lock"]').first().click();
+  const v2 = await until(venueOf, (v) => !!v?.template?.bg, 20000);
+  same(v2.template.bg, p.layout.bg, 'サーバーの会場の雛形の置き方（案件の図と同じ）');
+  same(v2.map, v1.map, '雛形を保存しても、会場の画像は、そのまま');
+  ok(A.dialogs.some((t) => t.includes('雛形')), `固定するときに、雛形にも保存するかを聞く（窓: ${JSON.stringify(A.dialogs)}）`);
+  await saved(a);
+  // B: 何もしなくても、同じ会場図が、同じ置き方で出る
+  eq(await until(() => bgCount(b), (n) => n === 1, 20000), 1, 'B の図にも、会場図が出る');
+  eq(await bgShown(b), await bgShown(a), 'B の図の会場図の置き方（A と同じ）');
+  ok((await b.locator('svg.layout-svg [data-testid="figure-bg"]').getAttribute('href')) === v1.map.src, 'B の図の会場図の画像（サーバーの画像と同じ）');
+  // B: 備品を足す → サーバーの図に、会場図の置き方が残っている。A の図にも、会場図が出たまま
+  await addBanner(b);
+  p = await until(firstProject, (x) => countOf(x, 'pt-banner') === banner0 + 1, 20000);
+  same(p.layout.bg, v2.template.bg, 'B が備品を足したあとの、サーバーの図の置き方（消えていない）');
+  await saved(b);
+  eq(await until(() => partCount(a, 'pt-banner'), (n) => n === banner0 + 1, 20000), banner0 + 1, 'A の画面に、B の備品が届く');
+  eq(await bgCount(a), 1, 'A の図の会場図は、出たまま');
+  // A: 読み込み直しても、残る
+  const a2 = await reopen(A);
+  await openProject(a2, 'ikyu');
+  await sheet(a2, 'レイアウト');
+  await a2.waitForSelector('svg.layout-svg');
+  eq(await until(() => bgCount(a2), (n) => n === 1, 20000), 1, '読み込み直したあとの A の図にも、会場図が出る');
+  same((await venueOf()).map, v1.map, '読み込み直したあとも、サーバーの会場の画像は、そのまま');
   eq([...(await notices(a2)), ...(await notices(b))].filter((t) => t.includes('反映していません') || t.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
