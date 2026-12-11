@@ -2908,7 +2908,8 @@ add('V5', '画像を、独立したパーツとして置ける（縮めて、案
   const el = p1.layout.env.find((e) => e.kind === 'image');
   ok(el && el.img && p1.images?.[el.img], '画像を選んでも、画像のパーツが置かれない');
   const im = p1.images[el.img];
-  ok(im.src.startsWith('data:image/') && im.src.length <= 80000, `画像が、縮められていない（${im.src.length} 文字）`);
+  // 透明な所の無い PNG は、JPEG にして持つ（PNG のままだと、小さくしないと、入らない）
+  ok(im.src.startsWith('data:image/jpeg;base64,') && im.src.length <= 80000, `画像が、縮められていない（${im.src.slice(0, 22)}… ${im.src.length} 文字）`);
   ok(near(el.w / el.h, MAP.w / MAP.h, 0.02), `画像のパーツの縦横比が、元の画像と違う（${el.w}×${el.h}）`);
   eq(await figure(page).locator('[data-testid="figure-image"]').count(), 1, '図の上に、画像が出る');
   ok((await selPanel(page).innerText()).includes('選択中の図形・テキスト'), '足した画像が、選ばれていない');

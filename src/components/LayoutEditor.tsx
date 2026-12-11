@@ -124,8 +124,10 @@ export interface LayoutChangeExtra {
 }
 const TONE_OPTIONS = [{ value: 'gray', label: 'グレー' }, { value: 'purple', label: '紫' }, { value: 'green', label: '緑' }, { value: 'orange', label: '橙/茶' },
   { value: 'blue', label: '青' }, { value: 'pink', label: 'ピンク' }, { value: 'yellow', label: '黄' }];
+/** フリーパーツだけに使える色（会場のもの・区画・動線には、付けない: 更新前の画面を開いたままの端末は、これらの色を描けない） */
+const FREE_ONLY_TONES = [{ value: 'white', label: '白' }, { value: 'black', label: '黒' }, { value: 'red', label: '赤' }];
 /** 下の表の「色」の選択肢（フリーパーツ用の色を含む） */
-const GRID_TONE_OPTIONS = [...TONE_OPTIONS, { value: 'white', label: '白' }, { value: 'black', label: '黒' }, { value: 'red', label: '赤' }];
+const GRID_TONE_OPTIONS = [...TONE_OPTIONS, ...FREE_ONLY_TONES];
 const DIR_OPTIONS = [{ value: 'left', label: '←' }, { value: 'right', label: '→' }, { value: 'up', label: '↑' }, { value: 'down', label: '↓' }];
 /** 色を選べる種別・補足を書ける種別・矢印の向きを持つ種別 */
 const HAS_TONE = new Set<EnvKind>(['shop', 'text', 'zone', 'flow', 'wall']);
@@ -1292,9 +1294,13 @@ export default function LayoutEditor({
     }
     imgCache.current[got.id] = got.image;
     endGesture();
-    // 図面の幅の 1/4 ほどで置く（縦横比は、画像のまま。置いたあとで、● で大きさを変えられる）
-    const w = Math.max(20, Math.round(Math.min(cur.width * 0.25, 320)));
-    const next = addEnv(cur, 'image', spawnAt, { img: got.id, w, h: Math.max(5, Math.round(w * (got.image.h / got.image.w))) });
+    // 図面の幅の 1/4 ほどで置く（縦横比は、画像のまま。置いたあとで、● で大きさを変えられる）。縦に長い画像は、図面の奥行の半分までに収める
+    const ratio = got.image.h / got.image.w;
+    let w = Math.max(20, Math.round(Math.min(cur.width * 0.25, 320)));
+    let h = Math.max(5, Math.round(w * ratio));
+    const maxH = Math.max(20, Math.round(cur.height * 0.5));
+    if (h > maxH) { h = maxH; w = Math.max(5, Math.round(h / ratio)); }
+    const next = addEnv(cur, 'image', spawnAt, { img: got.id, w, h });
     const a = addedIn(cur, next);
     if (a.envId) wantSel.current = { type: 'env', id: a.envId };
     setSel(null);
@@ -1846,7 +1852,8 @@ export default function LayoutEditor({
     {
       key: 'tone', title: '色', width: 76, type: 'select', get: (e) => e.tone ?? '',
       options: GRID_TONE_OPTIONS,
-      set: (e, v) => ({ ...e, tone: (v || undefined) as EnvElement['tone'] }),
+      // 白・黒・赤は、フリーパーツだけ（それ以外の行で選んでも、変えない）
+      set: (e, v) => (!isFreeKind(e.kind) && FREE_ONLY_TONES.some((t) => t.value === v) ? e : { ...e, tone: (v || undefined) as EnvElement['tone'] }),
     },
     {
       key: 'dir', title: '矢印', width: 64, type: 'select', get: (e) => (e.kind === 'entrance' ? e.dir ?? 'left' : e.kind === 'flow' ? e.dir ?? 'right' : ''),

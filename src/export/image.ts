@@ -83,6 +83,26 @@ export const IMG_STEPS: readonly { side: number; quality: number }[] = [
 export const IMG_PNG_SIDES: readonly number[] = [720, 560, 420, 320, 240, 160];
 
 /**
+ * 透明な所のある画像か（小さく描いて、画素を調べる）。調べられないときは、「ある」として扱う（これまでどおり、PNG のまま持てる大きさを先に試す）
+ */
+function hasTransparency(img: HTMLImageElement, iw: number, ih: number): boolean {
+  const s = fitSide(iw, ih, 200);
+  const canvas = document.createElement('canvas');
+  canvas.width = s.w;
+  canvas.height = s.h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return true;
+  try {
+    ctx.drawImage(img, 0, 0, s.w, s.h);
+    const d = ctx.getImageData(0, 0, s.w, s.h).data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] < 250) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
  * 選んだファイルを、レイアウトに置ける画像にする。返すのは、画像の番号（要約値）と、画像（data URL・画素数）。
  * 取り込めないときは、理由を付けて失敗する（その文を、そのまま画面に出す）
  */
@@ -107,7 +127,8 @@ export async function fileToImage(file: File): Promise<{ id: string; image: Part
     const src = canvas.toDataURL(type, quality);
     return src.startsWith(`data:${type};base64,`) && src.length <= IMG_MAX_CHARS ? { src, ...s } : null;
   };
-  const png = file.type === 'image/png' || /\.png$/i.test(file.name);
+  // PNG のまま持つのは、透明な所のある画像だけ（スクリーンショットのように、透明な所の無い PNG は、JPEG のほうが、大きく・きれいに持てる）
+  const png = (file.type === 'image/png' || /\.png$/i.test(file.name)) && hasTransparency(img, iw, ih);
   const tries: (() => ReturnType<typeof draw>)[] = [
     ...(png ? IMG_PNG_SIDES.map((side) => () => draw(side, 'image/png')) : []),
     ...IMG_STEPS.map((st) => () => draw(st.side, 'image/jpeg', st.quality)),

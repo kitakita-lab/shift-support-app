@@ -131,28 +131,33 @@ export function parseImgPlacement(raw: string | null): ImgPlacement | null {
   }
 }
 
+/** 図から外した層: 図の一部（SVG）か、画像のパーツ */
+type UpperLayer = { svg: SVGSVGElement } | { image: Element };
+
 /**
- * 図（SVG）を、画像のパーツの所で、いくつかの層に分ける（重なりの順は、そのまま）。画像のパーツは、図の直下の要素（LayoutSvg）。
- * 返すのは、下から順に「図の一部（SVG）」と「画像のパーツ」。定義（defs。斜線の模様など）は、どの層にも入れる。
- * 画像のパーツが無ければ、図そのもの 1 つ（これまでと同じ出力）
+ * 図（SVG）から、画像のパーツと、それより上に重なるものを外して、下から順の層にして返す（重なりの順は、そのまま）。
+ * 画像のパーツは、図の直下の要素（LayoutSvg）。渡した図には、最初の画像のパーツより下のものだけが残る（定義〔defs。斜線の模様など〕は、残したうえで、どの層にも写す）。
+ * 画像のパーツが無ければ、図には手を付けず、空を返す（これまでと同じ出力）
  */
-export function splitAtImages(svg: SVGSVGElement): ({ svg: SVGSVGElement } | { image: Element })[] {
+export function liftImages(svg: SVGSVGElement): UpperLayer[] {
   const kids = Array.from(svg.children);
-  if (!kids.some((el) => el.hasAttribute('data-img'))) return [{ svg }];
+  const first = kids.findIndex((el) => el.hasAttribute('data-img'));
+  if (first < 0) return [];
   const defs = kids.filter((el) => el.tagName.toLowerCase() === 'defs');
-  const out: ({ svg: SVGSVGElement } | { image: Element })[] = [];
+  const out: UpperLayer[] = [];
   let part: Element[] = [];
   const flush = () => {
     if (part.length === 0) return;
     const layer = svg.cloneNode(false) as SVGSVGElement;
     for (const d of defs) layer.appendChild(d.cloneNode(true));
-    for (const el of part) layer.appendChild(el.cloneNode(true));
+    for (const el of part) layer.appendChild(el);          // 図から外して、層へ移す
     out.push({ svg: layer });
     part = [];
   };
-  for (const el of kids) {
-    if (el.hasAttribute('data-img')) { flush(); out.push({ image: el }); }
-    else if (!defs.includes(el)) part.push(el);
+  for (const el of kids.slice(first)) {
+    if (defs.includes(el)) continue;
+    if (el.hasAttribute('data-img')) { flush(); el.remove(); out.push({ image: el }); }
+    else part.push(el);
   }
   flush();
   return out;
@@ -164,6 +169,39 @@ const loadImage = (src: string, message: string): Promise<HTMLImageElement> => n
   img.onerror = () => rej(new Error(message));
   img.src = src;
 });
+
+/** 図から外した層（liftImages）を、下から順に、キャンバスへ重ねる。at は、キャンバスの上の、図の位置（余白・大きさ）と、図の枠（図面の座標） */
+async function drawUpper(
+  ctx: CanvasRenderingContext2D, layers: UpperLayer[], at: { pad: number; w: number; h: number; box: { x: number; y: number; w: number; h: number } },
+): Promise<void> {
+  const { pad, w, h, box } = at;
+  for (const layer of layers) {
+    if ('svg' in layer) {
+      const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(layer.svg)], { type: 'image/svg+xml' }));
+      try {
+        ctx.drawImage(await loadImage(url, '配置図の画像化に失敗しました'), pad, pad, w, h);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      continue;
+    }
+    const p = parseImgPlacement(layer.image.getAttribute('data-img'));
+    const src = layer.image.querySelector('image')?.getAttribute('href') ?? '';
+    if (!p || !src.startsWith('data:image/')) continue;
+    const pic = await loadImage(src, '図に置いた画像を読み込めませんでした。その画像を、置き直すか、削除してから、もう一度お試しください。');
+    // 図面の座標のまま描けるように、キャンバスを、図の枠に合わせる。傾き・反転は、枠の中心を軸に
+    ctx.save();
+    ctx.translate(pad, pad);
+    ctx.scale(w / box.w, h / box.h);
+    ctx.translate(-box.x, -box.y);
+    ctx.translate(p.x + p.w / 2, p.y + p.h / 2);
+    ctx.rotate((p.angle * Math.PI) / 180);
+    ctx.scale(p.flipX ? -1 : 1, p.flipY ? -1 : 1);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(pic, -p.w / 2, -p.h / 2, p.w, p.h);
+    ctx.restore();
+  }
+}
 
 /** SVG 要素を画像にする（ブラウザ専用）。画面と同じ SVG から、編集用の表示を除いて描く */
 async function drawSvg(svg: SVGSVGElement, o: DrawOptions): Promise<{ blob: Blob; w: number; h: number }> {
@@ -196,63 +234,45 @@ async function drawSvg(svg: SVGSVGElement, o: DrawOptions): Promise<{ blob: Blob
   clone.setAttribute('width', String(w));
   clone.setAttribute('height', String(h));
   // レイアウトに置いた画像（フリーパーツ）も、会場図と同じ理由で、図（SVG）とは別に、キャンバスへ描く。
-  // 重なりの順を保つために、図を、画像の所で層に分け、下から順に「図の一部 → 画像 → 図の一部 …」と重ねる（画像が無ければ、図そのもの 1 つ）
-  const layers = splitAtImages(clone);
-  const canvas = document.createElement('canvas');
-  canvas.width = total.w;
-  canvas.height = total.h;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = o.background;
-  ctx.fillRect(0, 0, total.w, total.h);
-  /** 図面の座標のまま描けるように、キャンバスを、図の枠に合わせる */
-  const toFigure = () => {
-    ctx.translate(pad, pad);
-    ctx.scale(w / box.w, h / box.h);
-    ctx.translate(-box.x, -box.y);
-  };
-  if (bitmap && place) {
-    // 図の地の色（SVG から外した分）
-    ctx.fillStyle = FIGURE_BG;
-    ctx.fillRect(pad, pad, w, h);
-    // 会場図: 図面の中だけに描き（clip）、濃さ・傾きを反映する
-    ctx.save();
-    toFigure();
-    ctx.beginPath();
-    ctx.rect(place.clip[0], place.clip[1], place.clip[2], place.clip[3]);
-    ctx.clip();
-    ctx.globalAlpha = Math.min(1, Math.max(0, place.opacity));
-    ctx.translate(place.x + place.w / 2, place.y + place.h / 2);
-    ctx.rotate((place.angle * Math.PI) / 180);
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(bitmap, -place.w / 2, -place.h / 2, place.w, place.h);
-    ctx.restore();
-  }
-  for (const layer of layers) {
-    if ('svg' in layer) {
-      const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(layer.svg)], { type: 'image/svg+xml' }));
-      try {
-        ctx.drawImage(await loadImage(url, '配置図の画像化に失敗しました'), pad, pad, w, h);
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-      continue;
+  // 重なりの順を保つために、最初の画像より上にあるものを、図から外して、層に分ける（図には、いちばん下の層だけが残る）。
+  // 図を描いたあとで、外した層を、下から順に「画像 → 図の一部 → 画像 …」と重ねる（画像が無ければ、図そのもの 1 つ。これまでと同じ出力）
+  const upper = liftImages(clone);
+  const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml' }));
+  try {
+    const img = await loadImage(url, '配置図の画像化に失敗しました');
+    const canvas = document.createElement('canvas');
+    canvas.width = total.w;
+    canvas.height = total.h;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = o.background;
+    ctx.fillRect(0, 0, total.w, total.h);
+    if (bitmap && place) {
+      // 図の地の色（SVG から外した分）
+      ctx.fillStyle = FIGURE_BG;
+      ctx.fillRect(pad, pad, w, h);
+      // 会場図: 図面の座標のまま描けるように、キャンバスを、図の枠に合わせる。図面の中だけに描き（clip）、濃さ・傾きを反映する
+      ctx.save();
+      ctx.translate(pad, pad);
+      ctx.scale(w / box.w, h / box.h);
+      ctx.translate(-box.x, -box.y);
+      ctx.beginPath();
+      ctx.rect(place.clip[0], place.clip[1], place.clip[2], place.clip[3]);
+      ctx.clip();
+      ctx.globalAlpha = Math.min(1, Math.max(0, place.opacity));
+      ctx.translate(place.x + place.w / 2, place.y + place.h / 2);
+      ctx.rotate((place.angle * Math.PI) / 180);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(bitmap, -place.w / 2, -place.h / 2, place.w, place.h);
+      ctx.restore();
     }
-    const at = parseImgPlacement(layer.image.getAttribute('data-img'));
-    const src = layer.image.querySelector('image')?.getAttribute('href') ?? '';
-    if (!at || !src.startsWith('data:image/')) continue;
-    const pic = await loadImage(src, '図に置いた画像を読み込めませんでした。その画像を、置き直すか、削除してから、もう一度お試しください。');
-    ctx.save();
-    toFigure();
-    ctx.translate(at.x + at.w / 2, at.y + at.h / 2);
-    ctx.rotate((at.angle * Math.PI) / 180);
-    ctx.scale(at.flipX ? -1 : 1, at.flipY ? -1 : 1);
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(pic, -at.w / 2, -at.h / 2, at.w, at.h);
-    ctx.restore();
+    ctx.drawImage(img, pad, pad, w, h);
+    await drawUpper(ctx, upper, { pad, w, h, box });
+    const blob = await new Promise<Blob>((res, rej) =>
+      canvas.toBlob((b) => (b ? res(b) : rej(new Error('画像への変換に失敗しました'))), o.type, o.type === 'image/jpeg' ? 0.93 : undefined));
+    return { blob, w: total.w, h: total.h };
+  } finally {
+    URL.revokeObjectURL(url);
   }
-  const blob = await new Promise<Blob>((res, rej) =>
-    canvas.toBlob((b) => (b ? res(b) : rej(new Error('画像への変換に失敗しました'))), o.type, o.type === 'image/jpeg' ? 0.93 : undefined));
-  return { blob, w: total.w, h: total.h };
 }
 
 /** SVG 要素を JPEG に描画する（ブラウザ専用） */

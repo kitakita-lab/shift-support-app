@@ -21,6 +21,11 @@ export function hydrateProject(p: Project): Project {
     layout: hydrateLayout(p.layout),
     updatedAt: p.updatedAt ?? 0,
   };
+  // Version 6.6 の項目: レイアウトに置いた画像（読めないもの・画像でないもの・大きすぎるものは、外す。1 枚も残らなければ、項目を持たない）
+  if (p.images !== undefined) {
+    const images = hydrateImages(p.images);
+    if (images) out.images = images; else delete out.images;
+  }
   // Version 4 の項目（どれも任意）。あるものだけ形をそろえ、扱えない形のものは外す。無い案件には足さない
   const raw = p as unknown as Record<string, unknown>;
   const put = <K extends 'jcos' | 'reportSync' | 'actualsManual' | 'reportClaims' | 'reportSource' | 'reportPeriod'>(key: K, value: Project[K] | undefined) => {
@@ -47,11 +52,6 @@ export function hydrateProject(p: Project): Project {
   if (raw.reportPeriod !== undefined) {
     const r = raw.reportPeriod as { startDate?: unknown; endDate?: unknown } | null;
     put('reportPeriod', r && typeof r === 'object' && typeof r.startDate === 'string' && typeof r.endDate === 'string' ? { startDate: r.startDate, endDate: r.endDate } : undefined);
-  }
-  // Version 6.6 の項目: レイアウトに置いた画像（読めないもの・画像でないもの・大きすぎるものは、外す。1 枚も残らなければ、項目を持たない）
-  if (raw.images !== undefined) {
-    const images = hydrateImages(raw.images);
-    if (images) out.images = images; else delete out.images;
   }
   return out;
 }

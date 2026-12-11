@@ -146,6 +146,15 @@ export interface EnvElement {
   flipY?: true;
 }
 
+/** レイアウトに置く画像 1 枚。取り込むときに、小さくして（長辺・容量に上限）、JPEG にしたもの */
+export interface PartImage {
+  /** 画像（data:image/jpeg;base64,… か png） */
+  src: string;
+  /** 画像の画素数（縦横比を出すのに使う） */
+  w: number;
+  h: number;
+}
+
 export interface PlacedItem {
   id: string;
   partTypeId: string;
@@ -565,6 +574,13 @@ export interface Project {
   venueFeeRatePct: number;
   otherCosts: OtherCost[];
   layout: Layout;
+  /**
+   * Version 6.6 で追加（任意）。
+   * レイアウトに置いた画像（フリーパーツの「画像」）。見出しは、画像の要約値（EnvElement.img が指す）。
+   * レイアウト（layout）の外に持つ: レイアウトは、全体で 1 つの項目として保存・送信するので、中に入れると、配置を 1 つ動かすたびに、画像ごと送ることになる。
+   * レイアウトで使っていない画像は、レイアウトを変えたときに、ここから外す
+   */
+  images?: Record<string, PartImage>;
   updatedAt: number;
   // ── 以下は Version 4 で追加（すべて任意。無ければ従来どおりの汎用の試算） ──
   /** JCOS 案件の収支の条件 */
@@ -584,22 +600,6 @@ export interface Project {
    * 利用者が会期を手で変えると、これと違う値になるので、自動では変えなくなる。
    */
   reportPeriod?: { startDate: string; endDate: string };
-  // ── 以下は Version 6.6 で追加（任意） ──
-  /**
-   * レイアウトに置いた画像（フリーパーツの「画像」）。見出しは、画像の要約値（EnvElement.img が指す）。
-   * レイアウト（layout）の外に持つ: レイアウトは、全体で 1 つの項目として保存・送信するので、中に入れると、配置を 1 つ動かすたびに、画像ごと送ることになる。
-   * レイアウトで使っていない画像は、レイアウトを変えたときに、ここから外す
-   */
-  images?: Record<string, PartImage>;
-}
-
-/** レイアウトに置く画像 1 枚。取り込むときに、小さくして（長辺・容量に上限）、JPEG にしたもの */
-export interface PartImage {
-  /** 画像（data:image/jpeg;base64,… か png） */
-  src: string;
-  /** 画像の画素数（縦横比を出すのに使う） */
-  w: number;
-  h: number;
 }
 
 // ── アプリ全体 ──────────────────────────────────────────────
