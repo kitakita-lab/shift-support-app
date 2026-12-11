@@ -1,11 +1,11 @@
 // 「この端末だけのデータ」の読み書き（ブラウザの localStorage）と、保存された生データをアプリの形に整える処理。
 // ここにあるデータは同期しない。共有データ（Firestore）とは別の入れ物で、自動では混ざらない。
-import { hydrateMap } from '../domain/figure';
+import { hydrateImages, hydrateMap } from '../domain/figure';
 import { hydrateJcos } from '../domain/jcos';
 import { hydrateLayout } from '../domain/layout';
 import { FACT_BASES } from '../domain/layoutFile';
 import { hydrateReportSync } from '../domain/report';
-import { emptyData } from '../domain/seed';
+import { emptyData, fixSeedComposite, fixSeedPartType } from '../domain/seed';
 import { genId } from '../domain/util';
 import { AppData, Composite, Content, FactBasis, PartType, Project, Staff, Venue, VenueFact } from '../types';
 
@@ -21,6 +21,11 @@ export function hydrateProject(p: Project): Project {
     layout: hydrateLayout(p.layout),
     updatedAt: p.updatedAt ?? 0,
   };
+  // Version 6.6 の項目: レイアウトに置いた画像（読めないもの・画像でないもの・大きすぎるものは、外す。1 枚も残らなければ、項目を持たない）
+  if (p.images !== undefined) {
+    const images = hydrateImages(p.images);
+    if (images) out.images = images; else delete out.images;
+  }
   // Version 4 の項目（どれも任意）。あるものだけ形をそろえ、扱えない形のものは外す。無い案件には足さない
   const raw = p as unknown as Record<string, unknown>;
   const put = <K extends 'jcos' | 'reportSync' | 'actualsManual' | 'reportClaims' | 'reportSource' | 'reportPeriod'>(key: K, value: Project[K] | undefined) => {
@@ -81,8 +86,9 @@ export const hydrateItem = {
     };
   },
   contents: (c: Content): Content => ({ ...c, materials: c.materials ?? [] }),
-  partTypes: (p: PartType): PartType => p,
-  composites: (c: Composite): Composite => c,
+  // Version 6.5 までの初期値のままの行だけ、Version 6.6 の初期値に直す（POPパネル（小）の表示名・「L字（逆）」の並び。domain/seed.ts）
+  partTypes: (p: PartType): PartType => fixSeedPartType(p),
+  composites: (c: Composite): Composite => fixSeedComposite(c),
 };
 
 export function hydrateData(raw: Partial<AppData> | null): AppData {
@@ -92,8 +98,8 @@ export function hydrateData(raw: Partial<AppData> | null): AppData {
     staff: raw.staff ?? [],
     venues: (raw.venues ?? []).map(hydrateItem.venues),
     contents: (raw.contents ?? []).map(hydrateItem.contents),
-    partTypes: raw.partTypes ?? base.partTypes,
-    composites: raw.composites ?? base.composites,
+    partTypes: raw.partTypes ? raw.partTypes.map(hydrateItem.partTypes) : base.partTypes,
+    composites: raw.composites ? raw.composites.map(hydrateItem.composites) : base.composites,
     projects: (raw.projects ?? []).map(hydrateProject),
   };
 }

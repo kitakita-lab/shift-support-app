@@ -583,6 +583,40 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
   .panel--map .panel__btns button { min-height: 44px; }
 }
 
+/* ── Version 6.6: 図形・テキスト・画像（フリーパーツ）、1 台ごとの寸法と文字、図に出す項目、案件名・会期 ── */
+/* 「＋ 図形」の行（個数・収支には入らないもの）は、色を変える */
+.quickadd__chips button.quickadd__free { background: #eef3fb; border-color: #bccdea; }
+/* スマホの幅: 「追加」の欄・拡大縮小・図の全体を、1 画面に収める。図が縦に長いときは、図の幅を狭める（幅は、画面の高さから、編集画面が決める） */
+@media (max-width: 900px) {
+  .editor__canvas > .layout-svg { max-width: var(--fig-w, none); margin-left: auto; margin-right: auto; }
+}
+/* 色の見本（図形・テキストの色） */
+.swatches { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; -webkit-user-select: none; user-select: none; }
+.swatches__label { flex: 0 0 auto; min-width: 58px; font-size: 12px; color: var(--sub); }
+.swatches__chip { flex: 0 0 auto; width: 26px; min-width: 0; height: 26px; padding: 0; border: 1px solid #8f959c; border-radius: 50%; }
+.swatches__chip.is-on { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent); }
+/* 図に出す項目（チェックを、横に並べる） */
+.checks { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin: 6px 0; }
+.checks__label { flex: 1 0 100%; font-size: 12px; color: var(--sub); }
+.checks__item { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.checks__item input { flex: 0 0 auto; width: 20px; height: 20px; margin: 0; }
+/* 案件名・会期を直す欄（図のすぐ下。図を、下へ押し下げない） */
+.figmeta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 8px; border-top: 1px solid var(--line); background: #fff; font-size: 13px; }
+.figmeta__now { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sub); }
+.figmeta__form { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: flex-end; }
+.figmeta__form label { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: var(--sub); }
+.figmeta__form input { height: 30px; min-width: 0; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 6px; font-size: 14px; background: #fff; }
+.figmeta__form .figmeta__name { flex: 1 1 220px; }
+.figmeta__name input { width: 100%; }
+.figmeta__form .panel__hint { flex: 1 0 100%; margin-top: 0; }
+@media (pointer: coarse), (max-width: 700px) {
+  .swatches__chip { width: 40px; height: 40px; }
+  .checks__item { min-height: 36px; }
+  .checks__item input { width: 24px; height: 24px; }
+  .figmeta button { min-height: 40px; }
+  .figmeta__form input { height: 42px; font-size: 16px; }
+}
+
 /* ── Version 6.4（Issue #107・#109）: 図を中心にした操作と、レイアウトへの導線 ── */
 :root { --selbar-h: 56px; }
 

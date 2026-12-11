@@ -12,9 +12,14 @@
 // 傾きの無いものは、これまでとまったく同じに描く（回転の指定そのものを、付けない）。
 // 会場図（背景の画像。Version 6.5）: 図面の地の上・ほかのすべての下に敷く。図面の外（タイトル・凡例の下）には、はみ出さない。
 // 会場図を敷いている間は、会場区画・通路の塗りを、透かす（下の会場図が、見えるように）。
+//
+// Version 6.6:
+//   - 文字の向きは、パーツの傾き・90° の回転とは別（図の上での向き。決めていなければ、横書き）。大きさも、1 つずつ決められる
+//   - フリーパーツ（図形・線・矢印・テキスト・画像）。備品の下に置いたものは、備品のすぐ下・それ以外は、いちばん上に描く
+//   - 体裁のある図は、出さないと決めたもの（タイトル・会期・作成日 など）のぶんの余白を、取らない。寸法の注意書きは、図の下の 1 行だけ
 import { forwardRef, PointerEvent } from 'react';
 import { FigureBg, FigureEnv, FigureFinish, FigureItem, FigureModel, LEGEND_LABEL, LegendKey, figureTitle } from '../domain/figure';
-import { drawAngle, isAreaEnv, isOverEnv } from '../domain/layout';
+import { drawAngle, envDrawAngle, isAreaEl, isFreeKind, isLineKind, isOverEl } from '../domain/layout';
 import { Dir, PartType, Tone } from '../types';
 
 /** タイトル帯の高さ。会期の行があるときは、その分だけ広げる */
@@ -29,10 +34,15 @@ const TONES: Record<Tone, { fill: string; stroke: string; text: string }> = {
   blue:   { fill: '#dbe9f8', stroke: '#6b8fb3', text: '#2c4a68' },
   pink:   { fill: '#fde2ea', stroke: '#cf7a96', text: '#8a3552' },
   yellow: { fill: '#fdf1c7', stroke: '#c9a227', text: '#6b5200' },
+  // フリーパーツ用（Version 6.6）
+  white:  { fill: '#ffffff', stroke: '#9a9485', text: '#333333' },
+  black:  { fill: '#3a4248', stroke: '#1d2226', text: '#ffffff' },
+  red:    { fill: '#f8d7d4', stroke: '#c2453c', text: '#8a1f17' },
 };
-/** 動線の色（細い線でも見えるよう、区画の色より濃くする） */
+/** 動線の色（細い線でも見えるよう、区画の色より濃くする）。フリーパーツの線・矢印・テキスト・枠線の色にも使う */
 const FLOW: Record<Tone, string> = {
   gray: '#555f6b', purple: '#6b4fa0', green: '#1f8a5f', orange: '#e07b00', blue: '#2f6fb5', pink: '#c2416b', yellow: '#b8860b',
+  white: '#ffffff', black: '#22292e', red: '#c62828',
 };
 const INK = '#22403a';
 const GREEN = '#1f8a5f';
@@ -51,6 +61,51 @@ const turn = (angle: number, cx: number, cy: number): string | undefined => (ang
 
 /** 文字幅の目安（全角 1・半角 0.58）。枠に収まる文字サイズを決めるのに使う */
 const units = (t: string) => [...t].reduce((s, ch) => s + (ch.charCodeAt(0) < 0x2000 ? 0.58 : 1), 0);
+
+// ── 文字の向き（Version 6.6） ─────────────────────────────────────
+/** 角度を、−180 より大きく 180 以下にそろえる */
+const rel = (a: number) => { const r = ((a % 360) + 360) % 360; return r > 180 ? r - 360 : r; };
+/** 出力する数値（小数 2 桁まで） */
+const n2 = (v: number) => Math.round(v * 100) / 100;
+/**
+ * 枠（w × h）の中に、枠に対して phi 度だけ回して置く文字が、使える長さ（行の向き）と、厚み（行を重ねる向き）。
+ * 枠の中心を通る、その向きの長さ（回していなければ、枠の幅・奥行そのまま）
+ */
+function textRoom(w: number, h: number, phi: number): { along: number; across: number } {
+  if (phi === 0) return { along: w, across: h };
+  const t = (phi * Math.PI) / 180, c = Math.abs(Math.cos(t)), s = Math.abs(Math.sin(t));
+  const over = (len: number, by: number) => (by > 1e-9 ? len / by : Infinity);
+  return { along: Math.min(over(w, c), over(h, s)), across: Math.min(over(w, s), over(h, c)) };
+}
+/** パーツの文字の、枠に対する向き（図の上での文字の向き − 枠を描く回転角）。文字の向きを決めていなければ、図の上で横書き */
+const itemTextTurn = (it: FigureItem) => rel((it.textAngle ?? 0) - drawAngle(it.angle));
+/**
+ * パーツの文字の大きさ（決めていないときに、自動で決まる大きさ。図の倍率 k を掛けたもの）。
+ * 編集画面が「自動」の大きさを示すのにも使う
+ */
+export function itemAutoText(it: FigureItem, k: number): number {
+  if (it.category === 'pop') return 13 * k;
+  const lines = it.label ? it.label.split('\n') : [];
+  const { along, across } = textRoom(it.w, it.h, itemTextTurn(it));
+  // 枠に収まる文字サイズ（最長行の文字数から概算）
+  const longest = Math.max(1, ...lines.map((l) => l.length));
+  const fit = Math.min(along / (longest * 0.95), (across * 0.8) / Math.max(1, lines.length) / 1.3);
+  return Math.max(9, Math.min((it.category === 'table' ? 15 : 17) * k, fit));
+}
+/** フリーパーツの文字の、枠に対する向き。テキストは、枠と同じ向き（傾けると、文字も傾く） */
+const freeTextTurn = (e: FigureEnv) => (e.kind === 'label' ? 0 : rel((e.textAngle ?? 0) - envDrawAngle(e)));
+/** フリーパーツの文字の大きさ（決めていないときに、自動で決まる大きさ。図の倍率 k を掛けたもの） */
+export function freeAutoText(e: FigureEnv, k: number): number {
+  if (isLineKind(e.kind)) return 14 * k;
+  const lines = e.label ? e.label.split('\n') : [];
+  const longest = Math.max(1, ...lines.map(units)), n = Math.max(1, lines.length);
+  // テキストは、枠いっぱいの大きさ（枠を広げると、文字も大きくなる）
+  if (e.kind === 'label') return Math.max(4, Math.min(e.w / longest, (e.h * 0.92) / n / 1.3));
+  // 図形は、形の中に収まる大きさ（楕円・三角形は、角のぶん、使える所が狭い）
+  const part = e.kind === 'ellipse' ? 0.7 : e.kind === 'triangle' ? 0.5 : 0.92;
+  const { along, across } = textRoom(e.w * part, e.h * part, freeTextTurn(e));
+  return Math.max(8, Math.min(26 * k, along / longest, (across * 0.9) / n / 1.3));
+}
 
 /** 提出用の体裁で、文字を図面の大きさに合わせる倍率。体裁なしは 1（従来どおり） */
 export const figureScale = (m: Pick<FigureModel, 'finish' | 'width'>) => (m.finish ? Math.max(1, m.width / 1440) : 1);
@@ -128,7 +183,7 @@ function ZoneLabel({ e, k }: { e: FigureEnv; k: number }) {
   const x = e.x + Math.min(12, e.w * 0.08);
   let y = e.y + Math.min(10, e.h * 0.06);
   return (
-    <g transform={turn(drawAngle(e.angle), e.x + e.w / 2, e.y + e.h / 2)} style={{ pointerEvents: 'none' }}>
+    <g transform={turn(envDrawAngle(e), e.x + e.w / 2, e.y + e.h / 2)} style={{ pointerEvents: 'none' }}>
       {lines.map((l, i) => { y += size * 1.2; return <Halo key={i} x={x} y={y - size * 0.15} text={l} size={size} fill={t.text} anchor="start" />; })}
       {e.sublabel && <Halo x={x} y={y + sub * 1.15} text={e.sublabel} size={sub} fill={t.text} anchor="start" weight={400} />}
     </g>
@@ -254,9 +309,87 @@ function Env({ e, selected, onDown, k = 1, hatch = HATCH, see }: {
     }
   }
   return (
-    <g transform={turn(drawAngle(e.angle), cx, cy)} onPointerDown={onDown ? (ev) => onDown(ev, e.id) : undefined} style={onDown ? { cursor: 'move' } : { pointerEvents: 'none' }}>
+    <g transform={turn(envDrawAngle(e), cx, cy)} onPointerDown={onDown ? (ev) => onDown(ev, e.id) : undefined} style={onDown ? { cursor: 'move' } : { pointerEvents: 'none' }}>
       {body}
       {selected && <rect x={e.x - 4} y={e.y - 4} width={e.w + 8} height={e.h + 8} data-noexport="1" fill="none" stroke="#1a73e8" strokeWidth={2.5} strokeDasharray="8 5" />}
+    </g>
+  );
+}
+
+/**
+ * フリーパーツ（Version 6.6）: 四角形・角丸四角形・円/楕円・三角形・線・矢印・テキスト・画像。枠の中心を軸に、傾きのぶん回して描く。
+ * 色: 図形は、淡い塗りと枠線（「枠線だけ」は、濃い色の線だけ）。線・矢印・テキストは、濃い色。
+ * 文字は、図の上での向きで描く（決めていなければ、横書き。テキストだけは、枠と一緒に傾く）
+ */
+function Free({ e, selected, onDown, k = 1, src, touch = 0 }: {
+  e: FigureEnv; selected: boolean; onDown?: (ev: PointerEvent, id: string) => void; k?: number;
+  /** 画像の本体（data URL。画像のパーツだけ）。無ければ、枠だけを描く */
+  src?: string;
+  /** 指で押せる幅（cm。編集中だけ）。細い線・枠線だけの図形は、見た目より広い範囲で、押せるようにする */
+  touch?: number;
+}) {
+  const cx = e.x + e.w / 2, cy = e.y + e.h / 2;
+  const a = envDrawAngle(e);
+  const tone = e.tone ?? 'gray';
+  const t = TONES[tone], ink = FLOW[tone];
+  const lines = e.label ? e.label.split('\n') : [];
+  const phi = freeTextTurn(e);
+  const size = e.textSize !== undefined ? e.textSize * k : freeAutoText(e, k);
+  const wide = onDown && touch > 0 ? touch : 0;
+  let body: JSX.Element;
+  let text: JSX.Element | null = null;
+  /** 文字を、(x, y) を中心に、枠に対して phi 度だけ回す */
+  const turned = (el: JSX.Element, x: number, y: number) => (phi === 0 ? el : <g transform={`rotate(${n2(phi)} ${n2(x)} ${n2(y)})`}>{el}</g>);
+  switch (e.kind) {
+    case 'image': {
+      const flip = e.flipX || e.flipY ? `translate(${cx} ${cy}) scale(${e.flipX ? -1 : 1} ${e.flipY ? -1 : 1}) translate(${-cx} ${-cy})` : undefined;
+      body = src
+        ? <image href={src} x={e.x} y={e.y} width={e.w} height={e.h} preserveAspectRatio="none" transform={flip} data-testid="figure-image" />
+        : <><rect x={e.x} y={e.y} width={e.w} height={e.h} fill="#f1efe9" stroke="#b5ae9c" strokeWidth={1.5} strokeDasharray="8 5" />
+          <Lines x={cx} y={cy} lines={['画像なし']} size={Math.max(6, Math.min(16 * k, e.w / 5, e.h / 2))} fill="#8a8473" /></>;
+      break;
+    }
+    case 'line':
+    case 'arrow': {
+      if (e.kind === 'line') body = <rect x={e.x} y={e.y} width={e.w} height={e.h} fill={ink} />;
+      else {
+        // 右向きの矢印: 軸（太さは、奥行の 4 割）と、三角の先（奥行いっぱい）
+        const sh = e.h * 0.4, nx = e.x + e.w - Math.min(e.w * 0.6, e.h * 1.6);
+        body = <polygon fill={ink} points={`${e.x},${n2(cy - sh / 2)} ${n2(nx)},${n2(cy - sh / 2)} ${n2(nx)},${e.y} ${e.x + e.w},${cy} ${n2(nx)},${e.y + e.h} ${n2(nx)},${n2(cy + sh / 2)} ${e.x},${n2(cy + sh / 2)}`} />;
+      }
+      if (wide > e.h) body = <><rect x={e.x} y={cy - wide / 2} width={e.w} height={wide} fill="transparent" data-noexport="1" />{body}</>;
+      if (lines.length > 0) text = turned(<Halo x={cx} y={cy + size * 0.35} text={lines.join(' ')} size={size} fill={tone === 'white' ? t.text : ink} />, cx, cy);
+      break;
+    }
+    case 'label':
+      body = <rect x={e.x} y={e.y} width={e.w} height={e.h} fill="transparent" />;
+      if (lines.length > 0) text = <Lines x={cx} y={cy} lines={lines} size={size} weight={size >= 20 * k ? 700 : 400} fill={ink} />;
+      break;
+    default: {
+      // 図形。「枠線だけ」は、中を塗らない（中にある備品を、そのまま押せる。押せるのは、線の上だけ）
+      const paint = e.hollow
+        ? { fill: 'none', stroke: ink, strokeWidth: 3 * k, style: { pointerEvents: 'stroke' as const } }
+        : { fill: t.fill, stroke: t.stroke, strokeWidth: 2 };
+      const shape = (extra: Record<string, unknown>) =>
+        e.kind === 'ellipse' ? <ellipse cx={cx} cy={cy} rx={e.w / 2} ry={e.h / 2} {...extra} />
+          : e.kind === 'triangle' ? <polygon points={`${cx},${e.y} ${e.x + e.w},${e.y + e.h} ${e.x},${e.y + e.h}`} strokeLinejoin="round" {...extra} />
+            : <rect x={e.x} y={e.y} width={e.w} height={e.h} rx={e.kind === 'round' ? n2(Math.min(e.w, e.h) * 0.2) : undefined} {...extra} />;
+      body = <>{shape(paint)}{e.hollow && wide > 0 && shape({ fill: 'none', stroke: 'transparent', strokeWidth: wide, style: { pointerEvents: 'stroke' }, 'data-noexport': '1' })}</>;
+      // 三角形の文字は、重心（下から 1/3）に置く
+      const ty = e.kind === 'triangle' ? cy + e.h / 6 : cy;
+      if (lines.length > 0) text = turned(<Lines x={cx} y={ty} lines={lines} size={size} weight={700} fill={e.hollow ? (tone === 'white' ? t.text : ink) : t.text} />, cx, ty);
+    }
+  }
+  return (
+    <g
+      transform={turn(a, cx, cy)} data-free={e.kind}
+      // 画像は、出力のときに、図とは別に描く（export/pdf.ts。置き方を、ここに持たせる）
+      {...(e.kind === 'image' && src ? { 'data-img': JSON.stringify({ x: e.x, y: e.y, w: e.w, h: e.h, angle: a, flipX: !!e.flipX, flipY: !!e.flipY }) } : {})}
+      onPointerDown={onDown ? (ev) => onDown(ev, e.id) : undefined} style={onDown ? { cursor: 'move' } : { pointerEvents: 'none' }}
+    >
+      {body}
+      {text}
+      {selected && <rect x={e.x - 4} y={e.y - 4} width={e.w + 8} height={e.h + 8} data-noexport="1" fill="none" stroke="#1a73e8" strokeWidth={2.5} strokeDasharray="8 5" style={{ pointerEvents: 'none' }} />}
     </g>
   );
 }
@@ -273,18 +406,31 @@ function Item({ it, selected, onDown, k = 1 }: {
   const cx = it.x + s.w / 2, cy = it.y + s.h / 2;
   const lines = it.label ? it.label.split('\n') : [];
   const framed = cat === 'banner' || cat === 'pop';
-  // 枠に収まる文字サイズ（最長行の文字数から概算）
-  const longest = Math.max(1, ...lines.map((l) => l.length));
-  const fit = Math.min(s.w / (longest * 0.95), (s.h * 0.8) / Math.max(1, lines.length) / 1.3);
-  const size = Math.max(9, Math.min((cat === 'table' ? 15 : 17) * k, fit));
+  // 文字の向きは、パーツの傾きとは別（図の上での向き。決めていなければ、横書き）。phi は、枠に対する向き
+  const phi = itemTextTurn(it);
+  // 文字の大きさ: 決めてあれば、その大きさ。決めていなければ、枠に収まる大きさ
+  const own = it.textSize !== undefined;
+  const size = own ? it.textSize! * k : itemAutoText(it, k);
   const labelAbove = cat === 'pop';
+  let text: JSX.Element | null = null;
+  if (lines.length > 0 && labelAbove) {
+    // POP の表示名は、枠の外（文字の向きから見て、上）に、1 行で描く
+    if (phi === 0) text = <Lines x={cx} y={it.y - 11 * k} lines={[lines.join(' ')]} size={size} fill="#333" />;
+    else {
+      const t = (phi * Math.PI) / 180, sn = Math.sin(t), cs = Math.cos(t);
+      const d = (s.w * Math.abs(sn) + s.h * Math.abs(cs)) / 2 + 11 * k;
+      const lx = n2(cx + sn * d), ly = n2(cy - cs * d);
+      text = <g transform={`rotate(${n2(phi)} ${lx} ${ly})`}><Lines x={lx} y={ly} lines={[lines.join(' ')]} size={size} fill="#333" /></g>;
+    }
+  } else if (lines.length > 0) {
+    const el = <Lines x={cx} y={cy} lines={lines} size={size} sub={own ? size * 0.8 : Math.max(9, size * 0.8)} weight={cat === 'table' || framed ? 400 : 700} fill={st.text} />;
+    text = phi === 0 ? el : <g transform={`rotate(${n2(phi)} ${n2(cx)} ${n2(cy)})`}>{el}</g>;
+  }
   return (
     <g transform={turn(drawAngle(it.angle), cx, cy)} onPointerDown={onDown ? (ev) => onDown(ev, it.id) : undefined} style={onDown ? { cursor: 'move' } : { pointerEvents: 'none' }}>
       <rect x={it.x} y={it.y} width={s.w} height={s.h} rx={Math.min(st.rx, s.w / 2, s.h / 2)} fill={it.known ? st.fill : '#eee'} stroke={it.known ? st.stroke : '#c00'} strokeWidth={1.8} strokeDasharray={it.known ? undefined : '6 4'} />
       {framed && <rect x={it.x + 5} y={it.y + 5} width={Math.max(0, s.w - 10)} height={Math.max(0, s.h - 10)} fill="#f3f0ea" stroke="#d8d2c4" strokeWidth={1} />}
-      {lines.length > 0 && (labelAbove
-        ? <Lines x={cx} y={it.y - 11 * k} lines={[lines.join(' ')]} size={13 * k} fill="#333" />
-        : <Lines x={cx} y={cy} lines={lines} size={size} sub={Math.max(9, size * 0.8)} weight={cat === 'table' || framed ? 400 : 700} fill={st.text} />)}
+      {text}
       {selected && <rect x={it.x - 4} y={it.y - 4} width={s.w + 8} height={s.h + 8} data-noexport="1" fill="none" stroke="#1a73e8" strokeWidth={2.5} strokeDasharray="8 5" />}
     </g>
   );
@@ -292,14 +438,14 @@ function Item({ it, selected, onDown, k = 1 }: {
 
 // ── 提出用の体裁（finish のあるモデルだけ） ─────────────────────────
 
-const DIM_BADGE: Record<FigureFinish['dimension'], string> = {
-  unconfirmed: '配置イメージ・寸法未確認', partial: '一部の寸法は未確認', confirmed: '',
-};
-/** 図の下に出す、寸法の確認状況の文（確認の根拠を除いた部分） */
+/**
+ * 図の下に出す、寸法の確認状況の文（確認の根拠を除いた部分）。
+ * 確認していない間は、短い注意書きだけにする（Version 6.6。それまでは、タイトルの下の枠と、図の下の長い文の、2 か所に出していた）
+ */
 function dimensionMain(f: Pick<FigureFinish, 'dimension'>): string {
   if (f.dimension === 'confirmed') return '寸法：確認済み';
-  if (f.dimension === 'partial') return '寸法：一部確認／未確認の箇所があります。縮尺は参考です';
-  return '寸法：未確認／配置イメージです。縮尺は正確ではありません';
+  if (f.dimension === 'partial') return '※ 一部の寸法は未確認';
+  return '※ 配置イメージ（寸法未確認）';
 }
 /** 確認の根拠（未確認の間は、出さない） */
 const dimensionNoteOf = (f: Pick<FigureFinish, 'dimension' | 'dimensionNote'>): string =>
@@ -327,16 +473,20 @@ const meters = (cm: number) => `${cm / 100}m`;
 export const fitSize = (text: string, room: number, max: number): number =>
   Math.min(max, (Math.max(0, room) * 0.94) / Math.max(1, units(text)));
 
-/** タイトル帯の中の、各行の位置（上端からの距離）と、帯の高さ */
+/**
+ * タイトル帯の中の、各行の位置（上端からの距離）と、帯の高さ。
+ * 出さないもの（タイトル・会期・注記・作成日）のぶんの高さは、取らない（Version 6.6。図面を、そのぶん大きく出せる）
+ */
 function finishHead(m: FigureModel, k: number) {
-  // 1 行目は、右上の作成日と重ならないよう、従来（48）より少し下げる
-  let y = 58 * k;
-  const title = y;
-  let period: number | null = null, caption: number | null = null, badge: number | null = null;
-  if (m.period) { y += 32 * k; period = y; }
-  if (m.caption) { y += 30 * k; caption = y; }
-  if (m.finish && m.finish.dimension !== 'confirmed') { y += 24 * k; badge = y; y += 12 * k; }
-  return { title, period, caption, badge, height: y + 20 * k };
+  const date = !m.finish?.noDate;
+  let y = 0;
+  let title: number | null = null, period: number | null = null, caption: number | null = null;
+  // 1 行目は、右上の作成日と重ならないよう、少し下げる（作成日を出さないときは、上に詰める）
+  if (!m.finish?.noTitle) { y = (date ? 58 : 44) * k; title = y; }
+  if (m.period) { y = y > 0 ? y + 32 * k : (date ? 52 : 34) * k; period = y; }
+  if (m.caption) { y = y > 0 ? y + 30 * k : (date ? 50 : 30) * k; caption = y; }
+  // 何も出さないときは、図面の上に、わずかな余白だけを残す（作成日だけのときは、その 1 行ぶん）
+  return { title, period, caption, height: y > 0 ? y + 20 * k : date ? 32 * k : 8 * k };
 }
 
 interface LegendCell { key: LegendKey; x: number; row: number }
@@ -453,6 +603,10 @@ interface Props {
   stamp?: string;
   selectedItemIds?: string[];
   selectedEnvId?: string | null;
+  /** 大きさを変えるつまみを出すパーツ（Version 6.6。1 台だけを選んでいるとき。handle・onHandleDown と一緒に渡す） */
+  resizeItemId?: string | null;
+  /** レイアウトに置いた画像（フリーパーツの「画像」）の本体。番号 → 画像（案件の images）。渡さなければ、画像のパーツは、枠だけを描く */
+  images?: Record<string, { src: string }>;
   onItemDown?: (ev: PointerEvent, id: string) => void;
   onEnvDown?: (ev: PointerEvent, id: string) => void;
   onBackgroundDown?: (ev: PointerEvent) => void;
@@ -497,13 +651,14 @@ interface Props {
 const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
   {
     model, version = 1, stamp, selectedItemIds = [], selectedEnvId, onItemDown, onEnvDown, onBackgroundDown, areaLocked, handle, onHandleDown, gridCm = 0, hatchId = HATCH, view,
-    bgSrc, backdrop, bgSelected, onBgDown, marks,
+    bgSrc, backdrop, bgSelected, onBgDown, marks, resizeItemId, images,
   },
   ref,
 ) {
-  /** 触れないようにしている間は、会場区画・通路・区画（選んでいないもの）に、押した合図を渡さない（下にある背景が受ける） */
-  const envDown = (e: FigureEnv) => (areaLocked && isAreaEnv(e.kind) && selectedEnvId !== e.id ? undefined : onEnvDown);
+  /** 触れないようにしている間は、会場区画・通路・区画・備品の下に置いたフリーパーツ（選んでいないもの）に、押した合図を渡さない（下にある背景が受ける） */
+  const envDown = (e: FigureEnv) => (areaLocked && isAreaEl(e) && selectedEnvId !== e.id ? undefined : onEnvDown);
   const picked = handle && onHandleDown && selectedEnvId ? model.env.find((e) => e.id === selectedEnvId) : undefined;
+  const pickedItem = handle && onHandleDown && resizeItemId && !picked ? model.items.find((i) => i.id === resizeItemId) : undefined;
   const notes = model.notes;
   const sel = new Set(selectedItemIds);
   const W = model.width, H = model.height;
@@ -513,8 +668,15 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
   const HEAD = -box.y;
   const title = figureTitle(model, version);
   // 周辺環境は、並び順のとおりに描く。置けない場所・柱・電源・動線だけは、パーツより上に描く（Version 6 で足した種別だけ）
-  const under = model.env.filter((e) => !isOverEnv(e.kind));
-  const over = model.env.filter((e) => isOverEnv(e.kind));
+  const under = model.env.filter((e) => !isFreeKind(e.kind) && !isOverEl(e));
+  const over = model.env.filter((e) => !isFreeKind(e.kind) && isOverEl(e));
+  // フリーパーツ（Version 6.6）: 備品の下に置いたものは、備品のすぐ下。それ以外は、いちばん上（どちらも、並び順のとおり。後ろのものが、手前）
+  const back = model.env.filter((e) => isFreeKind(e.kind) && !isOverEl(e));
+  const front = model.env.filter((e) => isFreeKind(e.kind) && isOverEl(e));
+  const free = (e: FigureEnv) => (
+    <Free key={e.id} e={e} selected={selectedEnvId === e.id} onDown={envDown(e)} k={k} touch={handle ? handle.hit * 2 : 0}
+      src={e.kind === 'image' && e.img ? images?.[e.img]?.src : undefined} />
+  );
   const zones = model.env.filter((e) => e.kind === 'zone');
   const hatch = over.some((e) => e.kind === 'nogo') || !!fin?.legend.includes('nogo');
   const head = fin ? finishHead(model, k) : null;
@@ -526,8 +688,10 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
   const clipId = `${hatchId}-bgclip`;
   // 大きさを変えるつまみを出す相手（選んだ周辺環境か、選んでいる会場図）。右下の角の位置は、傾きを反映する
   const grip = !handle || !onHandleDown ? null
-    : bg && bgSelected ? { id: BG_HANDLE, box: bg, angle: bg.angle }
-      : picked ? { id: picked.id, box: picked, angle: drawAngle(picked.angle) } : null;
+    : bg && bgSelected ? { id: BG_HANDLE, box: bg, angle: bg.angle, end: false }
+      // 線・矢印のつまみは、終わりの端（長さと向きを変える）。それ以外は、右下の角
+      : picked ? { id: picked.id, box: picked, angle: envDrawAngle(picked), end: isLineKind(picked.kind) }
+        : pickedItem ? { id: pickedItem.id, box: pickedItem, angle: drawAngle(pickedItem.angle), end: false } : null;
 
   return (
     <svg
@@ -567,20 +731,9 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
       )}
       {head && fin ? (
         <>
-          <text x={W / 2} y={-HEAD + head.title} textAnchor="middle" fontSize={Math.min(36 * k, (W - 48 * k) / Math.max(1, units(title)))} fontWeight={700} fill={INK}>{title}</text>
-          {model.period && head.period !== null && <text x={W / 2} y={-HEAD + head.period} textAnchor="middle" fontSize={21 * k} fontWeight={700} fill={INK} data-testid="figure-period">会期 {model.period}</text>}
+          {head.title !== null && <text x={W / 2} y={-HEAD + head.title} textAnchor="middle" fontSize={Math.min(36 * k, (W - 48 * k) / Math.max(1, units(title)))} fontWeight={700} fill={INK} data-testid="figure-title">{title}</text>}
+          {model.period && head.period !== null && <text x={W / 2} y={-HEAD + head.period} textAnchor="middle" fontSize={Math.min(21 * k, (W - 48 * k) / Math.max(1, units(`会期 ${model.period}`)))} fontWeight={700} fill={INK} data-testid="figure-period">会期 {model.period}</text>}
           {model.caption && head.caption !== null && <text x={W / 2} y={-HEAD + head.caption} textAnchor="middle" fontSize={Math.min(18 * k, (W - 48 * k) / Math.max(1, units(model.caption)))} fill="#555">{model.caption}</text>}
-          {head.badge !== null && (() => {
-            const text = DIM_BADGE[fin.dimension];
-            // 幅の狭い図でも、枠ごと図の中に収める（「寸法未確認」の表示を、切らさない）
-            const size = fitSize(text, W - 56 * k, 17 * k), w = Math.min(W - 8 * k, units(text) * size + 40 * k), h = 30 * k;
-            return (
-              <g data-testid="figure-dimension-badge">
-                <rect x={W / 2 - w / 2} y={-HEAD + head.badge - h / 2} width={w} height={h} rx={h / 2} fill={WARN.fill} stroke={WARN.stroke} strokeWidth={1.6 * k} />
-                <text x={W / 2} y={-HEAD + head.badge + size * 0.36} textAnchor="middle" fontSize={size} fontWeight={700} fill={WARN.text}>{text}</text>
-              </g>
-            );
-          })()}
         </>
       ) : (
         <>
@@ -598,6 +751,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
       )}
 
       {under.map((e) => <Env key={e.id} e={e} selected={selectedEnvId === e.id} onDown={envDown(e)} k={k} hatch={hatchId} see={see} />)}
+      {back.map(free)}
       {model.items.map((it) => <Item key={it.id} it={it} selected={sel.has(it.id)} onDown={onItemDown} k={k} />)}
       {model.groups.map((g) => (
         <g key={g.groupId} style={{ pointerEvents: 'none' }}>
@@ -607,6 +761,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
       ))}
       {zones.map((e) => <ZoneLabel key={e.id} e={e} k={k} />)}
       {over.map((e) => <Env key={e.id} e={e} selected={selectedEnvId === e.id} onDown={envDown(e)} k={k} hatch={hatchId} />)}
+      {front.map(free)}
       {/* 縮尺を合わせていない会場図を、出力する図: 図面の左下に、参考であることを入れる（背景の図の縮尺を、正確なものと受け取られないように） */}
       {bg && bgPrinted && !bg.scaled && (
         <g data-testid="figure-bg-note"><Halo x={10 * k} y={H - 10 * k} text="背景の会場図は参考です（縮尺は未確認）" size={13 * k} fill={WARN.text} anchor="start" /></g>
@@ -667,7 +822,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
           {notes.map((n, i) => <text key={i} x={44} y={H + 58 + i * 24} fontSize={16} fill="#333">・{n}</text>)}
         </g>
       )}
-      {stamp && <text x={W - 16 * k} y={-HEAD + 22 * k} textAnchor="end" fontSize={13 * k} fill="#777">{stamp}</text>}
+      {stamp && !fin?.noDate && <text x={W - 16 * k} y={-HEAD + 22 * k} textAnchor="end" fontSize={13 * k} fill="#777" data-testid={fin ? 'figure-stamp' : undefined}>{stamp}</text>}
       {/* 大きさを変えるつまみ（選んだ周辺環境の右下の角）。いちばん上に描く。触れる範囲は、見た目より広い（指で押せるように） */}
       {grip && handle && onHandleDown && (() => {
         // 見えている範囲の外には出さない（図の右端・下端にある要素でも、つまみを押せるように）
@@ -675,12 +830,15 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
         // 右下の角と、つまみを離す向き。傾けたものは、枠の中心を軸に回した位置（傾きが無ければ、これまでと同じ位置）
         const g = grip.box, t = (grip.angle * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
         const mx = g.x + g.w / 2, my = g.y + g.h / 2;
-        const ax = grip.angle ? mx + (g.w / 2) * c - (g.h / 2) * s : g.x + g.w, ay = grip.angle ? my + (g.w / 2) * s + (g.h / 2) * c : g.y + g.h;
-        const ox = grip.angle ? handle.off * (c - s) : handle.off, oy = grip.angle ? handle.off * (s + c) : handle.off;
+        // 線・矢印は、終わりの端（線の向きに、離す）
+        const ax = grip.end ? mx + (g.w / 2) * c : grip.angle ? mx + (g.w / 2) * c - (g.h / 2) * s : g.x + g.w;
+        const ay = grip.end ? my + (g.w / 2) * s : grip.angle ? my + (g.w / 2) * s + (g.h / 2) * c : g.y + g.h;
+        const ox = grip.end ? handle.off * 1.4 * c : grip.angle ? handle.off * (c - s) : handle.off;
+        const oy = grip.end ? handle.off * 1.4 * s : grip.angle ? handle.off * (s + c) : handle.off;
         const edge = handle.r * 1.5;
         const hx = Math.max(Math.min(ax + ox, b.x + b.w - edge), b.x + edge), hy = Math.max(Math.min(ay + oy, b.y + b.h - edge), b.y + edge);
         return (
-          <g data-noexport="1" data-testid="resize-handle" onPointerDown={(ev) => onHandleDown(ev, grip.id)} style={{ cursor: 'nwse-resize' }}>
+          <g data-noexport="1" data-testid="resize-handle" data-grip={grip.end ? 'end' : 'corner'} onPointerDown={(ev) => onHandleDown(ev, grip.id)} style={{ cursor: grip.end ? 'crosshair' : 'nwse-resize' }}>
             <circle cx={hx} cy={hy} r={handle.hit} fill="transparent" />
             <line x1={ax} y1={ay} x2={hx} y2={hy} stroke="#1a73e8" strokeWidth={handle.r * 0.3} />
             <circle cx={hx} cy={hy} r={handle.r} fill="#fff" stroke="#1a73e8" strokeWidth={handle.r * 0.4} />

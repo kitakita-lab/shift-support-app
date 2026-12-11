@@ -95,9 +95,19 @@ export type EnvKind =
   | 'flow'      // 参加者の動線（矢印。案件ごと。会場の雛形には保存しない）
   | 'pillar'    // 柱（会場のもの）
   | 'power'     // 電源（会場のもの）
-  | 'nogo';     // 設置不可範囲（会場のもの）
+  | 'nogo'      // 設置不可範囲（会場のもの）
+  // ── ここから下は Version 6.6 で追加（フリーパーツ。自由に置く図形・線・文字・画像。個数・備品費・収支には、入らない） ──
+  | 'rect'      // 四角形
+  | 'round'     // 角丸四角形
+  | 'ellipse'   // 円・楕円
+  | 'triangle'  // 三角形（二等辺。傾きが 0 のとき、頂点が上）
+  | 'line'      // 線（幅＝長さ、奥行＝太さ）
+  | 'arrow'     // 矢印（傾きが 0 のとき、右向き）
+  | 'label'     // テキスト（文字だけ）
+  | 'image';    // 画像（画像そのものは、案件の images に持つ）
 
-export type Tone = 'gray' | 'purple' | 'green' | 'orange' | 'blue' | 'pink' | 'yellow';
+/** 色。white・black・red は、Version 6.6 で追加（フリーパーツだけに使う。それまでの種別には、出さない） */
+export type Tone = 'gray' | 'purple' | 'green' | 'orange' | 'blue' | 'pink' | 'yellow' | 'white' | 'black' | 'red';
 export type Dir = 'up' | 'down' | 'left' | 'right';
 
 export interface EnvElement {
@@ -114,9 +124,35 @@ export interface EnvElement {
   dir?: Dir;
   /**
    * 傾き（度。時計回り。枠の中心を軸に回す）。Version 6.5 で追加。0 以上 180 未満（0 のときは、項目そのものを持たない）。
-   * 180° 回した形は、枠としては同じなので、半回転の範囲だけを持つ（矢印の向きは dir で決める。文字が、逆さまにならない）
+   * 180° 回した形は、枠としては同じなので、半回転の範囲だけを持つ（矢印の向きは dir で決める。文字が、逆さまにならない）。
+   * フリーパーツ（Version 6.6）は、0 以上 360 未満（三角形・矢印・画像は、180° 回すと、別の形になるため）
    */
   angle?: number;
+  // ── 以下は Version 6.6 で追加（フリーパーツだけが使う。どれも任意。それまでの種別には、付けない） ──
+  /** 文字の向き（度。時計回り。図の上での向き。パーツの傾きとは、別に決める）。0 のときは、項目を持たない */
+  textAngle?: number;
+  /** 文字の大きさ（図の文字の基準での大きさ。無ければ、枠に合わせて自動） */
+  textSize?: number;
+  /** 枠線だけ（塗らない） */
+  hollow?: true;
+  /** 備品の下に描く（無ければ、備品の上に描く） */
+  back?: true;
+  /** 会場のもの（会場の雛形に保存する）。無ければ、案件ごとのもの（雛形には保存せず、雛形を読み込み直しても残す） */
+  venue?: true;
+  /** 画像の番号（案件の images の見出し）。image だけ */
+  img?: string;
+  /** 左右・上下の反転（image だけ。ほかの図形は、傾きで表す） */
+  flipX?: true;
+  flipY?: true;
+}
+
+/** レイアウトに置く画像 1 枚。取り込むときに、小さくして（長辺・容量に上限）、JPEG にしたもの */
+export interface PartImage {
+  /** 画像（data:image/jpeg;base64,… か png） */
+  src: string;
+  /** 画像の画素数（縦横比を出すのに使う） */
+  w: number;
+  h: number;
 }
 
 export interface PlacedItem {
@@ -135,6 +171,17 @@ export interface PlacedItem {
   groupId?: string;
   /** 手入力ラベル。空なら自動採番ラベル */
   label?: string;
+  // ── 以下は Version 6.6 で追加（どれも任意。無ければ、これまでと同じ） ──
+  /**
+   * この 1 台だけの寸法（cm。rot を反映する前の、幅・奥行）。無ければ、パーツマスタの寸法（マスタの寸法を直せば、一緒に変わる）。
+   * ここで変えても、パーツマスタ・ほかの案件には、影響しない。個数・備品費・席数にも、関係しない
+   */
+  w?: number;
+  h?: number;
+  /** 文字の向き（度。時計回り。図の上での向き。パーツの傾きとは、別に決める）。無ければ 0＝横書き */
+  textAngle?: number;
+  /** 文字の大きさ（図の文字の基準での大きさ。無ければ、枠に合わせて自動） */
+  textSize?: number;
 }
 
 export interface LayoutGroup {
@@ -180,7 +227,15 @@ export interface Layout {
    * 画像を入れると、配置を 1 つ動かすたびに、画像ごと送ることになる）。この項目が無いレイアウトには、会場図を出さない。
    */
   bg?: LayoutBg;
+  /**
+   * PDF の用紙の向き（A4）。Version 6.6 で追加。無ければ、図の縦横から自動で決める（それまでと同じ）。
+   * 図そのものは変わらないので、図の指紋・版には、関係しない
+   */
+  paper?: PaperDir;
 }
+
+/** PDF の用紙の向き（A4 縦・A4 横） */
+export type PaperDir = 'portrait' | 'landscape';
 
 /**
  * 会場図（背景）の置き方。位置・大きさは、図面の座標（cm）。回転は、枠の中心が軸。
@@ -234,7 +289,15 @@ export interface Finish {
   dimension: DimensionStatus;
   /** 確認の根拠（例: 2026-12-02 区画図で確認）。一部確認・確認済みのときに、図に出す */
   dimensionNote: string;
+  /**
+   * 図に出す・出さない（Version 6.6）。無い項目は、初期設定（タイトル・会期・制作表記・作成日・版番号は出す／凡例・未確認事項は出さない）。
+   * 出さないものも、内容は消さない（未確認事項は、内部の記録として残る）。凡例は、ここで決める（上の legend は、古い版のアプリのために、同じ値を書いておく）
+   */
+  show?: Partial<Record<FinishPart, boolean>>;
 }
+
+/** 図に出す・出さないを選べるもの */
+export type FinishPart = 'title' | 'period' | 'legend' | 'notes' | 'credit' | 'date' | 'version';
 
 /** 会場情報の根拠。official＝公式情報／photo＝自社で撮った写真／measured＝実測／estimated＝推定／unconfirmed＝未確認 */
 export type FactBasis = 'official' | 'photo' | 'measured' | 'estimated' | 'unconfirmed';
@@ -511,6 +574,13 @@ export interface Project {
   venueFeeRatePct: number;
   otherCosts: OtherCost[];
   layout: Layout;
+  /**
+   * Version 6.6 で追加（任意）。
+   * レイアウトに置いた画像（フリーパーツの「画像」）。見出しは、画像の要約値（EnvElement.img が指す）。
+   * レイアウト（layout）の外に持つ: レイアウトは、全体で 1 つの項目として保存・送信するので、中に入れると、配置を 1 つ動かすたびに、画像ごと送ることになる。
+   * レイアウトで使っていない画像は、レイアウトを変えたときに、ここから外す
+   */
+  images?: Record<string, PartImage>;
   updatedAt: number;
   // ── 以下は Version 4 で追加（すべて任意。無ければ従来どおりの汎用の試算） ──
   /** JCOS 案件の収支の条件 */

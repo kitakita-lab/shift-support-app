@@ -11,8 +11,8 @@
 //
 // 会場図（背景の画像。Version 6.5）: 出力に入れる会場図は、モデルに入れる（画像の要約値と、置き方）。画像そのものは、モデルにも指紋にも入れない
 // （描くときに、要約値の合う画像を、別に受け取る）。出力に入れない会場図（画面にだけ出す）は、編集用の表示なので、モデルに入れない。
-import { DimensionStatus, Dir, EnvElement, EnvKind, Finish, Layout, LayoutBg, PartCategory, PartType, SeatRole, Tone, VenueMap } from '../types';
-import { GroupLabel, buildLabels, itemSize, layoutTitle, matchBg, nextVersion, normAngle, noteLines } from './layout';
+import { DimensionStatus, Dir, EnvElement, EnvKind, Finish, FinishPart, Layout, LayoutBg, PartCategory, PartImage, PartType, SeatRole, Tone, VenueMap } from '../types';
+import { GroupLabel, buildLabels, envAngle, isFreeKind, itemSize, layoutTitle, matchBg, nextVersion, normAngle, noteLines, shows, textSizeOf } from './layout';
 import { compactDate, periodText } from './util';
 
 export interface FigureEnv {
@@ -24,8 +24,18 @@ export interface FigureEnv {
   sublabel?: string;
   tone?: Tone;
   dir?: Dir;
-  /** 傾き（度。0 より大きく 180 未満）。傾けたものだけに入る（傾きの無いものの形・指紋を、これまでと同じに保つ） */
+  /** 傾き（度。0 より大きく 180 未満。フリーパーツは 360 未満）。傾けたものだけに入る（傾きの無いものの形・指紋を、これまでと同じに保つ） */
   angle?: number;
+  // ── 以下は、フリーパーツ（Version 6.6）だけに入る ──
+  /** 文字の向き（度。図の上での向き。0 は入れない）・文字の大きさ（決めてあるものだけ）。文字のあるものだけに入る */
+  textAngle?: number;
+  textSize?: number;
+  /** 枠線だけ・備品の下に描く・画像の番号・画像の反転 */
+  hollow?: true;
+  back?: true;
+  img?: string;
+  flipX?: true;
+  flipY?: true;
 }
 export interface FigureItem {
   id: string;
@@ -40,6 +50,13 @@ export interface FigureItem {
   label: string;
   /** 傾き（度。0 より大きく 180 未満）。傾けたものだけに入る */
   angle?: number;
+  /**
+   * 文字の向き（度。図の上での向き。Version 6.6）。文字のあるパーツのうち、向きを決めてあるもの・傾けてあるものに入る
+   * （傾けたパーツの文字は、それまで、パーツと一緒に傾いていた。いまは、決めていなければ 0＝横書き。図が変わるので、指紋も変える）
+   */
+  textAngle?: number;
+  /** 文字の大きさ（決めてあるものだけ） */
+  textSize?: number;
 }
 
 /** 会場図（背景）の、図に出る形。画像は、要約値（image）で指す */
@@ -78,6 +95,15 @@ export interface FigureFinish {
   dimension: DimensionStatus;
   /** 確認の根拠（未確認のときは ''。図に出さないので、指紋にも入れない） */
   dimensionNote: string;
+  /**
+   * 体裁の描き方の世代（Version 6.6 から 2）。タイトル帯・図の下の描き方を変えたので、それまでに出力した版と、同じ図として扱わない
+   * （指紋が変わり、次に出力するときに、次の版になる）
+   */
+  style: 2;
+  /** 出さないもの（Version 6.6。案件の図で、出さないと決めたものだけ）: タイトル・作成日・版番号 */
+  noTitle?: true;
+  noDate?: true;
+  noVersion?: true;
 }
 
 export interface FigureModel {
@@ -110,8 +136,27 @@ export interface FigureContext {
 
 /** 周辺環境 1 つを、その種別が実際に描画に使う項目だけにする */
 function envOf(e: EnvElement): FigureEnv {
-  const angle = normAngle(e.angle);
+  const angle = envAngle(e);
   const base: FigureEnv = { id: e.id, kind: e.kind, x: e.x, y: e.y, w: e.w, h: e.h, label: e.label ?? '', ...(angle !== 0 ? { angle } : {}) };
+  if (isFreeKind(e.kind)) {
+    // フリーパーツ: 色・重なり（備品の下か）と、種別ごとに使うものだけ。「会場のもの」の印は、図に出ないので、入れない
+    const back = e.back === true ? { back: true as const } : {};
+    const tone = e.tone ?? 'gray';
+    if (e.kind === 'image') {
+      // 画像の名称は、図に描かない（一覧で見分けるための名前）
+      return { ...base, label: '', img: typeof e.img === 'string' ? e.img : '', ...(e.flipX === true ? { flipX: true as const } : {}), ...(e.flipY === true ? { flipY: true as const } : {}), ...back };
+    }
+    const size = textSizeOf(e.textSize), ta = normAngle(e.textAngle, 360);
+    const hasText = base.label !== '';
+    return {
+      ...base, tone,
+      // テキストは、パーツの傾きが、そのまま文字の向き（文字の向きを、別には持たない）
+      ...(hasText && e.kind !== 'label' && ta !== 0 ? { textAngle: ta } : {}),
+      ...(hasText && size !== undefined ? { textSize: size } : {}),
+      ...((e.kind === 'rect' || e.kind === 'round' || e.kind === 'ellipse' || e.kind === 'triangle') && e.hollow === true ? { hollow: true as const } : {}),
+      ...back,
+    };
+  }
   switch (e.kind) {
     case 'shop': return { ...base, sublabel: e.sublabel ?? '', tone: e.tone ?? 'gray' };
     case 'wall': return { ...base, tone: e.tone === 'orange' ? 'orange' : 'gray' };       // 橙かそれ以外かだけが色を変える
@@ -138,14 +183,58 @@ export function legendOf(env: FigureEnv[], items: FigureItem[]): LegendKey[] {
   return LEGEND_ORDER.filter((k) => used.has(k));
 }
 
-/** 体裁を、図に出る形にする。雛形の編集では、寸法の確認状況だけを出す（凡例・制作表記は案件の図のもの） */
+/**
+ * 体裁を、図に出る形にする。雛形の編集では、寸法の確認状況だけを出す（凡例・制作表記は案件の図のもの）。
+ * 出す・出さない（Version 6.6）は、案件の図だけに効く（雛形の編集では、タイトルを、いつも出す）
+ */
 function finishOf(f: Finish, env: FigureEnv[], items: FigureItem[], mode: FigureContext['mode']): FigureFinish {
+  const project = mode === 'project';
+  const off = (part: FinishPart) => project && !shows(f, part);
   return {
-    legend: f.legend && mode === 'project' ? legendOf(env, items) : [],
-    credit: mode === 'project' ? f.credit.trim() : '',
+    legend: project && shows(f, 'legend') ? legendOf(env, items) : [],
+    credit: project && shows(f, 'credit') ? f.credit.trim() : '',
     dimension: f.dimension,
     dimensionNote: f.dimension === 'unconfirmed' ? '' : f.dimensionNote.trim(),
+    style: 2,
+    ...(off('title') ? { noTitle: true as const } : {}),
+    ...(off('date') ? { noDate: true as const } : {}),
+    ...(off('version') ? { noVersion: true as const } : {}),
   };
+}
+
+// ── レイアウトに置く画像（フリーパーツの「画像」。案件の images に持つ。types.ts の PartImage） ──
+/** 取り込むときに収める大きさ（data URL の文字数。1 枚）。案件の 1 件のドキュメント（共有データは 1MB まで）に、何枚か入る大きさにする */
+export const IMG_MAX_CHARS = 80_000;
+/** 受け取る大きさの上限（1 枚。これより大きい画像は、読み込まない。ファイル・バックアップから入ってくるもの） */
+export const IMG_HARD_MAX = 200_000;
+/** 1 つの案件に持てる画像の、合計の大きさ（文字数）。これを超えるときは、足さない */
+export const IMG_TOTAL_MAX = 400_000;
+/** レイアウトに置く画像として、受け取れる文字列か（JPEG・PNG の data URL。base64）。ほかの場所を指す URL は、受け取らない */
+export function isImageSrc(src: unknown): src is string {
+  return typeof src === 'string' && src.length <= IMG_HARD_MAX && /^data:image\/(jpeg|png);base64,[A-Za-z0-9+/]+=*$/.test(src);
+}
+/** 画像の番号（画像の要約値。同じ画像なら、同じ値。図の指紋に入る） */
+export const imageId = (src: string): string => digest(src);
+/**
+ * 保存されていた画像の一覧を、形の正しいものだけにする。見出し（番号）が、画像の要約値と合わないものは、外す
+ * （番号と画像が食い違って、違う図が、同じ版に見えないように）。1 枚も残らなければ undefined
+ */
+export function hydrateImages(raw: unknown): Record<string, PartImage> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, PartImage> = {};
+  const size = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 1 ? Math.round(v) : null);
+  for (const [id, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+    const r = v as Record<string, unknown>;
+    const w = size(r.w), h = size(r.h);
+    if (!isImageSrc(r.src) || w === null || h === null || imageId(r.src) !== id) continue;
+    out[id] = { src: r.src, w, h };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+/** 画像の一覧の、合計の大きさ（文字数） */
+export function imagesSize(images: Record<string, PartImage> | undefined): number {
+  return Object.values(images ?? {}).reduce((n, i) => n + i.src.length, 0);
 }
 
 // ── 会場図の画像（会場マスタの行に持つ。types.ts の VenueMap） ──
@@ -203,6 +292,7 @@ export function figureModel(layout: Layout, partTypes: PartType[], ctx: FigureCo
     const category = pt?.category ?? 'other';
     const label = labels.items.get(it.id) ?? '';
     const angle = normAngle(it.angle);
+    const ta = normAngle(it.textAngle, 360), ts = textSizeOf(it.textSize);
     return {
       id: it.id, x: it.x, y: it.y, w: s.w, h: s.h, category,
       role: pt && category === 'chair' ? (pt.seatRole ?? 'work') : null,
@@ -210,14 +300,20 @@ export function figureModel(layout: Layout, partTypes: PartType[], ctx: FigureCo
       // POP は表示名を枠の上に 1 行で描く（改行は空白でつなぐ）。描かれる形にそろえておく（改行の有無だけで版が上がらないように）
       label: category === 'pop' ? label.replace(/\n/g, ' ') : label,
       ...(angle !== 0 ? { angle } : {}),
+      // 文字の向き・大きさ（Version 6.6）。文字のあるパーツだけ。傾けたパーツは、向きを決めていなくても入れる（0＝横書き。FigureItem の説明）
+      ...(label !== '' && (ta !== 0 || angle !== 0) ? { textAngle: ta } : {}),
+      ...(label !== '' && ts !== undefined ? { textSize: ts } : {}),
     };
   });
   const bg = layout.bg?.noPrint ? undefined : figureBg(layout.bg, ctx.map);
+  // 出す・出さない（Version 6.6）は、体裁のある案件の図だけに効く（体裁の無い図・雛形の編集は、これまでどおり）
+  const on = (part: FinishPart) => !layout.finish || ctx.mode !== 'project' || shows(layout.finish, part);
   return {
     title: ctx.mode === 'project' ? { kind: 'project', project: ctx.projectName, venue: ctx.venueName } : { kind: 'template', venue: ctx.venueName },
-    period: ctx.mode === 'project' ? periodText(ctx.startDate, ctx.endDate) : '',
+    period: ctx.mode === 'project' && on('period') ? periodText(ctx.startDate, ctx.endDate) : '',
     caption: layout.caption,
-    notes: noteLines(layout.notes),
+    // 未確認事項は、出さないと決めていても、レイアウトには残る（内部の記録）。図に出すものだけを、モデルに入れる
+    notes: on('notes') ? noteLines(layout.notes) : [],
     width: layout.width,
     height: layout.height,
     env,
@@ -233,7 +329,7 @@ export function figureModel(layout: Layout, partTypes: PartType[], ctx: FigureCo
 /** 図面タイトル（版番号つき） */
 export function figureTitle(m: FigureModel, version: number): string {
   if (m.title.kind === 'template') return `${m.title.venue || '会場'} 雛形`;
-  return layoutTitle(m.title.project, m.title.venue, version);
+  return layoutTitle(m.title.project, m.title.venue, version, !m.finish?.noVersion);
 }
 
 /**
@@ -265,7 +361,7 @@ export type Section = (typeof SECTIONS)[number];
 export const SECTION_LABEL: Record<Section, string> = {
   title: '案件名・会場名', period: '会期', caption: 'タイトル下の注記', notes: '未確認事項',
   size: '図面サイズ', env: '周辺環境', items: 'パーツ（位置・寸法・種類・表示名）',
-  finish: '体裁（凡例・制作表記・寸法の確認状況）',
+  finish: '体裁（図に出す項目・制作表記・寸法の確認状況）',
   bg: '会場図（背景）',
 };
 export type Fingerprint = Record<string, string>;
