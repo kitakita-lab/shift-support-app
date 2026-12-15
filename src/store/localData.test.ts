@@ -4,8 +4,10 @@ import { describe, expect, it } from 'vitest';
 import { defaultJcos, jcosEstimate, withJcosDay } from '../domain/jcos';
 import { QUOTE_LIMITS, emptyIssuer, isQuoteBox, newQuote, quoteTotals, withoutQuoteBox } from '../domain/quote';
 import { unmatchedGaps, usableReportDays } from '../domain/report';
-import { makeMap } from '../domain/figure';
-import { quoteBoxProject } from '../domain/seed';
+import { imageId, makeMap } from '../domain/figure';
+import { addPart, emptyLayout } from '../domain/layout';
+import { PROMO_IMG_HARD_MAX, promoOf, setPromo } from '../domain/promo';
+import { defaultPartTypes, quoteBoxProject } from '../domain/seed';
 import { mkContent, mkData, mkProject, venue1 } from '../domain/testkit';
 import { projectWarnings } from '../domain/warnings';
 import { AppData, Project, ReportSync } from '../types';
@@ -185,5 +187,43 @@ describe('見積書（案件の中に持つ。Version 7）', () => {
     expect(loaded.projects[1].quotes).toEqual(box.quotes);
     expect(withoutQuoteBox(loaded).projects.map((p) => p.id)).toEqual(['p1']);
     expect(() => usable(loaded.projects[1])).not.toThrow();
+  });
+});
+
+describe('Version 7.1 の項目（販促物の控え・プレビュー画像）', () => {
+  const thumb = { src: 'data:image/jpeg;base64,/9j/4AAQAAAA', w: 283, h: 400 };
+  const id = imageId(thumb.src);
+  const pop = defaultPartTypes().find((t) => t.id === 'pt-pop-l')!;
+  const withPromo = () => {
+    const l = addPart(emptyLayout(), pop);
+    return setPromo(l, l.items[0].id, { name: '体験メニュー', ver: 'v2', url: 'https://example.com/print/a1.pdf', img: id });
+  };
+  it('控えと、プレビュー画像は、保存して読み直しても、そのまま残る（何度読んでも、同じ）', () => {
+    const p = mkProject({ layout: withPromo(), promoImages: { [id]: thumb } });
+    const h = hydrateProject(JSON.parse(JSON.stringify(p)) as Project);
+    expect(h.promoImages).toEqual({ [id]: thumb });
+    expect(promoOf(h.layout.items[0])).toEqual({ name: '体験メニュー', ver: 'v2', url: 'https://example.com/print/a1.pdf', img: id });
+    expect(hydrateProject(h)).toEqual(h);
+    expect(() => usable(h)).not.toThrow();
+  });
+  it('これまでの案件（控えを持たない）には、項目を足さない', () => {
+    const h = hydrateProject(mkProject());
+    expect('promoImages' in h).toBe(false);
+    expect(h.layout.items.every((i) => !('promo' in i))).toBe(true);
+  });
+  it('形の違うプレビュー画像（画像でない・番号が合わない・大きすぎる）は、外す。1 枚も残らなければ、項目ごと持たない', () => {
+    const big = { src: `data:image/jpeg;base64,${'A'.repeat(PROMO_IMG_HARD_MAX)}`, w: 400, h: 400 };
+    const mixed = hydrateProject(broken({ promoImages: { [id]: thumb, wrong: thumb, [imageId(big.src)]: big, x: 5 } }));
+    expect(mixed.promoImages).toEqual({ [id]: thumb });
+    for (const v of ['x', 5, null, [], {}, { [id]: { src: 'https://example.com/a.jpg', w: 1, h: 1 } }]) {
+      expect('promoImages' in hydrateProject(broken({ promoImages: v })), JSON.stringify(v)).toBe(false);
+    }
+  });
+  it('形の違う控え（文字でない・長すぎる）が入っていても、読むときに整える（画面が落ちない）', () => {
+    const l = withPromo();
+    const junk = { ...l, items: [{ ...l.items[0], promo: { name: 5, ver: 'v'.repeat(500), img: 'not-an-id', memo: '   ' } }] };
+    const h = hydrateProject(broken({ layout: junk }));
+    expect(promoOf(h.layout.items[0])).toEqual({ ver: 'v'.repeat(20) });
+    expect(() => usable(h)).not.toThrow();
   });
 });

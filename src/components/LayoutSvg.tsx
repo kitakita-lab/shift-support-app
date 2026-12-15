@@ -646,12 +646,18 @@ interface Props {
    * 指定したときは、図の全体の枠を data-fullbox に持たせる（PDF・画像の出力は、見えている範囲ではなく、全体を使う）。
    */
   view?: { x: number; y: number; w: number; h: number };
+  /**
+   * パーツに付ける番号の印（Version 7.1。編集中だけ: 販促物の一覧を開いている間、控えのあるパーツに、一覧と同じ番号を出す）。出力には含めない。
+   * badgeR は、印の半径（cm。画面上の大きさが変わらないよう、呼ぶ側が、表示の倍率から決める）
+   */
+  badges?: { id: string; text: string }[];
+  badgeR?: number;
 }
 
 const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
   {
     model, version = 1, stamp, selectedItemIds = [], selectedEnvId, onItemDown, onEnvDown, onBackgroundDown, areaLocked, handle, onHandleDown, gridCm = 0, hatchId = HATCH, view,
-    bgSrc, backdrop, bgSelected, onBgDown, marks, resizeItemId, images,
+    bgSrc, backdrop, bgSelected, onBgDown, marks, resizeItemId, images, badges, badgeR,
   },
   ref,
 ) {
@@ -842,6 +848,30 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
             <circle cx={hx} cy={hy} r={handle.hit} fill="transparent" />
             <line x1={ax} y1={ay} x2={hx} y2={hy} stroke="#1a73e8" strokeWidth={handle.r * 0.3} />
             <circle cx={hx} cy={hy} r={handle.r} fill="#fff" stroke="#1a73e8" strokeWidth={handle.r * 0.4} />
+          </g>
+        );
+      })()}
+      {/* パーツの番号の印（編集中だけ。販促物の一覧と同じ番号）。パーツの左下の角に置く（POP の表示名は、枠の上に出るので、上の角には、置かない。
+          傾けたものは、枠の中心を軸に回した位置）。見えている範囲の外には、出さない */}
+      {badges && badges.length > 0 && (() => {
+        const r = badgeR ?? (handle?.r ?? 6 * k) * 1.6;
+        const b = view ?? box;
+        return (
+          <g data-noexport="1" data-testid="promo-badges" fontFamily={FONT} style={{ pointerEvents: 'none' }}>
+            {badges.map((bd) => {
+              const it = model.items.find((i) => i.id === bd.id);
+              if (!it) return null;
+              const t = (drawAngle(it.angle) * Math.PI) / 180, c = Math.cos(t), sn = Math.sin(t);
+              const cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+              const x = Math.max(b.x + r, Math.min(b.x + b.w - r, cx - (it.w / 2) * c - (it.h / 2) * sn));
+              const y = Math.max(b.y + r, Math.min(b.y + b.h - r, cy - (it.w / 2) * sn + (it.h / 2) * c));
+              return (
+                <g key={bd.id} data-badge={bd.id}>
+                  <circle cx={n2(x)} cy={n2(y)} r={n2(r)} fill="#c2185b" stroke="#ffffff" strokeWidth={n2(r * 0.18)} />
+                  <text x={n2(x)} y={n2(y + r * 0.37)} textAnchor="middle" fontSize={n2(r * (bd.text.length > 1 ? 0.95 : 1.15))} fontWeight={700} fill="#ffffff">{bd.text}</text>
+                </g>
+              );
+            })}
           </g>
         );
       })()}

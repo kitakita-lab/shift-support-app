@@ -182,6 +182,30 @@ export interface PlacedItem {
   textAngle?: number;
   /** 文字の大きさ（図の文字の基準での大きさ。無ければ、枠に合わせて自動） */
   textSize?: number;
+  // ── 以下は Version 7.1 で追加（任意。無ければ、これまでと同じ） ──
+  /**
+   * このパーツ（POP・バナーなど）に掲げる販促物の控え。個数・備品費・席数には、関係しない。図（PDF・画像）にも、出さない。
+   * 案件の図の中に、写しとして持つ（販促物の一覧のような、別の正本は持たない）。あとで販促物を作り直しても、この案件の記録は変わらない
+   */
+  promo?: Promo;
+}
+
+/**
+ * 販促物の控え（Version 7.1）。どの項目も、無ければ持たない。原本（印刷用のデータ）は、アプリに入れず、場所（url）だけを持つ
+ */
+export interface Promo {
+  /** 名称（例: 体験メニュー A1 ポスター） */
+  name?: string;
+  /** 版（例: v2・2026 冬） */
+  ver?: string;
+  /** 印刷サイズ（例: A1・W600×H1800mm） */
+  size?: string;
+  /** 印刷用の原本の場所（https:// で始まる場所）。開くための場所だけを持つ（原本そのものは、入れない） */
+  url?: string;
+  /** 設置メモ（例: 入口の右・目線の高さ） */
+  memo?: string;
+  /** プレビュー画像（小さくしたもの）の番号。案件の promoImages の見出し */
+  img?: string;
 }
 
 export interface LayoutGroup {
@@ -647,6 +671,13 @@ export interface Project {
    * レイアウトで使っていない画像は、レイアウトを変えたときに、ここから外す
    */
   images?: Record<string, PartImage>;
+  /**
+   * Version 7.1 で追加（任意）。
+   * 販促物のプレビュー画像（小さくしたもの。見出しは、画像の要約値。パーツの promo.img が指す）。
+   * 図に置く画像（images）とは、別の項目にする: 更新前の画面を開いたままの端末は、図を変えると、images を「図に置いた画像だけ」に整え直すので、
+   * 同じ項目に入れると、プレビュー画像が消えてしまう。図で使っていないものは、図を変えたときに、ここから外す
+   */
+  promoImages?: Record<string, PartImage>;
   updatedAt: number;
   // ── 以下は Version 4 で追加（すべて任意。無ければ従来どおりの汎用の試算） ──
   /** JCOS 案件の収支の条件 */

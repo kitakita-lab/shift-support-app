@@ -1021,7 +1021,10 @@ add('F7', '出力する図（PDF・PNG の元になる SVG）に、選択枠・�
   await page.locator('[data-testid="finish-enable"]').click();
   await page.locator('[data-testid="finish-legend"]').check();                             // 凡例も、出力に入れる（初めは、入れない）
   await page.locator('.toolbar select:not([data-testid="paper-select"])').selectOption('50');   // 補助グリッドを出す（吸着の欄。用紙の向きの欄ではなく）
-  // テーブルを選ぶ（選択枠が出る）。椅子が重なっていることがあるので、テーブルの左上の角を押す
+  // テーブルを選ぶ（選択枠が出る）。椅子が重なっていることがあるので、テーブルの左上の角を押す。
+  // 体裁の欄（左の欄の下のほう）を押すために、ページが下へ送られているので、図の見える所まで戻してから、位置を測る
+  // （送られたままだと、押す位置が、画面の上の帯の下に入ることがある。左の欄の長さで変わる）
+  await page.evaluate(() => window.scrollTo(0, 0));
   const table = await page.locator('svg.layout-svg rect[rx="3"]').first().boundingBox();
   await page.mouse.click(table.x + 4, table.y + 4);
   ok(await page.locator('svg.layout-svg [data-noexport]').count() >= 2, '前提: 画面には選択枠と補助グリッドが出ている');

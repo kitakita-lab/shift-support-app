@@ -29,6 +29,10 @@
 //   （「備品の下に置く」にしたものは、会場区画・通路と同じ扱い）。個数・収支には、入らない。
 //   備品は、1 台ごとに、幅・奥行を変えられる（数値・右下の ●）。備品・グループ・フリーパーツを、左右・上下に反転できる。
 //   文字の向き・大きさは、パーツの傾きとは別に決められる。案件名・会期を、この画面から直せる（基本情報と同じデータ）
+// - Version 7.1:
+//   販促物の控え: POP・バナーなどのパーツに、掲げる販促物（名称・版・印刷サイズ・原本の場所・設置メモ・小さいプレビュー画像）を控えられる（domain/promo.ts）。
+//   控えは、「選択中」の欄の「販促物」で直す。「販促物の一覧」で、この図のどこに、何を掲げるかを見渡せる（開いている間は、図の上に番号を出す）。
+//   図（PDF・画像）・個数・収支には、出ない。控えだけの変更では、出力済みの版を進めない。プレビュー画像は、案件の promoImages に持つ（図で使っているものだけ）
 // - 版の表示と PDF 出力は、図の内容の指紋（domain/figure.ts）で決める。出力後に、エディタの外（案件名・会場名・会期・
 //   パーツマスタ）で図が変わった場合は、次の版（未出力）として表示し、次に出力した時点でその版として記録する（作業ログ D-21）
 import { CSSProperties, ChangeEvent, KeyboardEvent, MutableRefObject, PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -47,10 +51,13 @@ import {
   applyLayoutImport, buildLayoutFile, buildTemplateFile, differentVenueName, factsFromFile, fileSummary, layoutFileName, mapFromFile, mergeFacts, parseLayoutFile,
   planLayoutImport, templateFromFile,
 } from '../domain/layoutFile';
+import {
+  PROMO_IMG_TOTAL_MAX, PROMO_LIMITS, PromoBookEntry, PromoText, isPromoCategory, onlyPromoChanged, promoLink, promoOf, promoRows, promoTitle, setPromo, usedPromoImages,
+} from '../domain/promo';
 import { localDate } from '../domain/util';
 import { MAX_ZOOM, View, fitTo, panBy, pinch, viewBoxOf, zoomBy, zoomPercent } from '../domain/view';
 import { canShareFile, downloadBlob, readTextFile, shareFile } from '../export/download';
-import { fileToImage, fileToMap } from '../export/image';
+import { fileToImage, fileToMap, fileToThumb } from '../export/image';
 import { downloadSvgAsPdf, downloadSvgAsPng } from '../export/pdf';
 import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, LayoutBg, PaperDir, PartImage, PartType, PlacedItem, Tone, VenueFact, VenueMap, Warning } from '../types';
 import Grid, { Col, n0 } from './Grid';
@@ -121,6 +128,11 @@ export interface LayoutChangeExtra {
    * 項目が無ければ、画像は、そのまま。図と、同じ 1 回の更新で入れる（画像だけが先に消える・図だけが先に変わる、ということが無いように）
    */
   images?: Record<string, PartImage>;
+  /**
+   * 販促物のプレビュー画像（Version 7.1。project モード）。この変更のあとで、案件に持つプレビュー画像の全部（図のパーツの控えが指しているものだけ）。
+   * 項目が無ければ、そのまま。図と、同じ 1 回の更新で入れる
+   */
+  promoImages?: Record<string, PartImage>;
 }
 const TONE_OPTIONS = [{ value: 'gray', label: 'グレー' }, { value: 'purple', label: '紫' }, { value: 'green', label: '緑' }, { value: 'orange', label: '橙/茶' },
   { value: 'blue', label: '青' }, { value: 'pink', label: 'ピンク' }, { value: 'yellow', label: '黄' }];
@@ -155,6 +167,10 @@ const FIG_MIN_SHARE = 0.6;
 const COARSE = '(pointer: coarse)';
 /** マウスの左ボタン・指・ペン（右クリックなどでは、図の操作を始めない。離した合図が届かずに、操作が残るのを避ける） */
 const primaryButton = (ev: PointerEvent) => ev.pointerType !== 'mouse' || ev.button === 0;
+/** 長押し: 押してから、続けて変え始めるまでの時間（ミリ秒）。これより短く離せば、これまでどおり、1 回だけ変える */
+const HOLD_WAIT = 400;
+/** 長押し: 続けて変える間隔（ミリ秒）。初めの 1 回は、待ち時間のあと、この間隔を置いてから */
+const HOLD_EVERY = 90;
 
 /**
  * 図のそばの「追加」の欄に並べる、周辺環境の順（Version 6.3・Issue #107）。スマホでは、横に送って選ぶので、よく足すものを先に置く。
@@ -272,6 +288,10 @@ interface Props {
   images?: Record<string, PartImage>;
   /** 案件名・会期を、この画面から直す（project モード。基本情報と同じデータを、同じ更新で書く） */
   onMeta?: (patch: { name?: string; startDate?: string; endDate?: string }) => void;
+  /** 販促物のプレビュー画像（Version 7.1）。案件に持つ（project モード。番号 → 画像） */
+  promoImages?: Record<string, PartImage>;
+  /** これまでに使った販促物（Version 7.1。project モード。すべての案件の図の控えから集めたもの。新しいものから）。選ぶと、このパーツの控えに写す */
+  promoBook?: PromoBookEntry[];
 }
 
 /** 選んでいるもの。bg は、会場図（位置を直している間だけ） */
@@ -280,6 +300,7 @@ type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id:
 export default function LayoutEditor({
   mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', venueAliases, startDate = '', endDate = '', warnings = [],
   onReloadTemplate, onSaveAsTemplate, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, onMeta,
+  promoImages, promoBook,
 }: Props) {
   const [layer, setLayer] = useState<'parts' | 'env'>(mode === 'template' ? 'env' : 'parts');
   const [grid, setGrid] = useState(5);
@@ -326,6 +347,23 @@ export default function LayoutEditor({
     tap: Sel;
   } | null>(null);
   const history = useRef<Layout[]>([]);
+  /** 長押しで、続けて変えている途中のもの（下の startHold。Version 7.1） */
+  const hold = useRef<{
+    /** 押している指（ポインタ）と、押したボタン */
+    pointer: number; el: Element;
+    /** 1 回分の変更（押したときに選んでいたもの・量で作ったもの） */
+    apply: (l: Layout) => Layout;
+    /** 区画の移動か（確定のときに、区画の中身の控えを残す） */
+    keepZone: boolean;
+    wait: number; tick: number | null;
+    /** 続けて変えた結果（まだ、変えていなければ null） */
+    cur: Layout | null;
+  } | null>(null);
+  /**
+   * いまの押下（指・マウス）で、長押しによる変更があったか。離したときにブラウザが出すクリックを、1 回だけ、受け流すのに使う
+   * （押し始めるたびに、false に戻す。ほかの端末の変更で、長押しを取り消したあとに離したときも、受け流す）
+   */
+  const heldPress = useRef(false);
 
   const shown = draft ?? layout;
   const counts = useMemo(() => countParts(shown), [shown]);
@@ -421,8 +459,8 @@ export default function LayoutEditor({
 
   // 待ったあと（ファイルを読む間など）で使う値・関数は、いちばん新しい描画のものを使う。
   // 古い描画の関数は、その時点の一覧（会場・パーツマスタ）から次の一覧を作るので、待つ間に届いた変更（共有データ）を、古い一覧で上書きしてしまう
-  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images });
-  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images };
+  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages });
+  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages };
 
   // ── レイアウトに置いた画像（フリーパーツの「画像」。Version 6.6） ──
   // 画像は、案件に持つ（図とは別の項目）。案件に残すのは、図で使っているものだけ（画像のパーツを消したら、画像も外す）。
@@ -438,6 +476,28 @@ export default function LayoutEditor({
     const a = Object.keys(have), b = Object.keys(next);
     return a.length === b.length && b.every((k) => k in have) ? undefined : next;
   };
+  // ── 販促物のプレビュー画像（Version 7.1） ──
+  // 決まりは、上の画像と同じ（案件に残すのは、図のパーツの控えが指しているものだけ。開いている間は、控えておく）。案件の、別の項目（promoImages）に持つ
+  const promoCache = useRef<Record<string, PartImage>>({});
+  for (const [id, im] of Object.entries(promoImages ?? {})) promoCache.current[id] = im;
+  const promoImagesFor = (l: Layout): Record<string, PartImage> | undefined => {
+    if (mode !== 'project') return undefined;
+    const have = live.current.promoImages ?? {};
+    const next: Record<string, PartImage> = {};
+    for (const id of usedPromoImages(l)) { const im = promoCache.current[id]; if (im) next[id] = im; }
+    const a = Object.keys(have), b = Object.keys(next);
+    return a.length === b.length && b.every((k) => k in have) ? undefined : next;
+  };
+  /** その図にするときに、図と一緒に入れるもの（画像・プレビュー画像の、入れ替え）を足す */
+  const withImages = (l: Layout, extra?: LayoutChangeExtra): LayoutChangeExtra | undefined => {
+    const imgs = imagesFor(l), thumbs = promoImagesFor(l);
+    return imgs || thumbs ? { ...extra, ...(imgs ? { images: imgs } : {}), ...(thumbs ? { promoImages: thumbs } : {}) } : extra;
+  };
+  /**
+   * 続けて打った文字を、「元に戻す」の 1 回にまとめるための印（販促物の控えの入力。Version 7.1）。
+   * 同じ印の変更が続く間は、履歴を足さない（1 文字ごとに履歴を使うと、長い文を打っただけで、それまでの配置の履歴が、押し出されてしまう）
+   */
+  const typing = useRef<string | null>(null);
 
   /**
    * 確定した変更。発行済みの版なら次の版へ繰り上げ、Undo 履歴に積む。
@@ -453,25 +513,132 @@ export default function LayoutEditor({
   /**
    * keepZone は、区画の移動のとき（区画の中身の控えを、残す）。
    */
-  const commit = (next: Layout, extra?: LayoutChangeExtra, base: Layout = layout, keepZone = false) => {
+  const commit = (next: Layout, extra?: LayoutChangeExtra, base: Layout = layout, keepZone = false, tag: string | null = null) => {
     // PDF 出力の処理中は編集を受け付けない（出力した図と「出力済み」の記録がずれないようにする）
     if (busy || next === base) return;
-    // 出力済みの版は、図が変わるので、次の版にする。画面にだけ出す会場図（出力に入れない・表示しない）の置き方だけの変更では、版を進めない
-    const out = mode === 'project' && !onlyScreenBgChanged(base, next) ? bumpIfIssued(next) : next;
+    // 長押しで、続けて変えている途中（Version 7.1）に、ほかの変更が確定した: 長押しの分は、確定せずに捨てる
+    // （長押しの分は、押し始めたときの図に重ねたもの。離したときに確定すると、いま確定する変更を、消してしまう。長押し自身の確定は、控えを空けてから、ここへ来る）
+    if (hold.current?.cur) endHoldRef.current(false);
+    // 出力済みの版は、図が変わるので、次の版にする。画面にだけ出す会場図（出力に入れない・表示しない）の置き方だけの変更では、版を進めない。
+    // 販促物の控え（Version 7.1）だけの変更でも、進めない（控えは、図に出ない）
+    const out = mode === 'project' && !onlyScreenBgChanged(base, next) && !onlyPromoChanged(base, next) ? bumpIfIssued(next) : next;
     if (!keepZone) zoneKeep.current = null;
-    history.current = [...history.current.slice(-49), base];
-    const imgs = imagesFor(out);
-    live.current.onChange(out, imgs ? { ...extra, images: imgs } : extra);
+    // tag は、続けて打った文字を、「元に戻す」の 1 回にまとめる印（同じ印が続く間は、初めの 1 回だけ、履歴に積む）
+    if (!(tag !== null && typing.current === tag)) history.current = [...history.current.slice(-49), base];
+    typing.current = tag;
+    live.current.onChange(out, withImages(out, extra));
   };
+  /** いちばん新しい描画の commit（長押しの確定のように、押したあとで、時間をおいて確定するときに使う） */
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+
+  // ── 長押しで、続けて変える（Version 7.1。Issue #107 の「長押しでの連続変更」） ──
+  // 相手は、微調整の矢印（← ↑ ↓ →。「選択中」の欄・画面の下の帯）と、周辺環境の大きさの「−／＋」。
+  // 短く押したときは、これまでどおり、1 回だけ変える（クリック）。押したままにすると、少し待ってから、続けて変える。
+  // 変えている間は、仮の図（ドラッグと同じ draft）に重ね、離したときに、1 回だけ確定する
+  // （1 回ごとに確定すると、1 回の長押しが、「元に戻す」の履歴と、保存〔共有データでは通信〕を、押している間ずっと積み上げる）。
+  // やめる合図は、指・マウスを離した／ボタンの外へ出た／取り消された（ページのスクロールに切り替わった など）／ほかの所を押した／ほかの画面へ移った。
+  // それまでに変えた分は、確定する。ほかの端末から変更が届いたときだけ、確定せずに取り消す（ドラッグと同じ。上の foreign）
+  /** 長押しを終える。keep が false なら、変えた分を、確定せずに捨てる */
+  const endHold = (keep = true) => {
+    const h = hold.current;
+    if (!h) return;
+    hold.current = null;
+    window.clearTimeout(h.wait);
+    if (h.tick !== null) window.clearInterval(h.tick);
+    if (!h.cur) return;
+    // 確定は、いちばん新しい図に対して行う（「元に戻す」で戻る先は、いまの図。ドラッグを離したときと同じ）
+    if (keep) commitRef.current(h.cur, undefined, live.current.layout, h.keepZone);
+    setDraft(null);
+  };
+  const endHoldRef = useRef(endHold);
+  endHoldRef.current = endHold;
+  const startHold = (ev: PointerEvent, apply: (l: Layout) => Layout, keepZone: boolean) => {
+    endHold();
+    heldPress.current = false;
+    if (!primaryButton(ev) || busy) return;
+    const h: NonNullable<typeof hold.current> = { pointer: ev.pointerId, el: ev.currentTarget as Element, apply, keepZone, wait: 0, tick: null, cur: null };
+    const turn = () => {
+      if (hold.current !== h) return;
+      // ボタンが消えた（選んでいたものが消えた など）・出力の処理が始まった: そこまでで終える
+      if (!h.el.isConnected || live.current.busy) { endHoldRef.current(); return; }
+      const from = h.cur ?? live.current.layout;
+      const next = h.apply(from);
+      if (next === from) return;                     // 図面の端に着いた など（これ以上は、変わらない）: そのまま、離すのを待つ
+      h.cur = next;
+      heldPress.current = true;
+      setDraft(next);
+    };
+    h.wait = window.setTimeout(() => {
+      if (hold.current !== h) return;
+      // 数値を打ちかけていたら、先に確定する（続けて変える元の図は、確定のあとの図。初めの 1 回は、間隔を置いてからなので、その間に、確定後の図が届く）
+      flushTyped();
+      h.tick = window.setInterval(turn, HOLD_EVERY);
+    }, HOLD_WAIT);
+    hold.current = h;
+  };
+  /**
+   * 指で触れる端末: 続けて変えている間は、指が少しずれても、ページ・帯を送らせない。
+   * 送り始めると、ブラウザが、その押下を取り消し（pointercancel）、長押しが、離していないのに、そこで止まる。
+   * 続けて変え始める前（押してから HOLD_WAIT まで）は、止めない（ボタンの上からなぞって、これまでどおり、ページ・帯を送れる）。
+   * 指の動きの合図は、「止めることがある」と、先に伝えて受けないと、止められない（React の onTouchMove では、伝えられない）ので、ボタンが出たときに、じかに付ける
+   * （付けたものは、ボタンと一緒に消える。同じものを、重ねて付けても、1 つのまま）
+   */
+  const holdTouch = useRef((ev: globalThis.TouchEvent) => {
+    const h = hold.current;
+    if (h && h.tick !== null && ev.cancelable) ev.preventDefault();
+  }).current;
+  const armHold = useRef((el: HTMLButtonElement | null) => { el?.addEventListener('touchmove', holdTouch, { passive: false }); }).current;
+  /**
+   * 長押しで続けて変えられるボタンに付けるもの。apply は、1 回分の変更。
+   * クリック（短く押した・キーボードで押した）は、1 回だけ変える。長押しで変えた押下の、離したときのクリックは、受け流す（もう 1 回分、動かない）。
+   * キーボードで押したとき（detail が 0）は、受け流さない
+   */
+  const holdBtn = (apply: (l: Layout) => Layout, keepZone = false) => ({
+    ref: armHold,
+    onPointerDown: (ev: PointerEvent) => startHold(ev, apply, keepZone),
+    onPointerLeave: () => endHold(),
+    onContextMenu: (ev: { preventDefault: () => void }) => ev.preventDefault(),
+    onClick: (ev: { detail: number }) => {
+      const held = heldPress.current;
+      heldPress.current = false;
+      if (held && ev.detail !== 0) return;
+      commit(apply(layout), undefined, layout, keepZone);
+    },
+  });
+  // 離した・取り消された・ほかの所を押した・ほかの画面へ移った、の合図は、ページ全体で受ける（ボタンが、押している間に消えても、終えられるように）
+  useEffect(() => {
+    const up = (ev: globalThis.PointerEvent) => { if (hold.current?.pointer === ev.pointerId) endHoldRef.current(); };
+    const down = () => endHoldRef.current();          // 押し始めの合図は、ボタンより先に、ここに届く（前の長押しが残っていれば、終える）
+    const away = () => endHoldRef.current();
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('blur', away);
+    document.addEventListener('visibilitychange', away);
+    return () => {
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+      window.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('blur', away);
+      document.removeEventListener('visibilitychange', away);
+      // 画面を離れるとき: 残っている時計を止める（確定は、しない）
+      const h = hold.current;
+      hold.current = null;
+      if (h) { window.clearTimeout(h.wait); if (h.tick !== null) window.clearInterval(h.tick); }
+    };
+  }, []);
   const undo = () => {
     if (busy) return;
     const prev = history.current.pop();
     if (!prev) return;
     zoneKeep.current = null;
-    // 図面の内容だけを戻す。出力の記録は消さず、版番号は undoTo が決める（同じ版番号で違う図を出さないため）
-    const back = mode === 'project' ? undoTo(layout, prev) : prev;
-    const imgs = imagesFor(back);
-    onChange(back, imgs ? { images: imgs } : undefined);
+    // 図面の内容だけを戻す。出力の記録は消さず、版番号は undoTo が決める（同じ版番号で違う図を出さないため）。
+    // 販促物の控えだけを戻すとき（Version 7.1。図は、変わらない）は、版を、いまのままにする（控えを書いたあとに出力し、そのあとで戻しても、次の版に進めない）
+    const now = { issued: layout.issued, version: layout.version };
+    const back = mode !== 'project' ? prev : onlyPromoChanged({ ...prev, ...now }, layout) ? { ...prev, ...now } : undoTo(layout, prev);
+    typing.current = null;
+    onChange(back, withImages(back));
     // 会場図の位置合わせの途中は、戻したあとも、そのまま続けられるようにする（会場図が、図から消えたときは、下の「消えたら外す」で外れる）
     if (sel?.type !== 'bg') setSel(null);
   };
@@ -544,9 +711,13 @@ export default function LayoutEditor({
     if (foreign === seenForeign.current) return;
     seenForeign.current = foreign;
     const hadHistory = history.current.length > 0;
-    const moving = !!drag.current?.moved;
+    // 長押しで、続けて変えている途中（Version 7.1）も、ドラッグと同じに、取り消す
+    const holding = !!hold.current?.cur;
+    const moving = !!drag.current?.moved || holding;
     history.current = [];
+    typing.current = null;
     zoneKeep.current = null;
+    endHoldRef.current(false);
     if (moving) { drag.current = null; setDraft(null); }
     if (hadHistory || moving) setForeignNote((n) => ({ history: hadHistory || !!n?.history, drag: moving || !!n?.drag }));
   }, [foreign]);
@@ -889,6 +1060,8 @@ export default function LayoutEditor({
 
   const onKey = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest('input,textarea,select')) return;
+    // 長押しで、続けて変えている途中（Version 7.1）は、キーでの操作を受けない（離したときの確定が、キーで行った変更を、消してしまうため）
+    if (hold.current?.cur) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
     if (!sel) return;
     const step = e.shiftKey ? 50 : Math.max(grid, 1);
@@ -1016,7 +1189,12 @@ export default function LayoutEditor({
     const parts = plan.newParts.length > 0
       ? `\n\nパーツマスタに無いパーツ ${plan.newParts.length} 種類（${plan.newParts.slice(0, 4).map((x) => x.name).join('、')}${plan.newParts.length > 4 ? ' ほか' : ''}）を、単価 0 円で足します（名称は、表示名と寸法から付けます。パーツマスタで直せます）。`
       : '';
-    if (!window.confirm(`${from}ファイルを、この案件のレイアウトとして読み込みます。\nいまの配置（周辺環境 ${cur.env.length} 個・パーツ ${cur.items.length} 個）は、ファイルの内容（周辺環境 ${n.venueEnv + n.zones} 個・パーツ ${n.items} 個）に置き換わります。\n図面サイズ・タイトル下の注記・未確認事項・提出用の体裁（寸法の確認状況を含む）も、ファイルの内容になります。${parts}${mapNote}\n\nよろしいですか？（配置は「元に戻す」で戻せます。足したパーツは、パーツマスタに残ります）`)) return;
+    // 販促物の控え（Version 7.1）は、パーツに持ち、レイアウトのファイルには入らない。パーツが入れ替わると、控えも消えるので、先に知らせる（「元に戻す」で、配置と一緒に戻る）
+    const promos = cur.items.filter((i) => promoOf(i)).length;
+    const promoNote = promos > 0
+      ? `\n\nいまのパーツに控えた販促物（${promos} 件。プレビュー画像を含む）は、パーツと一緒に消えます（レイアウトのファイルには、販促物の控えは入りません）。`
+      : '';
+    if (!window.confirm(`${from}ファイルを、この案件のレイアウトとして読み込みます。\nいまの配置（周辺環境 ${cur.env.length} 個・パーツ ${cur.items.length} 個）は、ファイルの内容（周辺環境 ${n.venueEnv + n.zones} 個・パーツ ${n.items} 個）に置き換わります。\n図面サイズ・タイトル下の注記・未確認事項・提出用の体裁（寸法の確認状況を含む）も、ファイルの内容になります。${parts}${promoNote}${mapNote}\n\nよろしいですか？（配置は「元に戻す」で戻せます。足したパーツは、パーツマスタに残ります）`)) return;
     if (newMap) now.onSetMap?.(newMap);
     if (plan.newParts.length > 0) now.onAddPartTypes?.(plan.newParts);
     // ファイルの画像（フリーパーツ）は、図と同じ 1 回の更新で、案件に入る（commit が、図で使っている画像を、控えから案件へ入れる）
@@ -1193,12 +1371,15 @@ export default function LayoutEditor({
   };
   /** 1 回で動かす量（cm）＝吸着の設定。吸着なしのときは 1cm */
   const step = Math.max(grid, 1);
-  const nudge = (dx: number, dy: number) => {
-    if (!sel) return;
-    if (sel.type === 'item') commit(moveItems(layout, sel.ids, dx * step, dy * step, partTypes, 0));
-    else if (sel.type === 'bg') commit(moveBg(layout, dx * step, dy * step));
-    else commit(moveEnvSel(layout, sel.id, dx * step, dy * step, 0), undefined, layout, true);
-  };
+  /** 選んでいるものを、(dx, dy) の向きに、1 回分 動かした図（選んでいなければ、そのまま） */
+  const nudged = (l: Layout, dx: number, dy: number): Layout => (
+    !sel ? l
+      : sel.type === 'item' ? moveItems(l, sel.ids, dx * step, dy * step, partTypes, 0)
+      : sel.type === 'bg' ? moveBg(l, dx * step, dy * step)
+      : moveEnvSel(l, sel.id, dx * step, dy * step, 0)
+  );
+  /** 微調整の矢印に付けるもの（押すと 1 回分。押したままで、続けて動く。区画は、中身の控えを残す） */
+  const nudgeBtn = (dx: number, dy: number) => holdBtn((l) => nudged(l, dx, dy), sel?.type === 'env');
   // ── 位置・大きさを、数値で決める（Version 6.3・Issue #107。「＋」を連打せずに済むように） ──
   /** 打った文字を、数にする。空欄・数として読めないものは、null（何もしない） */
   const typedNum = (v: string): number | null => {
@@ -1288,7 +1469,8 @@ export default function LayoutEditor({
     const now = live.current;
     if (now.busy) return;
     const cur = now.layout, have = now.images ?? {};
-    if (!(got.id in have) && imagesSize(have) + got.image.src.length > IMG_TOTAL_MAX) {
+    // 合計は、販促物のプレビュー画像（Version 7.1）と合わせて数える（案件 1 件の大きさの上限を、これまでと同じに保つ）
+    if (!(got.id in have) && imagesSize(have) + imagesSize(now.promoImages) + got.image.src.length > IMG_TOTAL_MAX) {
       alert('この案件に置ける画像の、合計の大きさを超えます。使っていない画像を削除してから、もう一度お試しください。');
       return;
     }
@@ -1305,6 +1487,88 @@ export default function LayoutEditor({
     if (a.envId) wantSel.current = { type: 'env', id: a.envId };
     setSel(null);
     commit(next, undefined, cur);
+  };
+
+  // ── 販促物の控え（Version 7.1。パーツに、掲げる販促物を控える。domain/promo.ts） ──
+  /** 「販促物」の欄を、開いているか（パーツごとに、開け閉めを覚える。覚えていないパーツは、控えがある・バナーや POP なら、開く） */
+  const [promoOpen, setPromoOpen] = useState<{ id: string; open: boolean } | null>(null);
+  /** 「販促物の一覧」を開いているか（開いている間は、図の上に、番号を出す） */
+  const [promoListOpen, setPromoListOpen] = useState(false);
+  /** 「過去の販促物から選ぶ」の欄を、開いているか（選ぶパーツを変えたら、閉じる） */
+  const [bookOpen, setBookOpen] = useState(false);
+  const selItemId = sel?.type === 'item' ? sel.primary : null;
+  useEffect(() => { setBookOpen(false); typing.current = null; }, [selItemId]);
+  const [thumbBusy, setThumbBusy] = useState(false);
+  const promoFileRef = useRef<HTMLInputElement>(null);
+  /** プレビュー画像を選んでいる相手（パーツ）。ファイルを選ぶ画面を開いている間・画像を読んでいる間に、選択が変わっても、押したときのパーツに入れる */
+  const promoTarget = useRef<string | null>(null);
+  /**
+   * その図にしたときに、案件に持つ画像が、上限を超えるか。プレビュー画像の合計と、図に置く画像（フリーパーツ）と合わせた合計の、両方で見る
+   * （案件 1 件の大きさの上限を、これまでと同じに保つ）
+   */
+  const thumbsOver = (next: Layout): boolean => {
+    const thumbs = usedPromoImages(next).reduce((n, id) => n + (promoCache.current[id]?.src.length ?? 0), 0);
+    return thumbs > PROMO_IMG_TOTAL_MAX || thumbs + imagesSize(live.current.images) > IMG_TOTAL_MAX;
+  };
+  const THUMB_FULL = 'この案件に持てる画像の、合計の大きさを超えます。使っていない画像（図に置いた画像・ほかのパーツのプレビュー画像）を外してから、もう一度お試しください。';
+  const pickPromoImage = (itemId: string) => {
+    if (busy || thumbBusy || mode !== 'project') return;
+    promoTarget.current = itemId;
+    promoFileRef.current?.click();
+  };
+  const addPromoImage = async (ev: ChangeEvent<HTMLInputElement>) => {
+    const picked = ev.target.files?.[0];
+    ev.target.value = '';                                   // 同じファイルを続けて選べるようにする
+    const itemId = promoTarget.current;
+    promoTarget.current = null;
+    if (!picked || !itemId || busy || thumbBusy || mode !== 'project') return;
+    setThumbBusy(true);
+    let got: Awaited<ReturnType<typeof fileToThumb>>;
+    try { got = await fileToThumb(picked); } catch (err) { alert(err instanceof Error ? err.message : '画像を取り込めませんでした。'); return; } finally { setThumbBusy(false); }
+    // ここから下は、画像を読み終えた時点の最新の内容に対して行う（読む間に届いた変更を、消さない。相手のパーツが消えていれば、何もしない）
+    const now = live.current;
+    if (now.busy) return;
+    const cur = now.layout;
+    if (!cur.items.some((i) => i.id === itemId)) return;
+    promoCache.current[got.id] = got.image;
+    const next = setPromo(cur, itemId, { img: got.id });
+    if (thumbsOver(next)) { alert(THUMB_FULL); return; }
+    // 画像を読む間に、図の上で始めた操作（なぞっている途中のもの）は、やめる（離したときに、読む前の内容で確定して、いま入れる画像を、消さないように）
+    endGesture();
+    commit(next, undefined, cur);
+  };
+  /** これまでに使った販促物を、このパーツの控えに写す（名称・版・印刷サイズ・原本の場所・画像。設置メモは、その場所のものなので、いまのものを残す） */
+  const applyBook = (itemId: string, e: PromoBookEntry) => {
+    if (busy) return;
+    const { name, ver, size, url, img } = e.promo;
+    const text = { name: name ?? null, ver: ver ?? null, size: size ?? null, url: url ?? null };
+    const withImg = img && e.image ? img : null;
+    if (withImg && e.image) promoCache.current[withImg] = e.image;
+    let next = setPromo(layout, itemId, { ...text, img: withImg });
+    if (withImg && thumbsOver(next)) {
+      alert(`${THUMB_FULL}\n\n画像を除いた内容（名称など）だけを、写しました。`);
+      next = setPromo(layout, itemId, { ...text, img: null });
+    }
+    commit(next);
+    setBookOpen(false);
+  };
+  /** 販促物の一覧（控えのあるパーツと、控えの無いバナー・POP）。確定している図から作る（動かしている途中の、仮の位置は、関係しない） */
+  const promoList = useMemo(() => (mode === 'project' ? promoRows(layout, partTypes) : []), [mode, layout, partTypes]);
+  const promoCount = promoList.filter((r) => r.promo).length;
+  /** 図の上に出す番号（一覧を開いている間だけ。編集用の表示。出力には入らない） */
+  const promoBadges = useMemo(
+    () => (promoListOpen ? promoList.filter((r) => r.no > 0).map((r) => ({ id: r.itemId, text: String(r.no) })) : undefined), [promoListOpen, promoList],
+  );
+  /** 一覧の行を押した: 図の上で、そのパーツを選ぶ（狭い画面では、図の見える所まで、ページを戻す）。「販促物」の欄は、開く */
+  const pickPromoRow = (itemId: string) => {
+    if (busy) return;
+    flushTyped();
+    setLayer('parts');
+    // 図の上で押したときと、同じ選び方（グループのパーツは、グループごと。選んだ 1 台は、そのパーツ）
+    setSel({ type: 'item', ids: dragSet(layout, itemId), primary: itemId });
+    setPromoOpen({ id: itemId, open: true });
+    const el = canvasRef.current;
+    if (compact && el) window.scrollTo(window.scrollX, Math.max(0, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 4));
   };
 
   // ── 図のそばの「追加」の欄（Version 6.3・Issue #107） ──
@@ -1417,11 +1681,11 @@ export default function LayoutEditor({
   const canRotateGroup = !!selGroup && sel?.type === 'item' && rotateItems(layout, sel.ids, partTypes) !== layout;
   const nudgePad = (
     <div className="nudge" data-testid="nudge">
-      <span className="nudge__label">微調整（{step}cm ずつ。吸着の設定と同じ）</span>
-      <button onClick={() => nudge(-1, 0)} aria-label="左へ動かす">←</button>
-      <button onClick={() => nudge(0, -1)} aria-label="上へ動かす">↑</button>
-      <button onClick={() => nudge(0, 1)} aria-label="下へ動かす">↓</button>
-      <button onClick={() => nudge(1, 0)} aria-label="右へ動かす">→</button>
+      <span className="nudge__label">微調整（{step}cm ずつ。吸着の設定と同じ。押したままで、続けて動きます）</span>
+      <button {...nudgeBtn(-1, 0)} aria-label="左へ動かす">←</button>
+      <button {...nudgeBtn(0, -1)} aria-label="上へ動かす">↑</button>
+      <button {...nudgeBtn(0, 1)} aria-label="下へ動かす">↓</button>
+      <button {...nudgeBtn(1, 0)} aria-label="右へ動かす">→</button>
     </div>
   );
   // ── 会場図の位置合わせ（「選択中」の欄に出す。図のすぐ下） ──
@@ -1541,12 +1805,102 @@ export default function LayoutEditor({
   const selItemFig = selItem ? model.items.find((i) => i.id === selItem.id) : undefined;
   /** 文字の大きさを決めていないときに、自動で決まっている大きさ（欄に出す） */
   const autoText = (v: number) => Math.round((v / figK) * 10) / 10;
+  // 「選択中」の欄に出す、位置・大きさの数値は、仮の図（ドラッグ・長押しの途中。Version 7.1）があれば、そこから取る（数値が、図と一緒に変わる）。
+  // 操作の相手・確定は、確定している図（selItem・selEnv）のまま
+  const selItemNow = (draft && selItem ? draft.items.find((i) => i.id === selItem.id) : undefined) ?? selItem;
+  const selEnvNow = (draft && selEnv ? draft.env.find((e) => e.id === selEnv.id) : undefined) ?? selEnv;
   const selFree = !!selEnv && isFreeKind(selEnv.kind);
   const selEnvFig = selFree && selEnv ? model.env.find((e) => e.id === selEnv.id) : undefined;
   const selLine = !!selEnv && isLineKind(selEnv.kind);
   /** 反転できるか（反転しても同じ形になるもの＝傾きの無い 1 台 などは、押せなくする） */
   const canFlip = (axis: 'x' | 'y') => !!sel && sel.type !== 'bg'
     && (sel.type === 'item' ? flipItems(layout, sel.ids, axis, partTypes) : flipEnv(layout, sel.id, axis)) !== layout;
+  // ── 販促物の控え（Version 7.1）: 「選択中」の欄の中の「販促物」と、「販促物の一覧」 ──
+  const book = promoBook ?? [];
+  const promoSection = (it: PlacedItem) => {
+    const pr = promoOf(it);
+    const open = promoOpen?.id === it.id ? promoOpen.open : !!pr || isPromoCategory(partTypes.find((t) => t.id === it.partTypeId)?.category);
+    const thumb = pr?.img ? promoCache.current[pr.img] : undefined;
+    const link = promoLink(pr?.url);
+    // 1 文字ごとに、控えに入れる（表示名と同じ）。続けて打った分は、「元に戻す」の 1 回にまとめる（欄を離れたら、まとめるのを、そこで区切る。
+    // 同じ欄に戻って打ち足した分は、別の 1 回になる）
+    const field = (key: PromoText, label: string, placeholder: string, type = 'text') => (
+      <label className="panel__row">{label}
+        <input
+          type={type} value={pr?.[key] ?? ''} maxLength={PROMO_LIMITS[key]} placeholder={placeholder} data-testid={`promo-${key}`}
+          {...(type === 'url' ? { inputMode: 'url' as const, autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false } : {})}
+          onChange={(e) => commit(setPromo(layout, it.id, { [key]: e.target.value }), undefined, layout, false, `promo:${it.id}:${key}`)}
+          onBlur={() => { typing.current = null; }}
+        />
+      </label>
+    );
+    return (
+      <details className="promo" data-testid="promo" open={open} onToggle={(e) => setPromoOpen({ id: it.id, open: e.currentTarget.open })}>
+        <summary className="promo__head">
+          <span className="promo__title">販促物</span>
+          {thumb && <img className="promo__mini" src={thumb.src} alt="" />}
+          <span className="promo__now" data-testid="promo-now">{pr ? promoTitle(pr) : '未設定'}</span>
+        </summary>
+        {thumb
+          ? <img className="promo__img" src={thumb.src} width={thumb.w} height={thumb.h} alt={`${pr ? promoTitle(pr) : '販促物'}のプレビュー画像`} data-testid="promo-img" />
+          : pr?.img ? <div className="panel__hint" data-testid="promo-img-missing">プレビュー画像が、見つかりません（画像を、選び直してください）。</div> : null}
+        <div className="panel__btns">
+          <button onClick={() => pickPromoImage(it.id)} disabled={busy || thumbBusy} data-testid="promo-pick">{thumbBusy ? '取り込み中…' : pr?.img ? '画像を置き換える' : 'プレビュー画像を選ぶ'}</button>
+          {pr?.img && <button onClick={() => commit(setPromo(layout, it.id, { img: null }))} data-testid="promo-img-clear">画像を外す</button>}
+          {book.length > 0 && <button onClick={() => setBookOpen((v) => !v)} aria-expanded={bookOpen} data-testid="promo-book-toggle">{bookOpen ? '過去の販促物を閉じる' : '過去の販促物から選ぶ'}</button>}
+        </div>
+        {bookOpen && book.length > 0 && (
+          <ul className="promobook" data-testid="promo-book" aria-label="これまでに使った販促物">
+            {book.map((e) => (
+              <li key={e.key}>
+                <button onClick={() => applyBook(it.id, e)} data-testid="promo-book-item" aria-label={`${promoTitle(e.promo)}を、このパーツに写す`}>
+                  {e.image ? <img src={e.image.src} alt="" /> : <span className="promo__noimg" aria-hidden="true">画像なし</span>}
+                  <span className="promo__text"><b>{promoTitle(e.promo)}</b><small>{[e.promo.size, e.where].filter(Boolean).join('・')}</small></span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {field('name', '名称', '例: 体験メニュー ポスター')}
+        {field('ver', '版', '例: v2・2026 冬')}
+        {field('size', '印刷サイズ', '例: A1・W600×H1800mm')}
+        {field('url', '原本の場所', 'https://…（印刷用の原本）', 'url')}
+        {link
+          ? <div className="panel__btns"><a className="promo__link" href={link} target="_blank" rel="noopener noreferrer" data-testid="promo-open">原本を開く ↗</a></div>
+          : pr?.url ? <div className="panel__hint" data-testid="promo-url-warn">「https://」で始まる場所を入れると、ここから開けます。</div> : null}
+        {field('memo', '設置メモ', '例: 入口の右・目線の高さ')}
+        {pr && (
+          <div className="panel__btns">
+            <button onClick={() => commit(setPromo(layout, it.id, { name: null, ver: null, size: null, url: null, memo: null, img: null }))} data-testid="promo-clear">販促物の控えを消す</button>
+          </div>
+        )}
+        <div className="panel__hint" data-testid="promo-hint">この案件の記録として残ります（あとで販促物を作り直しても、変わりません）。図（PDF・画像）・個数・収支には、出ません。印刷用の原本は、アプリに入れず、場所だけを控えます（画像は、見分けるための、小さい画像）。</div>
+      </details>
+    );
+  };
+  const promoPanel = mode === 'project' && promoList.length > 0 ? (
+    <details className={`panel panel--promos${promoCount > 0 ? ' is-on' : ''}`} data-testid="promo-list" open={promoListOpen} onToggle={(e) => setPromoListOpen(e.currentTarget.open)}>
+      <summary className="panel__title">販促物の一覧<span className="tag" data-testid="promo-count">{promoCount} 件{promoList.length > promoCount ? `・未設定 ${promoList.length - promoCount}` : ''}</span></summary>
+      <ul className="promolist">
+        {promoList.map((r) => {
+          const thumb = r.promo?.img ? promoCache.current[r.promo.img] : undefined;
+          const link = promoLink(r.promo?.url);
+          const sub = [r.promo?.size, r.promo?.memo].filter(Boolean).join('・');
+          return (
+            <li key={r.itemId} className={selItem?.id === r.itemId ? 'is-sel' : undefined}>
+              <button className="promolist__row" onClick={() => pickPromoRow(r.itemId)} data-testid="promo-row" aria-label={`${r.label}（${r.promo ? promoTitle(r.promo) : '未設定'}）を、図の上で選ぶ`}>
+                <span className={`promolist__no${r.no ? '' : ' is-none'}`}>{r.no || '−'}</span>
+                {thumb ? <img src={thumb.src} alt="" /> : <span className="promo__noimg" aria-hidden="true">{r.promo ? '画像なし' : ''}</span>}
+                <span className="promo__text"><b>{r.label}</b><span>{r.promo ? promoTitle(r.promo) : '未設定'}</span>{sub && <small>{sub}</small>}</span>
+              </button>
+              {link && <a className="promo__link" href={link} target="_blank" rel="noopener noreferrer" data-testid="promo-row-open" aria-label={`${r.label}の原本を開く`}>原本 ↗</a>}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="panel__hint" data-testid="promo-list-hint">行を押すと、図の上で、そのパーツを選びます（内容は、「選択中」の欄の「販促物」で直せます）。この一覧を開いている間は、図の上に、同じ番号を出します（PDF・画像には、出ません）。</div>
+    </details>
+  ) : null;
   const selPanel = (
     <div className="panel panel--sel">
       <div className="panel__title">{selItem ? '選択中のパーツ' : selEnv ? (selFree ? '選択中の図形・テキスト' : '選択中の周辺環境') : adjusting ? '会場図の位置合わせ' : layer === 'parts' ? '選択中のパーツ' : '選択中の周辺環境'}</div>
@@ -1555,7 +1909,7 @@ export default function LayoutEditor({
           <div className="panel__row">{partTypes.find((t) => t.id === selItem.partTypeId)?.name ?? '（削除済みの種別）'}
             {selGroup && <span className="tag">グループ: {selGroup.name}</span>}
             <span className="panel__dim" data-testid="item-dim">
-              位置 X {Math.round(selItem.x)} / Y {Math.round(selItem.y)}・
+              位置 X {Math.round((selItemNow ?? selItem).x)} / Y {Math.round((selItemNow ?? selItem).y)}・
               {`${selSize.w}×${selSize.h}cm`}{hasOwnSize(selItem) ? '（この 1 台の寸法）' : ''}
               {selItem.angle ? `・傾き ${selItem.angle}°` : ''}
             </span>
@@ -1566,10 +1920,11 @@ export default function LayoutEditor({
               onChange={(e) => commit(updateItem(layout, selItem.id, { label: e.target.value.replace(/｜/g, '\n') || undefined }))}
             />
           </label>
+          {mode === 'project' && promoSection(selItem)}
           <div className="numrow" data-testid="sel-pos">
             <span className="numrow__label">位置(cm)</span>
-            <SelNum key={`x:${selItem.id}`} label="X" name="位置 X（cm）" value={selItem.x} pending={pendingNum} testid="sel-x" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'x', v)} />
-            <SelNum key={`y:${selItem.id}`} label="Y" name="位置 Y（cm）" value={selItem.y} pending={pendingNum} testid="sel-y" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'y', v)} />
+            <SelNum key={`x:${selItem.id}`} label="X" name="位置 X（cm）" value={(selItemNow ?? selItem).x} pending={pendingNum} testid="sel-x" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'x', v)} />
+            <SelNum key={`y:${selItem.id}`} label="Y" name="位置 Y（cm）" value={(selItemNow ?? selItem).y} pending={pendingNum} testid="sel-y" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'y', v)} />
           </div>
           <div className="numrow" data-testid="sel-item-size">
             <span className="numrow__label">大きさ(cm)</span>
@@ -1613,7 +1968,7 @@ export default function LayoutEditor({
       ) : selEnv ? (
         <>
           <div className="panel__row">{KIND_LABEL[selEnv.kind]}
-            <span className="panel__dim" data-testid="env-size">位置 X {Math.round(selEnv.x)} / Y {Math.round(selEnv.y)}・{selEnv.w}×{selEnv.h}cm{selEnv.angle ? `・傾き ${selEnv.angle}°` : ''}</span>
+            <span className="panel__dim" data-testid="env-size">位置 X {Math.round((selEnvNow ?? selEnv).x)} / Y {Math.round((selEnvNow ?? selEnv).y)}・{(selEnvNow ?? selEnv).w}×{(selEnvNow ?? selEnv).h}cm{selEnv.angle ? `・傾き ${selEnv.angle}°` : ''}</span>
           </div>
           <label className="panel__row">{selEnv.kind === 'image' ? '名称（図には出ません）' : selFree ? '文字（表示名）' : '表示名'}
             <input
@@ -1623,13 +1978,13 @@ export default function LayoutEditor({
           </label>
           <div className="numrow" data-testid="sel-pos">
             <span className="numrow__label">位置(cm)</span>
-            <SelNum key={`x:${selEnv.id}`} label="X" name="位置 X（cm）" value={selEnv.x} pending={pendingNum} testid="sel-x" zeroBlank onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'x', v)} />
-            <SelNum key={`y:${selEnv.id}`} label="Y" name="位置 Y（cm）" value={selEnv.y} pending={pendingNum} testid="sel-y" zeroBlank onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'y', v)} />
+            <SelNum key={`x:${selEnv.id}`} label="X" name="位置 X（cm）" value={(selEnvNow ?? selEnv).x} pending={pendingNum} testid="sel-x" zeroBlank onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'x', v)} />
+            <SelNum key={`y:${selEnv.id}`} label="Y" name="位置 Y（cm）" value={(selEnvNow ?? selEnv).y} pending={pendingNum} testid="sel-y" zeroBlank onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'y', v)} />
           </div>
           <div className="numrow" data-testid="sel-size">
             <span className="numrow__label">大きさ(cm)</span>
-            <SelNum key={`w:${selEnv.id}`} label={selLine ? '長さ' : '幅'} name={selLine ? '長さ（cm）' : '幅（cm）'} value={selEnv.w} pending={pendingNum} testid="sel-w" onCommit={(v) => typeSize(selEnv.id, 'w', v)} />
-            <SelNum key={`h:${selEnv.id}`} label={selLine ? '太さ' : '奥行'} name={selLine ? '太さ（cm）' : '奥行（cm）'} value={selEnv.h} pending={pendingNum} testid="sel-h" onCommit={(v) => typeSize(selEnv.id, 'h', v)} />
+            <SelNum key={`w:${selEnv.id}`} label={selLine ? '長さ' : '幅'} name={selLine ? '長さ（cm）' : '幅（cm）'} value={(selEnvNow ?? selEnv).w} pending={pendingNum} testid="sel-w" onCommit={(v) => typeSize(selEnv.id, 'w', v)} />
+            <SelNum key={`h:${selEnv.id}`} label={selLine ? '太さ' : '奥行'} name={selLine ? '太さ（cm）' : '奥行（cm）'} value={(selEnvNow ?? selEnv).h} pending={pendingNum} testid="sel-h" onCommit={(v) => typeSize(selEnv.id, 'h', v)} />
           </div>
           <div className="numrow numrow--one" data-testid="sel-angle-row">
             <span className="numrow__label">傾き(°)</span>
@@ -1666,11 +2021,11 @@ export default function LayoutEditor({
           )}
           {nudgePad}
           <div className="nudge" data-testid="sizer">
-            <span className="nudge__label">大きさ（{step}cm ずつ）</span>
-            <button onClick={() => commit(resizeEnv(layout, selEnv.id, -step, 0))} aria-label="幅を狭くする">幅 −</button>
-            <button onClick={() => commit(resizeEnv(layout, selEnv.id, step, 0))} aria-label="幅を広くする">幅 ＋</button>
-            <button onClick={() => commit(resizeEnv(layout, selEnv.id, 0, -step))} aria-label="奥行を短くする">奥行 −</button>
-            <button onClick={() => commit(resizeEnv(layout, selEnv.id, 0, step))} aria-label="奥行を長くする">奥行 ＋</button>
+            <span className="nudge__label">大きさ（{step}cm ずつ。押したままで、続けて変わります）</span>
+            <button {...holdBtn((l) => resizeEnv(l, selEnv.id, -step, 0))} data-testid="size-w-minus" aria-label="幅を狭くする">幅 −</button>
+            <button {...holdBtn((l) => resizeEnv(l, selEnv.id, step, 0))} data-testid="size-w-plus" aria-label="幅を広くする">幅 ＋</button>
+            <button {...holdBtn((l) => resizeEnv(l, selEnv.id, 0, -step))} data-testid="size-h-minus" aria-label="奥行を短くする">奥行 −</button>
+            <button {...holdBtn((l) => resizeEnv(l, selEnv.id, 0, step))} data-testid="size-h-plus" aria-label="奥行を長くする">奥行 ＋</button>
           </div>
           <div className="panel__btns">
             <button onClick={turn45} data-testid="turn-45" aria-label="選んだ周辺環境を 45° 傾ける">⟳ 45°</button>
@@ -1770,10 +2125,28 @@ export default function LayoutEditor({
     if (!el) return;
     window.scrollTo(window.scrollX, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 6);
   };
+  /** 帯に出す「販促物」のボタン（案件の図で、控えのあるパーツ・バナーや POP を選んでいるとき） */
+  const barPromo = (() => {
+    if (mode !== 'project' || !selItem) return null;
+    const promo = promoOf(selItem);
+    if (!promo && !isPromoCategory(partTypes.find((t) => t.id === selItem.partTypeId)?.category)) return null;
+    return { promo, thumb: promo?.img ? promoCache.current[promo.img] : undefined };
+  })();
+  const toPromo = () => {
+    if (!selItem) return;
+    setPromoOpen({ id: selItem.id, open: true });
+    toSelPanel();
+  };
   const selBar = compact && sel && (selItem || selEnv) ? (
     <div className="selbar" data-testid="selbar" role="toolbar" aria-label="選んだものへの操作">
       <span className="selbar__name" data-testid="selbar-name">{barName}</span>
       <div className="selbar__btns">
+        {/* 販促物（Version 7.1）: 控えのあるパーツ・バナーや POP を選んだとき。画像があれば、小さく見せる。押すと、図の下の「販促物」の欄へ送る（内容・大きい画像・原本の場所） */}
+        {barPromo && (
+          <button onClick={toPromo} className={barPromo.thumb ? 'selbar__promo' : undefined} data-testid="bar-promo" aria-label={barPromo.promo ? `販促物「${promoTitle(barPromo.promo)}」の欄へ` : '販促物の欄へ（未設定）'}>
+            {barPromo.thumb && <img src={barPromo.thumb.src} alt="" />}販促物
+          </button>
+        )}
         {selItem && sel.type === 'item' && (
           selGroup
             ? <button onClick={() => commit(rotateItems(layout, sel.ids, partTypes))} disabled={!canRotateGroup} data-testid="bar-rotate" aria-label="選んだグループを 90° 回す">⟳ 回転</button>
@@ -1784,10 +2157,10 @@ export default function LayoutEditor({
         {/* 選択枠のとおりに消す（グループを選んでいれば、グループごと。Delete キーと同じ。1 台だけ消すのは、「選択中」の欄の「この 1 台を削除」） */}
         <button onClick={() => { if (sel.type !== 'bg') commit(sel.type === 'item' ? removeItems(layout, sel.ids) : removeEnv(layout, sel.id)); }} data-testid="bar-delete" aria-label={selGroup ? '選んだグループを消す' : '選んだものを消す'}>{selGroup ? 'グループ削除' : '削除'}</button>
         <span className="selbar__sep" aria-hidden="true" />
-        <button onClick={() => nudge(-1, 0)} data-testid="bar-left" aria-label={`${step}cm 左へ`}>←</button>
-        <button onClick={() => nudge(0, -1)} data-testid="bar-up" aria-label={`${step}cm 上へ`}>↑</button>
-        <button onClick={() => nudge(0, 1)} data-testid="bar-down" aria-label={`${step}cm 下へ`}>↓</button>
-        <button onClick={() => nudge(1, 0)} data-testid="bar-right" aria-label={`${step}cm 右へ`}>→</button>
+        <button {...nudgeBtn(-1, 0)} data-testid="bar-left" aria-label={`${step}cm 左へ`}>←</button>
+        <button {...nudgeBtn(0, -1)} data-testid="bar-up" aria-label={`${step}cm 上へ`}>↑</button>
+        <button {...nudgeBtn(0, 1)} data-testid="bar-down" aria-label={`${step}cm 下へ`}>↓</button>
+        <button {...nudgeBtn(1, 0)} data-testid="bar-right" aria-label={`${step}cm 右へ`}>→</button>
         {/* 反転（Version 6.6）: 回転・複製・削除・微調整より、使う回数が少ないので、その後ろ（帯を、横に送った先）に置く。回転・複製・削除は、送らなくても押せるまま */}
         {(selItem || selFree) && (
           <>
@@ -1819,10 +2192,10 @@ export default function LayoutEditor({
         <button onClick={() => commit(scaleBg(layout, BG_ZOOM))} data-testid="bar-bg-larger" aria-label="会場図を大きくする">拡大</button>
         <button onClick={() => commit(turnBg(layout, 90))} data-testid="bar-bg-turn" aria-label="会場図を 90° 回す">⟳ 90°</button>
         <span className="selbar__sep" aria-hidden="true" />
-        <button onClick={() => nudge(-1, 0)} data-testid="bar-left" aria-label={`${step}cm 左へ`}>←</button>
-        <button onClick={() => nudge(0, -1)} data-testid="bar-up" aria-label={`${step}cm 上へ`}>↑</button>
-        <button onClick={() => nudge(0, 1)} data-testid="bar-down" aria-label={`${step}cm 下へ`}>↓</button>
-        <button onClick={() => nudge(1, 0)} data-testid="bar-right" aria-label={`${step}cm 右へ`}>→</button>
+        <button {...nudgeBtn(-1, 0)} data-testid="bar-left" aria-label={`${step}cm 左へ`}>←</button>
+        <button {...nudgeBtn(0, -1)} data-testid="bar-up" aria-label={`${step}cm 上へ`}>↑</button>
+        <button {...nudgeBtn(0, 1)} data-testid="bar-down" aria-label={`${step}cm 下へ`}>↓</button>
+        <button {...nudgeBtn(1, 0)} data-testid="bar-right" aria-label={`${step}cm 右へ`}>→</button>
         <span className="selbar__sep" aria-hidden="true" />
         <button onClick={toSelPanel} data-testid="bar-bg-detail" aria-label="数値・縮尺合わせの欄へ">数値・縮尺</button>
       </div>
@@ -1941,8 +2314,12 @@ export default function LayoutEditor({
                 </tbody>
               </table>
 
+              {/* 販促物の一覧（Version 7.1）: 広い画面では、「選択中」の欄の上（行を押して、「選択中」の欄が伸びても、一覧と図が、動かないように）。
+                  狭い画面では、「選択中」の欄の下（図のすぐ下は、「選択中」の欄のまま） */}
+              {!compact && promoPanel}
               {selPanel}
               {mapPanel}
+              {compact && promoPanel}
             </>
           ) : (
             <>
@@ -2057,7 +2434,7 @@ export default function LayoutEditor({
             </div>
             <div className="panel__hint" data-testid="file-hint">
               {mode === 'project'
-                ? 'ファイルには、図に出るもの（配置・表示名・注記・未確認事項・体裁）と、パーツの寸法・区分だけが入ります。この図に会場図（背景の画像）を敷いているときは、その画像と置き方も入ります。パーツマスタの名称・単価・保有数、案件名・会期、会場費・会場のメモ・別名は入りません。'
+                ? 'ファイルには、図に出るもの（配置・表示名・注記・未確認事項・体裁）と、パーツの寸法・区分だけが入ります。この図に会場図（背景の画像）を敷いているときは、その画像と置き方も入ります。パーツマスタの名称・単価・保有数、案件名・会期、会場費・会場のメモ・別名、販促物の控え（名称・版・画像・原本の場所・メモ）は入りません（販促物の控えごと使い回すときは、案件の一覧の「複製」か、「過去の販促物から選ぶ」を使います）。'
                 : 'ファイルには、雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）と、下の「会場情報」（項目・内容・根拠・出典・確認日）、会場図（背景の画像。あれば）が入ります。会場費・会場のメモ・別名は入りません。会場情報の「出典・メモ」も入るので、人に渡すときは、内容を確かめてください。'}
             </div>
             {mode === 'project' && layout.issued.length > 0 && (
@@ -2093,7 +2470,10 @@ export default function LayoutEditor({
             bgSrc={map?.src} backdrop={backdrop} bgSelected={adjusting && !calib} onBgDown={adjusting && !calib ? onBgDown : undefined} marks={calib ?? undefined}
             gridCm={grid >= 50 ? grid : 0}
             view={view ? vb : undefined}
+            // 販促物の一覧を開いている間は、控えのあるパーツに、一覧と同じ番号を出す（編集用の表示。出力には入らない）
+            badges={promoBadges} badgeR={svgWidth > 0 ? (vb.w / svgWidth) * 11 : undefined}
           />
+          {mode === 'project' && <input ref={promoFileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={addPromoImage} data-testid="promo-input" />}
           {/* 案件名・会期を、この画面から直す（Version 6.6）。基本情報と同じデータ。図のすぐ下に置く（図を、下へ押し下げない） */}
           {mode === 'project' && onMeta && (
             <div className="figmeta" data-testid="figmeta">
