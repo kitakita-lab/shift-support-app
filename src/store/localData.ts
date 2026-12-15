@@ -3,6 +3,7 @@
 import { hydrateImages, hydrateMap } from '../domain/figure';
 import { hydrateJcos } from '../domain/jcos';
 import { hydrateLayout } from '../domain/layout';
+import { hydratePromoImages } from '../domain/promo';
 import { FACT_BASES } from '../domain/layoutFile';
 import { QUOTE_LIMITS, hydrateQuotes } from '../domain/quote';
 import { hydrateReportSync } from '../domain/report';
@@ -26,6 +27,11 @@ export function hydrateProject(p: Project): Project {
   if (p.images !== undefined) {
     const images = hydrateImages(p.images);
     if (images) out.images = images; else delete out.images;
+  }
+  // Version 7.1 の項目: 販促物のプレビュー画像（同じ決まり。小さい画像だけを受け取る）
+  if (p.promoImages !== undefined) {
+    const thumbs = hydratePromoImages(p.promoImages);
+    if (thumbs) out.promoImages = thumbs; else delete out.promoImages;
   }
   // Version 4 の項目（どれも任意）。あるものだけ形をそろえ、扱えない形のものは外す。無い案件には足さない
   const raw = p as unknown as Record<string, unknown>;

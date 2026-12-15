@@ -5,6 +5,7 @@
 // ブラウザの保存領域（数 MB）を全データで分け合うので、長辺と画質を下げて、決めた大きさ（domain/figure.ts の MAP_MAX_CHARS）に収める。
 // PDF は、取り込まない（PDF を画像にする仕組みを、持っていない。スクリーンショットを取り込んでもらう）。
 import { IMG_MAX_CHARS, MAP_MAX_CHARS, imageId, makeMap } from '../domain/figure';
+import { PROMO_IMG_MAX_CHARS } from '../domain/promo';
 import { PartImage, VenueMap } from '../types';
 
 /** 取り込める元のファイルの大きさ（これより大きいものは、読む前に断る。iPhone の写真は、数 MB〜十数 MB） */
@@ -103,10 +104,32 @@ function hasTransparency(img: HTMLImageElement, iw: number, ih: number): boolean
 }
 
 /**
+ * 販促物のプレビュー画像（Version 7.1）を縮める手順（JPEG）。「どの販促物か」を見分けるための、小さい画像（原本の代わりには、しない）。
+ * 長辺（px）と画質の組を、上から順に試す
+ */
+export const THUMB_STEPS: readonly { side: number; quality: number }[] = [
+  { side: 400, quality: 0.6 }, { side: 400, quality: 0.5 }, { side: 360, quality: 0.5 }, { side: 320, quality: 0.5 }, { side: 280, quality: 0.45 },
+  { side: 240, quality: 0.45 }, { side: 200, quality: 0.4 }, { side: 160, quality: 0.35 }, { side: 120, quality: 0.3 },
+];
+
+/** 縮め方: 1 枚の大きさの上限（data URL の文字数）・JPEG の手順・透明なまま持つときの長辺（PNG。試さないなら、空） */
+interface Shrink { max: number; steps: readonly { side: number; quality: number }[]; pngSides: readonly number[] }
+
+/**
  * 選んだファイルを、レイアウトに置ける画像にする。返すのは、画像の番号（要約値）と、画像（data URL・画素数）。
  * 取り込めないときは、理由を付けて失敗する（その文を、そのまま画面に出す）
  */
-export async function fileToImage(file: File): Promise<{ id: string; image: PartImage }> {
+export function fileToImage(file: File): Promise<{ id: string; image: PartImage }> {
+  return shrinkImage(file, { max: IMG_MAX_CHARS, steps: IMG_STEPS, pngSides: IMG_PNG_SIDES });
+}
+/**
+ * 選んだファイルを、販促物のプレビュー画像（小さい JPEG）にする。透明な所は、白にする。返すもの・失敗のしかたは、fileToImage と同じ
+ */
+export function fileToThumb(file: File): Promise<{ id: string; image: PartImage }> {
+  return shrinkImage(file, { max: PROMO_IMG_MAX_CHARS, steps: THUMB_STEPS, pngSides: [] });
+}
+
+async function shrinkImage(file: File, o: Shrink): Promise<{ id: string; image: PartImage }> {
   if (isPdfFile(file)) {
     throw new Error('PDF は、そのままでは取り込めません。スクリーンショット（画像）を撮り、その画像を取り込んでください。');
   }
@@ -125,13 +148,13 @@ export async function fileToImage(file: File): Promise<{ id: string; image: Part
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, s.w, s.h);
     const src = canvas.toDataURL(type, quality);
-    return src.startsWith(`data:${type};base64,`) && src.length <= IMG_MAX_CHARS ? { src, ...s } : null;
+    return src.startsWith(`data:${type};base64,`) && src.length <= o.max ? { src, ...s } : null;
   };
   // PNG のまま持つのは、透明な所のある画像だけ（スクリーンショットのように、透明な所の無い PNG は、JPEG のほうが、大きく・きれいに持てる）
-  const png = (file.type === 'image/png' || /\.png$/i.test(file.name)) && hasTransparency(img, iw, ih);
+  const png = o.pngSides.length > 0 && (file.type === 'image/png' || /\.png$/i.test(file.name)) && hasTransparency(img, iw, ih);
   const tries: (() => ReturnType<typeof draw>)[] = [
-    ...(png ? IMG_PNG_SIDES.map((side) => () => draw(side, 'image/png')) : []),
-    ...IMG_STEPS.map((st) => () => draw(st.side, 'image/jpeg', st.quality)),
+    ...(png ? o.pngSides.map((side) => () => draw(side, 'image/png')) : []),
+    ...o.steps.map((st) => () => draw(st.side, 'image/jpeg', st.quality)),
   ];
   for (const t of tries) {
     const r = t();

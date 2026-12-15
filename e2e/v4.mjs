@@ -10,6 +10,7 @@
 //   R … 図の上での直の操作（層をまたぐ選択・下の操作の帯・つまみでの大きさ変更）と、レイアウトへの導線（Version 6.4・Issue #107・#109）
 //   A … 斜めの配置（備品・周辺環境・グループの傾き。Version 6.5）
 //   B … 会場図（背景の画像）の取り込み・位置合わせ・固定・濃さ・縮尺合わせ・出力・くり返しの利用（Version 6.5）
+//   W … 販促物の控え（POP・バナーと、名称・版・印刷サイズ・原本の場所・設置メモ・プレビュー画像の紐付け）と、長押しでの連続変更（Version 7.1）
 //   M … 見積書（外部提出用）の作成（最初の画面から・案件から・案件を使わずに・いくつかの案件をまとめて）・明細と消費税・書面の下見・PDF・保存・収支との分離（Version 7）
 //
 // 使い方:
@@ -4170,6 +4171,446 @@ add('M7', 'いくつかの案件（会場・会期）を選ぶと、1 枚の見�
   ok(ask.type === 'confirm' && ask.message.includes('この案件に置いている見積書 1 件も、一緒に消えます'), `見積書を置いている案件の、削除の確認の窓: ${ask.message.replace(/\n/g, ' ')}`);
   eq(await tid(page, 'home-quote-list').innerText(), '見積書の一覧（2 件）', '取りやめたあとの、見積書の数');
   dialogs.confirm = true;
+});
+
+// ══ Version 7.1: 販促物の控え（POP・バナーとの紐付け）・長押しでの連続変更 ══
+/** 架空の販促物（縦長の紙面。1240×1754px）。実際の販促物は、検査に使わない */
+const posterPng = async (page, label, color) => Buffer.from(await page.evaluate(({ label, color }) => {
+  const c = document.createElement('canvas'); c.width = 1240; c.height = 1754;
+  const x = c.getContext('2d');
+  x.fillStyle = color; x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = '#fff'; x.fillRect(80, 80, c.width - 160, 700);
+  x.fillStyle = '#222'; x.font = 'bold 150px sans-serif'; x.fillText(label, 140, 480);
+  x.font = '70px sans-serif'; for (let i = 0; i < 8; i++) x.fillText(`sample ${i}`, 140, 950 + i * 95);
+  return c.toDataURL('image/png').split(',')[1];
+}, { label, color }), 'base64');
+/** 写真のように、縮みにくい画像（乱数の模様。900×1200px の JPEG）。seed ごとに、違う画像になる */
+const noiseJpeg = async (page, seed) => Buffer.from(await page.evaluate((seed) => {
+  let a = seed >>> 0;
+  const rnd = () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const c = document.createElement('canvas'); c.width = 900; c.height = 1200;
+  const x = c.getContext('2d');
+  const d = x.createImageData(c.width, c.height);
+  for (let i = 0; i < d.data.length; i += 4) { d.data[i] = rnd() * 255; d.data[i + 1] = rnd() * 255; d.data[i + 2] = rnd() * 255; d.data[i + 3] = 255; }
+  x.putImageData(d, 0, 0);
+  return c.toDataURL('image/jpeg', 0.92).split(',')[1];
+}, seed), 'base64');
+/** 「販促物」の欄で、プレビュー画像を選ぶ（ファイルを選ぶ画面を通す） */
+async function pickThumb(page, file) {
+  const btn = tid(page, 'promo-pick');
+  await center(btn);
+  const [fc] = await Promise.all([page.waitForEvent('filechooser'), btn.click()]);
+  await fc.setFiles(file);
+}
+const sizeOfImages = (images) => Object.values(images ?? {}).reduce((n, i) => n + i.src.length, 0);
+/** 保存（この端末の保存領域への書き込み）の回数を数え始める */
+const countSaves = (page) => page.evaluate(() => {
+  window.__saves = 0;
+  const orig = Storage.prototype.setItem;
+  Storage.prototype.setItem = function setItem(k, v) { if (k === 'kkl_workshop_v1') window.__saves += 1; return orig.call(this, k, v); };
+});
+const savesOf = (page) => page.evaluate(() => window.__saves);
+
+add('W1', 'POP・バナーに、販促物の控え（名称・版・印刷サイズ・原本の場所・設置メモ・プレビュー画像）を付けられる。画像は、小さくして、案件に保存する。控えを書いても、図・版・備品の数・収支は、変わらない。続けて打った文字は、「元に戻す」1 回で戻る。原本の場所は、http・https のときだけ開ける。再読み込みしても、残る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const pid = (await appData(page)).projects.find((x) => x.name === 'ikyu').id;
+  const proj = async () => (await appData(page)).projects.find((x) => x.id === pid);
+  const p0 = await proj(), profit0 = await headProfit(page);
+  const counts = () => page.locator('[data-testid^="count-"]').allInnerTexts();
+  const c0 = await counts();
+  const pop = p0.layout.items.find((i) => i.partTypeId === 'pt-pop-l');
+  const mine = async () => (await proj()).layout.items.find((i) => i.id === pop.id);
+  ok(pop && !pop.promo && !p0.promoImages, '前提: サンプルの POP に、控えは無い');
+  // 先に、図を出力しておく（出力済みの版。控えを書いても、次の版に進まないことを見る）
+  const png0 = await exportPng(page);
+  const v0 = (await proj()).layout.version;
+  eq(await versionStatus(page), 'issued', '前提: 出力済みの版');
+  const selectPop = async () => { await showFigure(page); await sleep(250); await tapCm(page, pop.x + 10, pop.y + 10); await bar(page).waitFor(); };
+  // POP を選ぶ → 下の帯に「販促物」。押すと、図の下の「販促物」の欄へ
+  await selectPop();
+  eq(await bar(page).locator('[data-testid="bar-promo"]').count(), 1, 'POP を選ぶと、下の帯に「販促物」が出る');
+  await tapBar(page, 'bar-promo');
+  await sleep(300);
+  ok(await tid(page, 'promo').evaluate((el) => el.open), '「販促物」の欄が、開いていない');
+  eq(await tid(page, 'promo-now').innerText(), '未設定', '初めは、未設定');
+  const top = (await tid(page, 'promo').boundingBox()).y;
+  ok(top >= 0 && top < page.viewportSize().height * 0.7, `帯の「販促物」を押しても、欄が、画面に出ない（上端 ${Math.round(top)}）`);
+  // プレビュー画像: 小さい JPEG にして、案件の promoImages に入る（図に置く画像 images とは、別）
+  await pickThumb(page, { name: 'poster.png', mimeType: 'image/png', buffer: await posterPng(page, 'POP A', '#2f6fb5') });
+  const img = (await until(mine, (i) => !!i.promo?.img, 8000)).promo?.img;
+  ok(img, 'プレビュー画像を選んでも、控えに入らない');
+  const th = (await proj()).promoImages?.[img];
+  ok(th && th.src.startsWith('data:image/jpeg;base64,') && th.src.length <= 30000 && Math.max(th.w, th.h) <= 400, `プレビュー画像が、小さくなっていない（${th?.src.slice(0, 22)}… ${th?.src.length} 文字・${th?.w}×${th?.h}）`);
+  ok(near(th.w / th.h, 1240 / 1754, 0.02), `プレビュー画像の縦横比が、元の画像と違う（${th.w}×${th.h}）`);
+  eq(Object.keys((await proj()).images ?? {}).length, 0, 'プレビュー画像は、図に置く画像（images）には、入らない');
+  eq(await tid(page, 'promo-img').getAttribute('src'), th.src, '欄に、プレビュー画像が出る');
+  // 文字の項目
+  const want = { name: '体験メニュー ポスター', ver: 'v2', size: 'A1', url: 'https://example.com/print/poster-a1.pdf', memo: '入口の右・目線の高さ', img };
+  for (const k of ['name', 'ver', 'size', 'url']) await tid(page, `promo-${k}`).fill(want[k]);
+  // 設置メモは、1 文字ずつ打つ（続けて打った分は、「元に戻す」の 1 回にまとまる）
+  await tid(page, 'promo-memo').pressSequentially(want.memo);
+  eq((await until(mine, (i) => i.promo?.memo === want.memo)).promo, want, '控えの内容（保存されたもの）');
+  eq(await tid(page, 'promo-now').innerText(), '体験メニュー ポスター（v2）', '欄の見出し（名称と版）');
+  await undoTap(page);
+  const afterUndo = await until(mine, (i) => i.promo?.memo === undefined);
+  eq(afterUndo.promo, { name: want.name, ver: want.ver, size: want.size, url: want.url, img }, '「元に戻す」1 回で、打った設置メモが、まとめて戻る（1 文字ずつでは、ない）');
+  await selectPop();
+  await tapBar(page, 'bar-promo');
+  await sleep(250);
+  await tid(page, 'promo-memo').fill(want.memo);
+  eq((await until(mine, (i) => i.promo?.memo === want.memo)).promo, want, '設置メモを入れ直したあとの控え');
+  // 図・版・備品の数・収支は、変わらない
+  eq([(await proj()).layout.version, await versionStatus(page)], [v0, 'issued'], '控えを書いても、出力済みの版は、そのまま（次の版に進まない）');
+  eq(await counts(), c0, '控えは、備品の数に入らない');
+  eq(await headProfit(page), profit0, '控えは、収支に入らない');
+  ok(same({ ...(await mine()), promo: undefined }, { ...pop, promo: undefined }), '控えのほかは、そのパーツの何も変わらない（位置・向き・表示名）');
+  // 原本の場所: http・https のときだけ、開ける（新しいタブ。開いた先から、この画面を操作できない指定）
+  const open = tid(page, 'promo-open');
+  eq([await open.getAttribute('href'), await open.getAttribute('target'), await open.getAttribute('rel')], [want.url, '_blank', 'noopener noreferrer'], '「原本を開く」の行き先');
+  await tid(page, 'promo-url').fill('javascript:alert(1)');
+  await until(mine, (i) => i.promo?.url === 'javascript:alert(1)');
+  eq([await open.count(), await tid(page, 'promo-url-warn').count()], [0, 1], 'http・https でない場所は、開けない（案内を出す）');
+  await tid(page, 'promo-url').fill(want.url);
+  await until(mine, (i) => i.promo?.url === want.url);
+  eq(await overflowX(page), 0, '「販促物」の欄を開いても、ページは横にはみ出さない');
+  ok((await smallInputs(page)).length === 0, `文字が 16px 未満の入力欄がある（iPhone で、画面が自動で拡大する）: ${(await smallInputs(page)).join(', ')}`);
+  // 再読み込みしても、残る。図（PNG）は、控えを書く前と、1 バイトも変わらない（一覧を開いて、図の上に番号を出していても、出力には入らない）
+  await page.reload();
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  eq((await mine()).promo, want, '再読み込みしたあとの控え');
+  eq((await proj()).promoImages, { [img]: th }, '再読み込みしたあとの、プレビュー画像');
+  await tapOn(page, tid(page, 'promo-list').locator('summary'));
+  eq(await until(() => figure(page).locator('[data-badge]').count(), (n) => n === 1), 1, '一覧を開くと、図の上に、番号が出る');
+  const png1 = await exportPng(page);
+  ok(png1.equals(png0), `図（PNG）が、控えを書く前と違う（${png0.length} → ${png1.length} バイト）`);
+  eq([(await proj()).layout.version, await versionStatus(page)], [v0, 'issued'], '出力し直しても、同じ版');
+  await selectPop();
+  await tapBar(page, 'bar-promo');
+  await sleep(250);
+  eq([await tid(page, 'promo-img').getAttribute('src'), await tid(page, 'promo-name').inputValue(), await tid(page, 'promo-memo').inputValue()], [th.src, want.name, want.memo], '再読み込みしたあとの、欄の内容');
+  ok(await bar(page).locator('[data-testid="bar-promo"] img').count() === 1, '下の帯の「販促物」に、小さい画像が出る');
+  // 図を変えて（次の版・未出力）、控えを書き、その版を出力したあとで、「元に戻す」: 控えだけを戻すときは、図が変わらないので、版は、そのまま（次の版に進まない）。
+  // 続けて、図の変更（移動）を戻すと、これまでどおり、その図を出力したときの版（初めの版）に戻る
+  await tapBar(page, 'bar-right');
+  eq((await until(proj, (x) => x.layout.version === v0 + 1)).layout.items.find((i) => i.id === pop.id).x, pop.x + 5, '前提: 図を変えると、次の版になる（未出力）');
+  await tid(page, 'promo-memo').fill('出口の左');
+  await until(mine, (i) => i.promo?.memo === '出口の左');
+  await exportPng(page);
+  eq([(await proj()).layout.version, await versionStatus(page)], [v0 + 1, 'issued'], '前提: 次の版を、出力した');
+  await undoTap(page);
+  eq((await until(mine, (i) => i.promo?.memo === want.memo)).x, pop.x + 5, '出力のあとの「元に戻す」で、控えだけが戻る（位置は、そのまま）');
+  eq([(await proj()).layout.version, await versionStatus(page)], [v0 + 1, 'issued'], '控えだけを戻しても、出力済みの版は、そのまま（次の版に進まない）');
+  await undoTap(page);
+  eq((await until(mine, (i) => i.x === pop.x)).promo, want, '続けて、移動を戻す（控えは、そのまま）');
+  eq([(await proj()).layout.version, await versionStatus(page)], [v0, 'issued'], '図を戻したときは、これまでどおり、その図を出力したときの版に戻る');
+  ok((await exportPng(page)).equals(png0), '戻した図（PNG）は、初めに出力した図と同じ');
+}, phone);
+
+add('W2', '販促物の一覧: 控えのあるパーツと、未設定のバナー・POP が並び、行を押すと、図の上で、そのパーツが選ばれる。一覧を開いている間だけ、図の上に、同じ番号が出る。過去の販促物から選んで、写せる（設置メモは、写さない）。パーツの複製・案件の複製に、控えと画像が引き継がれる（複製を直しても、元は変わらない）。使わなくなった画像は、案件から外れ、「元に戻す」で戻る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const pid = (await appData(page)).projects.find((x) => x.name === 'ikyu').id;
+  const proj = async () => (await appData(page)).projects.find((x) => x.id === pid);
+  const p0 = await proj();
+  const isPromoPart = (i) => ['pt-pop-l', 'pt-pop-s', 'pt-banner'].includes(i.partTypeId);
+  const slots = p0.layout.items.filter(isPromoPart);
+  eq(slots.length, 7, '前提: サンプルの図の、バナー・POP の数');
+  const rows = tid(page, 'promo-row');
+  const badges = () => figure(page).locator('[data-badge]').allTextContents();
+  const promoOfItem = async (id) => (await proj()).layout.items.find((i) => i.id === id)?.promo;
+  eq(await tid(page, 'promo-count').innerText(), '0 件・未設定 7', '初めの、一覧の見出し');
+  eq(await figure(page).locator('[data-badge]').count(), 0, '一覧を閉じている間は、図の上に、番号を出さない');
+  await tapOn(page, tid(page, 'promo-list').locator('summary'));
+  eq(await until(() => rows.count(), (n) => n === 7), 7, '一覧の行の数（未設定のバナー・POP も並ぶ）');
+  // 1 行目（POP）を押す → 図が見える所まで戻り、そのパーツが選ばれて、「販促物」の欄が開く
+  await tapOn(page, rows.nth(0));
+  await bar(page).waitFor();
+  await sleep(300);
+  const fig = await figure(page).boundingBox();
+  ok(fig.y < page.viewportSize().height * 0.6 && fig.y + fig.height > 100, `行を押しても、図が、画面に出ない（図の上端 ${Math.round(fig.y)}）`);
+  ok((await selPanel(page).innerText()).includes('選択中のパーツ'), '行を押しても、パーツが選ばれない');
+  ok(await tid(page, 'promo').evaluate((el) => el.open), '行を押しても、「販促物」の欄が開かない');
+  await pickThumb(page, { name: 'a.png', mimeType: 'image/png', buffer: await posterPng(page, 'POP A', '#2f6fb5') });
+  const first = slots[0];
+  const img = (await until(() => promoOfItem(first.id), (q) => !!q?.img, 8000))?.img;
+  ok(img, '1 行目のパーツに、画像が入らない（行の順は、置いた順のはず）');
+  await tid(page, 'promo-name').fill('体験メニュー ポスター');
+  await tid(page, 'promo-ver').fill('v2');
+  await tid(page, 'promo-size').fill('A1');
+  await tid(page, 'promo-memo').fill('入口の右');
+  await until(() => promoOfItem(first.id), (q) => q?.memo === '入口の右');
+  eq(await until(() => tid(page, 'promo-count').innerText(), (t) => t.startsWith('1 件')), '1 件・未設定 6', '控えを書いたあとの、一覧の見出し');
+  eq(await badges(), ['1'], '図の上の番号（一覧と同じ番号）');
+  ok((await rows.nth(0).innerText()).replace(/\s+/g, ' ').includes('体験メニュー ポスター（v2）'), `一覧の行に、名称と版が出ない（${(await rows.nth(0).innerText()).replace(/\s+/g, ' ')}）`);
+  eq(await rows.nth(0).locator('img').count(), 1, '一覧の行に、プレビュー画像が出る');
+  // 過去の販促物から選ぶ（3 行目のパーツへ）: 名称・版・印刷サイズ・画像を写す。設置メモは、写さない
+  await tapOn(page, rows.nth(2));
+  await sleep(300);
+  await tapBar(page, 'bar-promo');
+  await sleep(250);
+  await tapOn(page, tid(page, 'promo-book-toggle'));
+  eq(await until(() => tid(page, 'promo-book-item').count(), (n) => n === 1), 1, '過去の販促物の数（同じ内容は、1 件）');
+  await tapOn(page, tid(page, 'promo-book-item').first());
+  const third = slots[2];
+  eq(await until(() => promoOfItem(third.id), (q) => !!q?.img), { name: '体験メニュー ポスター', ver: 'v2', size: 'A1', img }, '写した控え（設置メモは、写さない）');
+  eq(Object.keys((await proj()).promoImages), [img], '同じ画像は、1 枚だけ持つ');
+  eq(await tid(page, 'promo-book').count(), 0, '写したら、過去の販促物の欄は、閉じる');
+  // パーツの複製: 控えも、引き継ぐ
+  const n0 = (await proj()).layout.items.length;
+  await tapBar(page, 'bar-duplicate');
+  const p2 = await until(proj, (x) => x.layout.items.length === n0 + 1);
+  const copy = p2.layout.items.find((i) => !p0.layout.items.some((o) => o.id === i.id));
+  eq(copy?.promo, { name: '体験メニュー ポスター', ver: 'v2', size: 'A1', img }, '複製したパーツの控え');
+  eq(await until(() => tid(page, 'promo-count').innerText(), (t) => t.startsWith('3 件')), '3 件・未設定 5', '複製したあとの、一覧の見出し');
+  eq((await badges()).sort(), ['1', '2', '3'], '図の上の番号（3 つ）');
+  await tapOn(page, tid(page, 'promo-list').locator('summary'));
+  eq(await until(() => figure(page).locator('[data-badge]').count(), (n) => n === 0), 0, '一覧を閉じると、図の上の番号は、消える');
+  // 控えのあるパーツを、すべて消す → 使わなくなった画像は、案件から外れる。「元に戻す」で、画像ごと戻る
+  await tapBar(page, 'bar-delete');                                          // 複製（選ばれている）
+  await until(proj, (x) => x.layout.items.length === n0);
+  await tapOn(page, tid(page, 'promo-list').locator('summary'));
+  for (const id of [third.id, first.id]) {
+    const k = (await proj()).layout.items.filter((i) => isPromoPart(i) || i.promo).findIndex((i) => i.id === id);
+    await tapOn(page, rows.nth(k));
+    await bar(page).waitFor();
+    await sleep(250);
+    await tapBar(page, 'bar-delete');
+    await until(proj, (x) => !x.layout.items.some((i) => i.id === id));
+  }
+  const p3 = await until(proj, (x) => !x.promoImages);
+  eq([p3.promoImages, p3.layout.items.length], [undefined, n0 - 2], '控えのあるパーツを消すと、使わなくなった画像は、案件から外れる');
+  await undoTap(page);
+  const p4 = await until(proj, (x) => x.layout.items.some((i) => i.id === first.id));
+  eq([p4.layout.items.find((i) => i.id === first.id).promo?.img, Object.keys(p4.promoImages ?? {})], [img, [img]], '「元に戻す」で、控えも、画像も戻る');
+  // 案件の複製: 控えと画像を、引き継ぐ。複製を直しても、元の案件は、変わらない
+  await back(page);
+  await page.locator('[data-testid="project-card"]', { hasText: '11/13' }).first().getByRole('button', { name: '複製' }).click();
+  const copied = await until(async () => (await appData(page)).projects.find((x) => x.name === 'ikyu（コピー）'), (x) => !!x);
+  ok(copied, '案件を複製できない');
+  eq([copied.layout.items.find((i) => i.id === first.id)?.promo, copied.promoImages], [p4.layout.items.find((i) => i.id === first.id).promo, p4.promoImages], '複製した案件の、控えと画像');
+  await openProject(page, 'ikyu（コピー）');
+  await sheet(page, 'レイアウト');
+  await tapOn(page, tid(page, 'promo-list').locator('summary'));
+  await tapOn(page, rows.nth(0));
+  await bar(page).waitFor();
+  await sleep(250);
+  await tapBar(page, 'bar-promo');
+  await sleep(250);
+  await tid(page, 'promo-ver').fill('v3');
+  const after = await until(async () => (await appData(page)).projects, (ps) => ps.find((x) => x.id === copied.id)?.layout.items.find((i) => i.id === first.id)?.promo?.ver === 'v3');
+  eq([after.find((x) => x.id === copied.id).layout.items.find((i) => i.id === first.id).promo.ver, after.find((x) => x.id === pid).layout.items.find((i) => i.id === first.id).promo.ver], ['v3', 'v2'], '複製した案件の控えを直しても、元の案件の控えは、変わらない');
+}, phone);
+
+add('W3', 'プレビュー画像は、縮みにくい画像（写真）でも、1 枚 30,000 字までに収まる。案件に持てる画像の合計には、上限がある（プレビュー画像だけで 240,000 字・図に置く画像と合わせて 400,000 字）。超えるときは、足さずに、知らせる（プレビュー画像を足すときも、図に画像を置くときも）。使わなくなった画像を外せば、また足せる', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const pid = (await appData(page)).projects.find((x) => x.name === 'ikyu').id;
+  const proj = async () => (await appData(page)).projects.find((x) => x.id === pid);
+  const thumbCount = async () => Object.keys((await proj()).promoImages ?? {}).length;
+  const lastDialog = () => dialogs.log[dialogs.log.length - 1]?.message ?? '';
+  /** POP を 1 枚足して（足した POP が選ばれる）、プレビュー画像を選ぶ。入れば 'added'、断られたら 'full' */
+  const addThumb = async (k) => {
+    await tid(page, 'quick-part-pt-pop-s').click();
+    await tid(page, 'promo-pick').waitFor();
+    const n = dialogs.log.length, before = await thumbCount();
+    await pickThumb(page, { name: `p${k}.jpg`, mimeType: 'image/jpeg', buffer: await noiseJpeg(page, 100 + k) });
+    return until(async () => (dialogs.log.length > n ? 'full' : (await thumbCount()) > before ? 'added' : null), (v) => !!v, 10000);
+  };
+  /** 断られるまで、足す。断られたときの番号を返す */
+  const fillUp = async (from) => {
+    for (let k = from; k < from + 24; k++) {
+      const r = await addThumb(k);
+      if (r === 'full') return k;
+      ok(r === 'added', `プレビュー画像を選んでも、入らない（${k} 枚目）`);
+    }
+    throw new Error('24 枚足しても、上限に達しない');
+  };
+  /** 一覧から、画像のある行を選んで、控えを消す（画像は、案件から外れる） */
+  const clearOne = async () => {
+    const list = tid(page, 'promo-list');
+    if (!(await list.evaluate((el) => el.open))) await list.locator('summary').click();
+    const had = await thumbCount();
+    await tid(page, 'promo-row').filter({ has: page.locator('img') }).first().click();
+    await tid(page, 'promo-clear').click();
+    eq(await until(thumbCount, (c) => c === had - 1), had - 1, '控えを消すと、その画像は、案件から外れる');
+  };
+  // 1) プレビュー画像だけの上限（240,000 字）。縮みにくい画像でも、1 枚 30,000 字まで
+  const k1 = await fillUp(0);
+  let p = await proj();
+  let thumbs = Object.values(p.promoImages ?? {});
+  ok(thumbs.length >= 8 && thumbs.every((t) => t.src.startsWith('data:image/jpeg;base64,') && t.src.length <= 30000 && Math.max(t.w, t.h) <= 400), `プレビュー画像の大きさ（${thumbs.map((t) => `${t.w}×${t.h}:${t.src.length}`).join(' ')}）`);
+  ok(sizeOfImages(p.promoImages) <= 240000 && sizeOfImages(p.promoImages) > 240000 - 30000, `プレビュー画像だけの上限（${sizeOfImages(p.promoImages)} 字・${thumbs.length} 枚）`);
+  ok(lastDialog().includes('合計の大きさを超えます'), `断ったときの知らせ: ${lastDialog()}`);
+  ok(!p.layout.items[p.layout.items.length - 1].promo, '断ったときは、そのパーツに、控えを作らない');
+  eq(p.images, undefined, 'プレビュー画像は、図に置く画像（images）には、入らない');
+  // 案件 1 件の大きさ（共有データでは、1 件 1MB まで）
+  const bytes = new TextEncoder().encode(JSON.stringify(p)).length;
+  ok(bytes < 500000, `プレビュー画像を上限まで足した案件の大きさ（${bytes} バイト）`);
+  // 2) 控えを消して、2 枚まで減らす → 図に置く画像（フリーパーツ）を、6 枚置ける
+  while ((await thumbCount()) > 2) await clearOne();
+  const ENV_IMAGES = 6;
+  for (let k = 0; k < ENV_IMAGES; k++) {
+    await tid(page, 'image-input').setInputFiles({ name: `photo${k}.jpg`, mimeType: 'image/jpeg', buffer: await noiseJpeg(page, 10 + k) });
+    await until(proj, (x) => Object.keys(x.images ?? {}).length === k + 1, 10000);
+  }
+  const imgs = sizeOfImages((await proj()).images);
+  ok(imgs > 170000 && imgs <= 400000 - 60000, `前提: 図に置いた画像 ${ENV_IMAGES} 枚の大きさ（${imgs} 字。プレビュー画像だけの上限より先に、合わせた上限に当たる大きさ）`);
+  // 3) 図に置く画像と合わせた上限（400,000 字）: プレビュー画像を足す側
+  await fillUp(k1 + 1);
+  p = await proj();
+  thumbs = Object.values(p.promoImages);
+  const total = sizeOfImages(p.promoImages) + imgs;
+  ok(total <= 400000 && total > 400000 - 30000 && sizeOfImages(p.promoImages) < 240000 - 30000, `図に置く画像と合わせた上限（プレビュー ${sizeOfImages(p.promoImages)} 字・${thumbs.length} 枚 ＋ 図の画像 ${imgs} 字）`);
+  ok(lastDialog().includes('合計の大きさを超えます'), `断ったときの知らせ: ${lastDialog()}`);
+  eq(sizeOfImages(p.images), imgs, '図に置いた画像は、そのまま');
+  // 4) 同じ上限: 図に画像を置く側（プレビュー画像の分も、数える）
+  let n = dialogs.log.length;
+  await tid(page, 'image-input').setInputFiles({ name: 'more.jpg', mimeType: 'image/jpeg', buffer: await noiseJpeg(page, 77) });
+  await until(() => dialogs.log.length, (c) => c > n, 10000);
+  ok(lastDialog().includes('この案件に置ける画像の、合計の大きさを超えます'), `図に画像を置く側で、断ったときの知らせ: ${lastDialog()}`);
+  eq(Object.keys((await proj()).images).length, ENV_IMAGES, '断ったときは、画像を置かない');
+  // 5) 控えを 1 つ消す → また 1 枚足せる（足せたときは、知らせを出さない）
+  await clearOne();
+  n = dialogs.log.length;
+  eq(await addThumb(900), 'added', '外したあとは、また足せる');
+  eq(dialogs.log.length, n, '足せたときは、知らせを出さない');
+  const end = await proj();
+  ok(sizeOfImages(end.promoImages) + sizeOfImages(end.images) <= 400000, `終わりの、画像の合計（${sizeOfImages(end.promoImages) + sizeOfImages(end.images)} 字）`);
+});
+
+add('W4', '微調整の矢印（下の帯）を、押したままにすると、続けて動く。動いている間は、保存しない（離したときに、1 回だけ保存する）。「元に戻す」1 回で、押す前に戻る。短く押したときは、これまでどおり、1 回分だけ動く。途中で取り消されても（ページのスクロールに切り替わった など）、そこまでの分は残る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await showFigure(page);
+  const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
+  const select = async () => { await showFigure(page); await sleep(250); const lb = await label.boundingBox(); await page.touchscreen.tap(lb.x + lb.width / 2, lb.y + lb.height / 2); await bar(page).waitFor(); await sleep(250); };
+  await select();
+  await countSaves(page);
+  const id = (await openLayout(page)).items.find((i) => i.label === '商談席1' || i.partTypeId === 'pt-nego').id;
+  const xNow = async () => (await openLayout(page)).items.find((i) => i.id === id).x;
+  const shownX = async () => (await posOf(page))?.[0];
+  const x0 = await xNow();
+  eq(await shownX(), x0, '前提: 選んだのは、商談席 1（「選択中」の欄の X）');
+  const t = await touches(page);
+  const at = async () => { const btn = bar(page).locator('[data-testid="bar-right"]'); await btn.evaluate((el) => el.scrollIntoView({ inline: 'center', block: 'nearest' })); await sleep(150); const b = await btn.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+  // 短く押す: 1 回分（5cm）・保存も 1 回
+  let p = await at();
+  await page.touchscreen.tap(p.x, p.y);
+  eq(await until(xNow, (x) => x === x0 + 5), x0 + 5, '短く押したとき（1 回分）');
+  await sleep(300);
+  eq([await xNow(), await savesOf(page)], [x0 + 5, 1], '短く押したあとは、それ以上、動かない（保存は 1 回）');
+  // 押したまま: 続けて動く。動いている間は、保存しない。図と、「選択中」の欄の数値は、一緒に動く
+  await t.raw('touchStart', [p]);
+  await sleep(1100);
+  const mid = await shownX();
+  eq([await xNow(), await savesOf(page)], [x0 + 5, 1], '押している間は、保存しない');
+  ok(mid >= x0 + 5 + 15, `押したままにしても、続けて動かない（「選択中」の欄の X ${x0 + 5} → ${mid}）`);
+  await sleep(400);
+  await t.raw('touchEnd', []);
+  const x2 = await until(xNow, (x) => x > x0 + 5);
+  ok(x2 >= mid && x2 > x0 + 5 + 25 && (x2 - x0) % 5 === 0, `離したあとの位置（${x0 + 5} → ${x2}。5cm ずつ）`);
+  await sleep(500);
+  eq([await xNow(), await savesOf(page), await shownX()], [x2, 2, x2], '離したあとは、動かない（保存は、長押しで 1 回だけ。離したときのクリックで、もう 1 回分は動かない）');
+  // 「元に戻す」1 回で、長押しの前に戻る
+  await undoTap(page);
+  eq(await until(xNow, (x) => x === x0 + 5), x0 + 5, '「元に戻す」1 回で、長押しの前に戻る');
+  // 途中で取り消された（指が動いて、ページのスクロールに切り替わった など）: そこまでの分は残り、それ以上は動かない
+  await select();
+  p = await at();
+  await t.raw('touchStart', [p]);
+  await sleep(1000);
+  await t.raw('touchCancel', []);
+  const x3 = await until(xNow, (x) => x > x0 + 5);
+  ok(x3 > x0 + 5, `取り消されるまでに動いた分が、残っていない（${x3}）`);
+  await sleep(600);
+  eq(await xNow(), x3, '取り消されたあとは、動かない');
+  // 図面の端まで行っても、止まるだけ（はみ出さない）
+  const W = (await openLayout(page)).width;
+  p = await at();
+  await t.raw('touchStart', [p]);
+  await until(shownX, (x) => x > x3 + 100, 4000);
+  await t.raw('touchEnd', []);
+  await sleep(400);
+  const it = (await openLayout(page)).items.find((i) => i.id === id);
+  ok(it.x > x3 + 100 && it.x <= W, `長く押したあとの位置（${it.x}。図面の幅 ${W}）`);
+}, phone);
+
+add('W5', 'PC（マウス）でも、周辺環境の大きさの「＋」・微調整の矢印を、押したままにすると、続けて変わる（数値の欄も、一緒に変わる）。離したときに、1 回だけ保存する。Ctrl+Z の 1 回で戻る。押したまま、ボタンの外へ出ると、そこで止まる。押している途中の、キーでの操作は、受けない。キーボードで押したときは、1 回分', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  const shop = (await openLayout(page)).env.find((e) => e.kind === 'shop');
+  const q = await screenOf(page, shop.x + shop.w / 2, shop.y + shop.h / 2);
+  await page.mouse.click(q.x, q.y);
+  await tid(page, 'sizer').waitFor();
+  await countSaves(page);
+  const me = async () => (await openLayout(page)).env.find((e) => e.id === shop.id);
+  const plus = tid(page, 'size-w-plus');
+  await plus.scrollIntoViewIfNeeded();
+  const b = await plus.boundingBox();
+  const c = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  // 短く押す: 1 回分
+  await page.mouse.click(c.x, c.y);
+  eq((await until(me, (e) => e.w === shop.w + 5)).w, shop.w + 5, '短く押したとき（1 回分）');
+  eq(await savesOf(page), 1, '短く押したときの保存（1 回）');
+  // 押したまま: 続けて変わる。数値の欄も、一緒に変わる。保存は、離したときに 1 回
+  await page.mouse.move(c.x, c.y);
+  await page.mouse.down();
+  await sleep(1100);
+  const field = Number(await selNum(page, 'w').inputValue());
+  ok(field >= shop.w + 5 + 15, `押したままにしても、数値の欄が変わらない（幅 ${shop.w + 5} → ${field}）`);
+  eq([(await me()).w, await savesOf(page)], [shop.w + 5, 1], '押している間は、保存しない');
+  await page.mouse.up();
+  const w2 = (await until(me, (e) => e.w > shop.w + 5)).w;
+  ok(w2 >= field && (w2 - shop.w) % 5 === 0, `離したあとの幅（${w2}。5cm ずつ）`);
+  await sleep(400);
+  eq([(await me()).w, (await me()).x, (await me()).y, await savesOf(page)], [w2, shop.x, shop.y, 2], '離したあとは、変わらない（左上は、動かない。保存は、長押しで 1 回だけ）');
+  // Ctrl+Z の 1 回で、長押しの前に戻る
+  await page.locator('.editor').focus();
+  await page.keyboard.press('Control+z');
+  eq((await until(me, (e) => e.w === shop.w + 5)).w, shop.w + 5, 'Ctrl+Z の 1 回で、長押しの前に戻る');
+  // 押したまま、ボタンの外へ出る → そこで止まる（そこまでの分は、残る）
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await sleep(200);
+  const q2 = await screenOf(page, shop.x + shop.w / 2, shop.y + shop.h / 2);
+  await page.mouse.click(q2.x, q2.y);
+  await tid(page, 'sizer').waitFor();
+  await plus.scrollIntoViewIfNeeded();
+  const b2 = await plus.boundingBox();
+  await page.mouse.move(b2.x + b2.width / 2, b2.y + b2.height / 2);
+  await page.mouse.down();
+  await sleep(900);
+  await page.mouse.move(b2.x + b2.width / 2, b2.y - 220, { steps: 4 });
+  const w3 = (await until(me, (e) => e.w > shop.w + 5)).w;
+  await sleep(500);
+  eq((await me()).w, w3, 'ボタンの外へ出たあとは、変わらない');
+  await page.mouse.up();
+  await sleep(300);
+  eq((await me()).w, w3, '外で離しても、変わらない');
+  // 微調整の矢印も、押したままで、続けて動く
+  const right = selPanel(page).locator('[data-testid="nudge"] button[aria-label="右へ動かす"]');
+  await right.scrollIntoViewIfNeeded();
+  const rb = await right.boundingBox();
+  await page.mouse.move(rb.x + rb.width / 2, rb.y + rb.height / 2);
+  const s4 = await savesOf(page);
+  await page.mouse.down();
+  await sleep(1100);
+  // 押している途中の、キーでの操作（Delete）は、受けない（選んでいるものは、消えない。保存も、起きない）
+  await page.keyboard.press('Delete');
+  await sleep(200);
+  const shownX = Number(await selNum(page, 'x').inputValue());
+  eq([!!(await me()), (await me())?.x, await savesOf(page)], [true, shop.x, s4], '押している途中に Delete を押しても、消えない・保存しない（続けて動かせる）');
+  await page.mouse.up();
+  const x4 = (await until(me, (e) => e.x > shop.x)).x;
+  ok(shownX >= shop.x + 15 && x4 >= shownX && (x4 - shop.x) % 5 === 0, `矢印を押したままにしたあとの位置（X ${shop.x} → 欄 ${shownX} → ${x4}）`);
+  await sleep(300);
+  eq(await savesOf(page), s4 + 1, '矢印を押したままにしたときの保存（離したときの 1 回だけ）');
+  // キーボード（Enter）で押したときは、1 回分
+  await right.focus();
+  await page.keyboard.press('Enter');
+  eq((await until(me, (e) => e.x === x4 + 5)).x, x4 + 5, 'キーボードで押したとき（1 回分）');
 });
 
 // ── 実行 ────────────────────────────────────────────────────

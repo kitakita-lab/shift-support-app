@@ -1429,6 +1429,43 @@ add('E18', '区画を中身ごと動かしている途中で、ほかの端末�
   eq([p.layout.env.find((e) => e.kind === 'zone').x, itemOf(p, nego1.id).x], [zone.x + 5, far], 'A がもう一度区画を動かしても、B が外へ動かした商談席 1 は、動かない');
 }, V3);
 
+add('E19', '矢印を押したままにして、続けて動かしている途中で、ほかの端末の変更が届いたら、動かしかけの操作を取り消す（古い図をもとにした移動で、届いた変更を上書きしない。離しても、動かない）。もう一度、押したままにすれば、届いた変更に重ねて、1 回で保存される', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  const n0 = countOf(p0, 'pt-banner');
+  const [nego1] = partsOf(p0, 'pt-nego');
+  await selectPart(a, '商談席1');
+  const right = selPanel(a).locator('[data-testid="nudge"] button[aria-label="右へ動かす"]');
+  const press = async () => { await right.scrollIntoViewIfNeeded(); const r = await right.boundingBox(); await a.mouse.move(r.x + r.width / 2, r.y + r.height / 2); await a.mouse.down(); };
+  const shownX = async () => (await boxOf(a))?.[0];
+  await press();
+  ok((await until(shownX, (x) => x >= nego1.x + 20, 6000)) >= nego1.x + 20, '前提: 押したままにすると、続けて動く（「選択中」の欄の X）');
+  eq(itemOf(await firstProject(), nego1.id).x, nego1.x, '押している間は、保存しない（サーバーの位置は、そのまま）');
+  // 押している途中で、B が備品を足す → A の長押しは、取り消される（元の位置に戻る。知らせが出る）
+  await b.getByRole('button', { name: 'バナースタンドを増やす' }).click();
+  await until(firstProject, (p) => countOf(p, 'pt-banner') === n0 + 1, 8000);
+  eq(await until(() => partCount(a, 'pt-banner'), (n) => n === n0 + 1, 6000), n0 + 1, 'A の画面に、届いた変更が出る（押している途中でも）');
+  ok((await foreignNote(a).innerText()).includes('取り消しました'), '動かしかけの操作を取り消したことの知らせが出る');
+  await sleep(700);                                          // 押したまま: もう、動かない
+  eq(await shownX(), nego1.x, '取り消したあとは、押したままでも、動かない（元の位置）');
+  await a.mouse.up();
+  await sleep(3000);
+  let p = await firstProject();
+  eq([countOf(p, 'pt-banner') - n0, itemOf(p, nego1.id).x], [1, nego1.x], '離したあとのサーバー: 届いた変更（バナー ＋1）は残り、動かしかけの移動は確定していない（離したときに、1 回分も動かない）');
+  // もう一度、押したままにすれば、届いた変更に重ねて、保存される（保存は、離したときの 1 回）
+  await foreignNote(a).locator('[data-testid="foreign-note-close"]').click();
+  await selectPart(a, '商談席1');
+  await press();
+  const moved = await until(shownX, (x) => x >= nego1.x + 20, 6000);
+  await a.mouse.up();
+  p = await until(firstProject, (x) => itemOf(x, nego1.id)?.x !== nego1.x, 8000);
+  ok(itemOf(p, nego1.id).x >= moved && (itemOf(p, nego1.id).x - nego1.x) % 5 === 0, `もう一度、押したままにしたあとの、サーバーの位置（${nego1.x} → ${itemOf(p, nego1.id).x}）`);
+  eq(countOf(p, 'pt-banner'), n0 + 1, '届いた変更（バナー ＋1）は、残っている');
+  await saved(a);
+  eq(await foreignNote(a).count(), 0, '自分の保存では、ほかの端末の変更の知らせは出ない');
+  eq([...(await notices(a)), ...(await notices(b))].filter((t) => t.includes('反映していません') || t.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
 // ── F … 図の保存は、確かめてから書く（保存の時点で、共有側の図が、編集を始めたときのままかを、サーバーの側で確かめる） ─────────
 // E は、ほかの端末の変更が「届いたあと」の操作を扱う。F は、届く前に送ってしまう場合（2 台が、ほぼ同時に保存した・通信が遅い・
 // 圏外やサーバーにつながらない状態から戻った）を扱う。どの場合も、古い図をもとにした保存で、ほかの端末の図の変更を、知らせずに
@@ -2074,6 +2111,75 @@ add('F16', '共有データでも、見積書を作れる（Version 7）。作�
   const card = (await q(a2, 'quote-card').innerText()).replace(/\s+/g, ' ');
   ok(card.includes('架空商事株式会社') && card.includes('¥220,000（税込）'), `読み込み直したあとの A の、案件の見積書: ${card}`);
   eq([...(await notices(a2)), ...(await notices(b))].filter((t) => t.includes('反映していません') || t.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+add('F18', '共有データでも、販促物の控えを付けられる（Version 7.1）。控えは、案件の図に、プレビュー画像は、案件の行（図に置く画像とは、別の項目）に保存され、ほかの端末の一覧にも出る。ほかの端末が備品を足しても・同じパーツの設置メモを足しても、消えない。控えのあるパーツを消すと、画像も案件の行から外れ、「元に戻す」で、画像ごと戻る。読み込み直しても、残る', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  const banner0 = countOf(p0, 'pt-banner');
+  const slot = p0.layout.items.find((i) => ['pt-pop-l', 'pt-pop-s', 'pt-banner'].includes(i.partTypeId));
+  const thumbKeys = (p) => Object.keys(p.promoImages ?? {});
+  const promoAt = (p) => itemOf(p, slot.id)?.promo;
+  const t = (page, id) => page.locator(`[data-testid="${id}"]`);
+  const openList = async (page) => { if (!(await t(page, 'promo-list').evaluate((el) => el.open))) await t(page, 'promo-list').locator('summary').click(); };
+  eq([thumbKeys(p0).length, p0.layout.items.filter((i) => i.promo).length, Object.keys(p0.images ?? {}).length], [0, 0, 0], '前提: 控え・画像は、まだ無い');
+  // A: 一覧の 1 行目（置いた順で、初めのバナー・POP）を選び、プレビュー画像と名称を入れる
+  await openList(a);
+  await t(a, 'promo-row').first().click();
+  const [fc] = await Promise.all([a.waitForEvent('filechooser'), t(a, 'promo-pick').click()]);
+  await fc.setFiles({ name: 'pop.png', mimeType: 'image/png', buffer: await checkerPng(a) });
+  let p = await until(firstProject, (x) => !!promoAt(x)?.img && thumbKeys(x).length === 1, 20000);
+  const img = promoAt(p)?.img, th = p.promoImages?.[img];
+  ok(th && th.src.startsWith('data:image/jpeg;base64,') && th.src.length <= 30000 && Math.max(th.w, th.h) <= 400, `サーバーの案件の行のプレビュー画像（${th?.src.slice(0, 22)}… ${th?.src.length} 字・${th?.w}×${th?.h}）`);
+  eq(Object.keys(p.images ?? {}).length, 0, 'プレビュー画像は、図に置く画像（images）には、入らない');
+  await t(a, 'promo-name').fill('体験メニュー ポスター');
+  p = await until(firstProject, (x) => promoAt(x)?.name === '体験メニュー ポスター', 20000);
+  same(promoAt(p), { name: '体験メニュー ポスター', img }, 'サーバーの案件の図の、控え');
+  eq([p.layout.version, p.layout.items.length], [p0.layout.version, p0.layout.items.length], '控えを書いても、版・備品の数は、変わらない');
+  await saved(a);
+  // B: 一覧に、控えと、同じ画像が出る
+  await openList(b);
+  const rowB = t(b, 'promo-row').first();
+  eq(await until(() => rowB.locator('img').count(), (n) => n === 1, 20000), 1, 'B の一覧に、プレビュー画像が出る');
+  ok((await rowB.locator('img').getAttribute('src')) === th.src, 'B の一覧の画像（サーバーの画像と同じ）');
+  ok((await until(() => rowB.innerText(), (x) => x.includes('体験メニュー ポスター'), 20000)).includes('体験メニュー ポスター'), 'B の一覧に、名称が出る');
+  // B: 備品を足す（図の変更）→ サーバーの控え・画像は、残る
+  await addBanner(b);
+  p = await until(firstProject, (x) => countOf(x, 'pt-banner') === banner0 + 1, 20000);
+  same([promoAt(p), p.promoImages], [{ name: '体験メニュー ポスター', img }, { [img]: th }], 'B が備品を足したあとの、サーバーの控えと画像（消えていない）');
+  await saved(b);
+  // B: 同じパーツに、設置メモを足す → サーバーと、A の一覧に出る。画像は、そのまま
+  await rowB.click();
+  await t(b, 'promo-memo').fill('入口の右');
+  p = await until(firstProject, (x) => promoAt(x)?.memo === '入口の右', 20000);
+  same([promoAt(p), p.promoImages], [{ name: '体験メニュー ポスター', memo: '入口の右', img }, { [img]: th }], 'B が設置メモを足したあとの、サーバーの控えと画像');
+  await saved(b);
+  ok((await until(() => t(a, 'promo-row').first().innerText(), (x) => x.includes('入口の右'), 20000)).includes('入口の右'), 'A の一覧に、B の設置メモが出る');
+  eq(await t(a, 'promo-row').first().locator('img').count(), 1, 'A の一覧の画像は、出たまま');
+  // A: 控えのあるパーツを消す → 案件の行から、画像も外れる。B の一覧からも、画像が消える（B の備品は、残る）
+  await t(a, 'promo-row').first().click();
+  await selPanel(a).getByRole('button', { name: '削除', exact: true }).click();
+  p = await until(firstProject, (x) => !itemOf(x, slot.id) && thumbKeys(x).length === 0, 20000);
+  eq([!!itemOf(p, slot.id), thumbKeys(p).length, 'promoImages' in p, countOf(p, 'pt-banner')], [false, 0, false, banner0 + 1 - (slot.partTypeId === 'pt-banner' ? 1 : 0)], '控えのあるパーツを消したあとのサーバー（画像も外れる。B の備品は、残る）');
+  eq(await until(() => t(b, 'promo-row').locator('img').count(), (n) => n === 0, 20000), 0, 'B の一覧からも、画像が消える');
+  await saved(a);
+  // A: 「元に戻す」→ 控えも、画像も戻る（サーバー・B の一覧）
+  await undoBtn(a).click();
+  p = await until(firstProject, (x) => !!promoAt(x)?.img && thumbKeys(x).length === 1, 20000);
+  same([promoAt(p), p.promoImages], [{ name: '体験メニュー ポスター', memo: '入口の右', img }, { [img]: th }], '「元に戻す」のあとの、サーバーの控えと画像（消す前と同じ）');
+  eq(await until(() => t(b, 'promo-row').locator('img').count(), (n) => n === 1, 20000), 1, 'B の一覧にも、画像が戻る');
+  await saved(a);
+  // A: 読み込み直しても、残る
+  const a2 = await reopen(A);
+  await openProject(a2, 'ikyu');
+  await sheet(a2, 'レイアウト');
+  await a2.waitForSelector('svg.layout-svg');
+  await openList(a2);
+  eq(await until(() => t(a2, 'promo-row').locator('img').count(), (n) => n === 1, 20000), 1, '読み込み直したあとの A の一覧にも、画像が出る');
+  ok((await t(a2, 'promo-row').locator('img').first().getAttribute('src')) === th.src, '読み込み直したあとの A の一覧の画像（サーバーの画像と同じ）');
+  p = await firstProject();
+  same([promoAt(p), p.promoImages, countOf(p, 'pt-banner')], [{ name: '体験メニュー ポスター', memo: '入口の右', img }, { [img]: th }, banner0 + 1], '読み込み直したあとも、サーバーの案件は、そのまま');
+  eq([...(await notices(a2)), ...(await notices(b))].filter((x) => x.includes('反映していません') || x.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
 

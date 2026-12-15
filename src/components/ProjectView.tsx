@@ -4,6 +4,7 @@ import { assignmentHours, estimate, laborLine, unitMaterialCost } from '../domai
 import { issueAs } from '../domain/figure';
 import { defaultJcos, isJcos, jcosEstimate } from '../domain/jcos';
 import { applyTemplate } from '../domain/layout';
+import { promoBook } from '../domain/promo';
 import { shownStatus } from '../domain/report';
 import { genId, listDates, localDate, num, shortDate, toMinutes, yen } from '../domain/util';
 import { checkNewAssignment, projectWarnings } from '../domain/warnings';
@@ -85,6 +86,8 @@ export default function ProjectView({
   const shown = shownStatus(p, localDate());
   const venue = data.venues.find((v) => v.id === p.venueId);
   const dates = useMemo(() => listDates(p.startDate, p.endDate), [p.startDate, p.endDate]);
+  // これまでに使った販促物（Version 7.1）。案件の図の控えから、その場で集める（一覧を、別には保存しない）。レイアウトの画面でだけ使う
+  const book = useMemo(() => (sheet === 'layout' ? promoBook(data.projects) : []), [sheet, data.projects]);
   const wOf = (target: string) => warnings.find((w) => w.target === target)?.message;
   const set = (patch: Partial<Project>) => onChange((x) => ({ ...x, ...patch }));
   const nWarn = warnings.filter((w) => w.severity === 'warn').length;
@@ -378,12 +381,22 @@ export default function ProjectView({
             mode="project" layout={p.layout} partTypes={data.partTypes} composites={data.composites}
             projectName={p.name} venueName={venue?.name ?? ''} venueAliases={venue?.reportNames} startDate={p.startDate} endDate={p.endDate} warnings={warnings}
             // レイアウトに置いた画像（フリーパーツ。Version 6.6）は、図と同じ 1 回の更新で、案件に入れる・外す（図で使っているものだけを残す）
+            // 販促物のプレビュー画像（Version 7.1）も、同じ（別の項目 promoImages に持つ）
             onChange={(layout, extra) => onChange((x) => {
-              if (extra?.images === undefined) return { ...x, layout };
-              const { images: _old, ...rest } = x;
-              return Object.keys(extra.images).length > 0 ? { ...rest, layout, images: extra.images } : { ...rest, layout };
+              let next: Project = { ...x, layout };
+              if (extra?.images !== undefined) {
+                const { images: _old, ...rest } = next;
+                next = Object.keys(extra.images).length > 0 ? { ...rest, images: extra.images } : rest;
+              }
+              if (extra?.promoImages !== undefined) {
+                const { promoImages: _old, ...rest } = next;
+                next = Object.keys(extra.promoImages).length > 0 ? { ...rest, promoImages: extra.promoImages } : rest;
+              }
+              return next;
             })}
             images={p.images}
+            promoImages={p.promoImages}
+            promoBook={book}
             // 案件名・会期を、レイアウトの画面から直す（基本情報と同じ項目を、そのまま書き換える。二重には持たない）
             onMeta={(patch) => set(patch)}
             foreign={layoutForeign}
