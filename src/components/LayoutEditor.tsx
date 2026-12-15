@@ -516,6 +516,9 @@ export default function LayoutEditor({
   const commit = (next: Layout, extra?: LayoutChangeExtra, base: Layout = layout, keepZone = false, tag: string | null = null) => {
     // PDF 出力の処理中は編集を受け付けない（出力した図と「出力済み」の記録がずれないようにする）
     if (busy || next === base) return;
+    // 長押しで、続けて変えている途中（Version 7.1）に、ほかの変更が確定した: 長押しの分は、確定せずに捨てる
+    // （長押しの分は、押し始めたときの図に重ねたもの。離したときに確定すると、いま確定する変更を、消してしまう。長押し自身の確定は、控えを空けてから、ここへ来る）
+    if (hold.current?.cur) endHoldRef.current(false);
     // 出力済みの版は、図が変わるので、次の版にする。画面にだけ出す会場図（出力に入れない・表示しない）の置き方だけの変更では、版を進めない。
     // 販促物の控え（Version 7.1）だけの変更でも、進めない（控えは、図に出ない）
     const out = mode === 'project' && !onlyScreenBgChanged(base, next) && !onlyPromoChanged(base, next) ? bumpIfIssued(next) : next;
@@ -575,11 +578,24 @@ export default function LayoutEditor({
     hold.current = h;
   };
   /**
+   * 指で触れる端末: 続けて変えている間は、指が少しずれても、ページ・帯を送らせない。
+   * 送り始めると、ブラウザが、その押下を取り消し（pointercancel）、長押しが、離していないのに、そこで止まる。
+   * 続けて変え始める前（押してから HOLD_WAIT まで）は、止めない（ボタンの上からなぞって、これまでどおり、ページ・帯を送れる）。
+   * 指の動きの合図は、「止めることがある」と、先に伝えて受けないと、止められない（React の onTouchMove では、伝えられない）ので、ボタンが出たときに、じかに付ける
+   * （付けたものは、ボタンと一緒に消える。同じものを、重ねて付けても、1 つのまま）
+   */
+  const holdTouch = useRef((ev: globalThis.TouchEvent) => {
+    const h = hold.current;
+    if (h && h.tick !== null && ev.cancelable) ev.preventDefault();
+  }).current;
+  const armHold = useRef((el: HTMLButtonElement | null) => { el?.addEventListener('touchmove', holdTouch, { passive: false }); }).current;
+  /**
    * 長押しで続けて変えられるボタンに付けるもの。apply は、1 回分の変更。
    * クリック（短く押した・キーボードで押した）は、1 回だけ変える。長押しで変えた押下の、離したときのクリックは、受け流す（もう 1 回分、動かない）。
    * キーボードで押したとき（detail が 0）は、受け流さない
    */
   const holdBtn = (apply: (l: Layout) => Layout, keepZone = false) => ({
+    ref: armHold,
     onPointerDown: (ev: PointerEvent) => startHold(ev, apply, keepZone),
     onPointerLeave: () => endHold(),
     onContextMenu: (ev: { preventDefault: () => void }) => ev.preventDefault(),
@@ -1173,7 +1189,12 @@ export default function LayoutEditor({
     const parts = plan.newParts.length > 0
       ? `\n\nパーツマスタに無いパーツ ${plan.newParts.length} 種類（${plan.newParts.slice(0, 4).map((x) => x.name).join('、')}${plan.newParts.length > 4 ? ' ほか' : ''}）を、単価 0 円で足します（名称は、表示名と寸法から付けます。パーツマスタで直せます）。`
       : '';
-    if (!window.confirm(`${from}ファイルを、この案件のレイアウトとして読み込みます。\nいまの配置（周辺環境 ${cur.env.length} 個・パーツ ${cur.items.length} 個）は、ファイルの内容（周辺環境 ${n.venueEnv + n.zones} 個・パーツ ${n.items} 個）に置き換わります。\n図面サイズ・タイトル下の注記・未確認事項・提出用の体裁（寸法の確認状況を含む）も、ファイルの内容になります。${parts}${mapNote}\n\nよろしいですか？（配置は「元に戻す」で戻せます。足したパーツは、パーツマスタに残ります）`)) return;
+    // 販促物の控え（Version 7.1）は、パーツに持ち、レイアウトのファイルには入らない。パーツが入れ替わると、控えも消えるので、先に知らせる（「元に戻す」で、配置と一緒に戻る）
+    const promos = cur.items.filter((i) => promoOf(i)).length;
+    const promoNote = promos > 0
+      ? `\n\nいまのパーツに控えた販促物（${promos} 件。プレビュー画像を含む）は、パーツと一緒に消えます（レイアウトのファイルには、販促物の控えは入りません）。`
+      : '';
+    if (!window.confirm(`${from}ファイルを、この案件のレイアウトとして読み込みます。\nいまの配置（周辺環境 ${cur.env.length} 個・パーツ ${cur.items.length} 個）は、ファイルの内容（周辺環境 ${n.venueEnv + n.zones} 個・パーツ ${n.items} 個）に置き換わります。\n図面サイズ・タイトル下の注記・未確認事項・提出用の体裁（寸法の確認状況を含む）も、ファイルの内容になります。${parts}${promoNote}${mapNote}\n\nよろしいですか？（配置は「元に戻す」で戻せます。足したパーツは、パーツマスタに残ります）`)) return;
     if (newMap) now.onSetMap?.(newMap);
     if (plan.newParts.length > 0) now.onAddPartTypes?.(plan.newParts);
     // ファイルの画像（フリーパーツ）は、図と同じ 1 回の更新で、案件に入る（commit が、図で使っている画像を、控えから案件へ入れる）
@@ -1512,6 +1533,8 @@ export default function LayoutEditor({
     promoCache.current[got.id] = got.image;
     const next = setPromo(cur, itemId, { img: got.id });
     if (thumbsOver(next)) { alert(THUMB_FULL); return; }
+    // 画像を読む間に、図の上で始めた操作（なぞっている途中のもの）は、やめる（離したときに、読む前の内容で確定して、いま入れる画像を、消さないように）
+    endGesture();
     commit(next, undefined, cur);
   };
   /** これまでに使った販促物を、このパーツの控えに写す（名称・版・印刷サイズ・原本の場所・画像。設置メモは、その場所のものなので、いまのものを残す） */
@@ -1799,13 +1822,15 @@ export default function LayoutEditor({
     const open = promoOpen?.id === it.id ? promoOpen.open : !!pr || isPromoCategory(partTypes.find((t) => t.id === it.partTypeId)?.category);
     const thumb = pr?.img ? promoCache.current[pr.img] : undefined;
     const link = promoLink(pr?.url);
-    // 1 文字ごとに、控えに入れる（表示名と同じ）。続けて打った分は、「元に戻す」の 1 回にまとめる
+    // 1 文字ごとに、控えに入れる（表示名と同じ）。続けて打った分は、「元に戻す」の 1 回にまとめる（欄を離れたら、まとめるのを、そこで区切る。
+    // 同じ欄に戻って打ち足した分は、別の 1 回になる）
     const field = (key: PromoText, label: string, placeholder: string, type = 'text') => (
       <label className="panel__row">{label}
         <input
           type={type} value={pr?.[key] ?? ''} maxLength={PROMO_LIMITS[key]} placeholder={placeholder} data-testid={`promo-${key}`}
           {...(type === 'url' ? { inputMode: 'url' as const, autoCapitalize: 'off', autoCorrect: 'off', spellCheck: false } : {})}
           onChange={(e) => commit(setPromo(layout, it.id, { [key]: e.target.value }), undefined, layout, false, `promo:${it.id}:${key}`)}
+          onBlur={() => { typing.current = null; }}
         />
       </label>
     );

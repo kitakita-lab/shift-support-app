@@ -94,24 +94,37 @@ export function setPromo(layout: Layout, itemId: string, patch: { [K in keyof Pr
 }
 
 /**
+ * 中身が同じか（入れ物が別でも、中身が同じなら true）。項目の順番は、見ない。値の無い項目（undefined）は、項目が無いのと同じに扱う。
+ * 共有データでは、保存のたびに、同じ内容の、別の入れ物に作り直される。入れ物が同じか（===）だけでは、「変わっていない」を見分けられない
+ */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+  }
+  const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
+  for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) if (!sameValue(x[k], y[k])) return false;
+  return true;
+}
+
+/**
  * 販促物の控えだけが変わったか（図に出るものは、何も変わっていない）。
- * 控えは、図に出ないので、出力済みの版を、次の版に進めない（components/LayoutEditor.tsx の commit）
+ * 控えは、図に出ないので、出力済みの版を、次の版に進めない（components/LayoutEditor.tsx の commit・undo）。
+ * 中身で見比べる（共有データでは、保存のあとに、同じ内容の、別の入れ物になる。入れ物で見比べると、控えを「元に戻す」だけで、版が進んでしまう）
  */
 export function onlyPromoChanged(a: Layout, b: Layout): boolean {
   const { items: ia, ...ra } = a;
   const { items: ib, ...rb } = b;
-  const x = ra as Record<string, unknown>, y = rb as Record<string, unknown>;
-  for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) if (x[k] !== y[k]) return false;
+  if (!sameValue(ra, rb)) return false;
   if (ia === ib) return true;
   if (ia.length !== ib.length) return false;
   return ia.every((p, i) => {
     const q = ib[i];
     if (p === q) return true;
-    const { promo: _p, ...pr } = p as PlacedItem & Record<string, unknown>;
-    const { promo: _q, ...qr } = q as PlacedItem & Record<string, unknown>;
-    const keys = new Set([...Object.keys(pr), ...Object.keys(qr)]);
-    for (const k of keys) if ((pr as Record<string, unknown>)[k] !== (qr as Record<string, unknown>)[k]) return false;
-    return true;
+    const { promo: _p, ...pr } = p;
+    const { promo: _q, ...qr } = q;
+    return sameValue(pr, qr);
   });
 }
 

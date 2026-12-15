@@ -111,6 +111,36 @@ describe('控えは、図・版・個数・ファイルに関係しない', () =
     expect(onlyPromoChanged(l, { ...withPromo, notes: 'メモ' })).toBe(false);            // 図のほかの項目
     expect(onlyPromoChanged(l, { ...withPromo, width: l.width + 100 })).toBe(false);
   });
+  it('控えだけの変更かどうかは、中身で見分ける（共有データでは、保存のたびに、同じ内容の、別の入れ物になる）', () => {
+    /** 保存して、読み直したもの（中身は同じ・入れ物は、すべて別） */
+    const reload = (x: Layout): Layout => hydrateLayout(JSON.parse(JSON.stringify(x)) as Layout);
+    /** 項目の順番を、逆にしたもの（保存先から届く順番は、決まっていない） */
+    const flip = (v: unknown): unknown => (Array.isArray(v) ? v.map(flip)
+      : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v as Record<string, unknown>).reverse().map(([k, x]) => [k, flip(x)])) : v);
+    const zone = { ...withPromo, env: [...withPromo.env, { id: 'z1', kind: 'zone' as const, x: 10, y: 10, w: 200, h: 100, label: '受付' }] };
+    for (const base of [withPromo, zone]) {
+      const bare: Layout = { ...base, items: base.items.map(({ promo: _p, ...rest }) => rest) };
+      const far = reload(base);
+      expect(far).not.toBe(base);
+      expect(far.items).not.toBe(base.items);
+      expect(far.env).not.toBe(base.env);                                               // 前提: 入れ物は、別
+      expect(onlyPromoChanged(bare, far)).toBe(true);
+      expect(onlyPromoChanged(far, bare)).toBe(true);
+      expect(onlyPromoChanged(flip(bare) as Layout, far)).toBe(true);                    // 項目の順番は、見ない
+      expect(onlyPromoChanged({ ...bare, bg: undefined, paper: undefined }, far)).toBe(true);   // 値の無い項目は、無いのと同じ
+      // 出力のあとで、控えだけを「元に戻す」とき（components/LayoutEditor.tsx の undo）: 戻る先（控えを書く前）に、いまの版・出力の記録を重ねて、見比べる
+      const issued: Layout = reload({ ...base, version: 3, issued: [{ version: 3, issuedAt: '2027-03-01' }] });
+      expect(onlyPromoChanged({ ...bare, version: issued.version, issued: issued.issued }, issued)).toBe(true);
+      expect(onlyPromoChanged(bare, issued)).toBe(false);                                // 版・出力の記録が違えば、同じ図とは、言わない
+      // 中身が違えば、入れ物が別でも、見逃さない
+      expect(onlyPromoChanged(bare, reload(moveItems(base, [pop1], 50, 0, parts, 0)))).toBe(false);
+      expect(onlyPromoChanged(bare, reload({ ...base, items: [...base.items].reverse() }))).toBe(false);   // 重なりの順
+      expect(onlyPromoChanged(bare, reload({ ...base, notes: 'メモ' }))).toBe(false);
+    }
+    const moved = { ...zone, env: zone.env.map((e) => (e.id === 'z1' ? { ...e, x: 15 } : e)) };
+    expect(onlyPromoChanged(zone, reload(moved))).toBe(false);                           // 周辺環境の中の 1 項目
+    expect(onlyPromoChanged(reload(zone), reload(zone))).toBe(true);
+  });
   it('レイアウトのファイルには、控えを入れない（ファイルは、図に出るものだけ。原本の場所は、内部の情報）', () => {
     const text = JSON.stringify(buildLayoutFile('北街モール（中央広場）', withPromo, parts));
     expect(text).not.toMatch(/promo|体験メニュー|example\.com|入口の右|ブランドバナー/);
@@ -132,7 +162,7 @@ describe('控えは、図・版・個数・ファイルに関係しない', () =
   });
 });
 
-describe('図の操作は、控えを落とさない（前の版のアプリでも、同じ関数で図を直すので、控えは、残る）', () => {
+describe('図の操作は、控えを落とさない（図を直す関数は、パーツの、ほかの項目を、そのまま残す）', () => {
   it('動かす・回す・傾ける・大きさを変える・反転する・文字を変える・表示名を変える・版を進める・読み直す、のどれでも、控えは、そのまま', () => {
     const { l, pop1, pop2 } = fixture();
     const promo: Promo = { name: '体験メニュー ポスター', ver: 'v2', size: 'A1', url: 'https://example.com/print/a1.pdf', memo: '入口の右', img: idA };
@@ -267,13 +297,21 @@ describe('これまでに使った販促物（案件の控えから、その場�
     expect(book[0].promo.name).toBe('販促物 0');
     expect(promoBook([])).toEqual([]);
   });
-  it('選んだものを写したあとで、元の案件の控えを直しても、写した先は変わらない', () => {
-    const old = mk('春の催事', '2027-03-09', [{ name: '体験メニュー', ver: 'v1', img: idA }], { [idA]: A });
+  it('一覧の 1 件・写した控えは、元の案件の控えとは、別の入れ物（元の案件を、あとで直しても、変わらない）', () => {
+    const old = mk('春の催事', '2027-03-09', [{ name: '体験メニュー', ver: 'v1', img: idA, memo: '入口の右' }], { [idA]: A });
+    const src = old.layout.items[0];
     const entry = promoBook([old])[0];
     const { l, pop1 } = fixture();
-    const copied = setPromo(l, pop1, { name: entry.promo.name, ver: entry.promo.ver, size: entry.promo.size, url: entry.promo.url, img: entry.promo.img });
-    const oldEdited = setPromo(old.layout, old.layout.items[0].id, { ver: 'v9', name: '作り直した版' });
-    expect(item(oldEdited, old.layout.items[0].id).promo).toEqual({ name: '作り直した版', ver: 'v9', img: idA });
+    const copied = setPromo(l, pop1, entry.promo);
+    expect(entry.promo).not.toBe(src.promo);
+    expect(item(copied, pop1).promo).not.toBe(entry.promo);
+    expect(item(copied, pop1).promo).not.toBe(src.promo);
+    // 元の案件の控えを、その場で書き換える（同じ入れ物を指していれば、一緒に変わってしまう）
+    src.promo!.name = '作り直した版';
+    src.promo!.ver = 'v9';
+    expect(entry.promo).toEqual({ name: '体験メニュー', ver: 'v1', img: idA });
     expect(item(copied, pop1).promo).toEqual({ name: '体験メニュー', ver: 'v1', img: idA });
+    // 一覧は、開くたびに、案件の控えから作り直す（正本を、持たない）: 直したあとの一覧には、直した内容が出る
+    expect(promoBook([old]).map((e) => promoTitle(e.promo))).toEqual(['作り直した版（v9）']);
   });
 });

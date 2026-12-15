@@ -4211,7 +4211,7 @@ const countSaves = (page) => page.evaluate(() => {
 });
 const savesOf = (page) => page.evaluate(() => window.__saves);
 
-add('W1', 'POP・バナーに、販促物の控え（名称・版・印刷サイズ・原本の場所・設置メモ・プレビュー画像）を付けられる。画像は、小さくして、案件に保存する。控えを書いても、図・版・備品の数・収支は、変わらない。続けて打った文字は、「元に戻す」1 回で戻る。原本の場所は、http・https のときだけ開ける。再読み込みしても、残る', async ({ page }) => {
+add('W1', 'POP・バナーに、販促物の控え（名称・版・印刷サイズ・原本の場所・設置メモ・プレビュー画像）を付けられる。画像は、小さくして、案件に保存する。控えを書いても、図・版・備品の数・収支は、変わらない。続けて打った文字は、「元に戻す」1 回で戻る。原本の場所は、http・https のときだけ開ける。再読み込みしても、残る', async ({ page, dialogs }) => {
   await setup(page);
   await sheet(page, 'レイアウト');
   const pid = (await appData(page)).projects.find((x) => x.name === 'ikyu').id;
@@ -4260,6 +4260,22 @@ add('W1', 'POP・バナーに、販促物の控え（名称・版・印刷サイ
   await sleep(250);
   await tid(page, 'promo-memo').fill(want.memo);
   eq((await until(mine, (i) => i.promo?.memo === want.memo)).promo, want, '設置メモを入れ直したあとの控え');
+  // 欄を離れたら、「元に戻す」にまとめるのを、そこで区切る（同じ欄に戻って打ち足した分は、別の 1 回になる）
+  const ver = tid(page, 'promo-ver');
+  await ver.press('End');
+  await ver.pressSequentially('x');
+  await until(mine, (i) => i.promo?.ver === 'v2x');
+  await ver.blur();
+  await ver.press('End');
+  await ver.pressSequentially('y');
+  eq((await until(mine, (i) => i.promo?.ver === 'v2xy')).promo?.ver, 'v2xy', '前提: 欄を離れてから、同じ欄に、打ち足した');
+  await undoTap(page);
+  eq((await until(mine, (i) => i.promo?.ver !== 'v2xy')).promo?.ver, 'v2x', '「元に戻す」1 回で、欄を離れてから打ち足した分だけが、戻る');
+  await undoTap(page);
+  eq((await until(mine, (i) => i.promo?.ver === 'v2')).promo, want, 'もう 1 回で、欄を離れる前に打った分が、戻る');
+  await selectPop();
+  await tapBar(page, 'bar-promo');
+  await sleep(250);
   // 図・版・備品の数・収支は、変わらない
   eq([(await proj()).layout.version, await versionStatus(page)], [v0, 'issued'], '控えを書いても、出力済みの版は、そのまま（次の版に進まない）');
   eq(await counts(), c0, '控えは、備品の数に入らない');
@@ -4306,6 +4322,38 @@ add('W1', 'POP・バナーに、販促物の控え（名称・版・印刷サイ
   eq((await until(mine, (i) => i.x === pop.x)).promo, want, '続けて、移動を戻す（控えは、そのまま）');
   eq([(await proj()).layout.version, await versionStatus(page)], [v0, 'issued'], '図を戻したときは、これまでどおり、その図を出力したときの版に戻る');
   ok((await exportPng(page)).equals(png0), '戻した図（PNG）は、初めに出力した図と同じ');
+  // レイアウトのファイルには、控えは入らない。読み込むと、パーツが入れ替わって、控えも消えるので、確認の窓で、先に知らせる（取りやめれば、残る）。
+  // 読み込んだあとも、「元に戻す」で、控え・プレビュー画像ごと戻る
+  const [dl] = await Promise.all([page.waitForEvent('download'), tid(page, 'file-export').click()]);
+  const fileText = (await saved(dl)).toString('utf8');
+  ok(!/体験メニュー|example\.com|入口の右|promo/.test(fileText), 'レイアウトのファイルに、販促物の控えが入っている');
+  const importFile = () => tid(page, 'file-input').setInputFiles({ name: 'layout.json', mimeType: 'application/json', buffer: Buffer.from(fileText) });
+  let n = dialogs.log.length;
+  dialogs.confirm = false;
+  await importFile();
+  const ask = await until(() => dialogs.log[n], (d) => !!d);
+  ok(ask?.type === 'confirm' && ask.message.includes('いまのパーツに控えた販促物（1 件。プレビュー画像を含む）は、パーツと一緒に消えます'), `読み込む前の確認に、控えが消えることが出ない: ${ask?.message.replace(/\n/g, ' ')}`);
+  await sleep(300);
+  eq([(await mine()).promo, Object.keys((await proj()).promoImages ?? {})], [want, [img]], '取りやめたときは、控えも、画像も、そのまま');
+  dialogs.confirm = true;
+  await importFile();
+  const gone = await until(proj, (x) => !x.promoImages);
+  eq([gone.layout.items.filter((i) => i.promo).length, gone.promoImages], [0, undefined], '読み込んだあとは、控えも、プレビュー画像も、無い（ファイルには、入っていない）');
+  await undoTap(page);
+  const restored = await until(proj, (x) => !!x.promoImages);
+  eq([restored.layout.items.find((i) => i.id === pop.id)?.promo, restored.promoImages], [want, { [img]: th }], '「元に戻す」で、控えも、プレビュー画像も、戻る');
+  // 控えの無い図では、確認の窓に、控えのことは出さない
+  await selectPop();
+  await tapBar(page, 'bar-promo');
+  await sleep(250);
+  await tid(page, 'promo-clear').click();
+  await until(proj, (x) => !x.promoImages);
+  n = dialogs.log.length;
+  dialogs.confirm = false;
+  await importFile();
+  const plain = await until(() => dialogs.log[n], (d) => !!d);
+  ok(plain?.type === 'confirm' && !plain.message.includes('販促物'), `控えの無い図の、読み込む前の確認: ${plain?.message.replace(/\n/g, ' ')}`);
+  dialogs.confirm = true;
 }, phone);
 
 add('W2', '販促物の一覧: 控えのあるパーツと、未設定のバナー・POP が並び、行を押すと、図の上で、そのパーツが選ばれる。一覧を開いている間だけ、図の上に、同じ番号が出る。過去の販促物から選んで、写せる（設置メモは、写さない）。パーツの複製・案件の複製に、控えと画像が引き継がれる（複製を直しても、元は変わらない）。使わなくなった画像は、案件から外れ、「元に戻す」で戻る', async ({ page }) => {
@@ -4445,6 +4493,38 @@ add('W3', 'プレビュー画像は、縮みにくい画像（写真）でも、
   ok(lastDialog().includes('合計の大きさを超えます'), `断ったときの知らせ: ${lastDialog()}`);
   ok(!p.layout.items[p.layout.items.length - 1].promo, '断ったときは、そのパーツに、控えを作らない');
   eq(p.images, undefined, 'プレビュー画像は、図に置く画像（images）には、入らない');
+  // 過去の販促物から選ぶ側: ほかの案件の販促物（この案件に無い画像）を写すと、上限を超えるとき → 画像を除いた内容（名称など）だけを写して、知らせる
+  // （ほかの案件に、いま断られたのと同じ画像で、控えを作っておく。同じ画像なので、この案件には、入らない大きさ）
+  const refused = { name: `p${k1}.jpg`, mimeType: 'image/jpeg', buffer: await noiseJpeg(page, 100 + k1) };
+  await back(page);
+  await openProject(page, 'ikyu（デモ）');
+  await sheet(page, 'レイアウト');
+  const demoId = (await appData(page)).projects.find((x) => x.name === 'ikyu（デモ）').id;
+  const demo = async () => (await appData(page)).projects.find((x) => x.id === demoId);
+  await tid(page, 'quick-part-pt-pop-s').click();
+  await tid(page, 'promo-pick').waitFor();
+  await pickThumb(page, refused);
+  const far = Object.keys((await until(demo, (x) => Object.keys(x.promoImages ?? {}).length === 1, 10000)).promoImages ?? {})[0];
+  ok(far && !(far in p.promoImages), '前提: ほかの案件に、この案件に無い画像の控えを作った');
+  await tid(page, 'promo-name').fill('別の案件の販促物');
+  await until(demo, (x) => x.layout.items.some((i) => i.promo?.name === '別の案件の販促物'));
+  await back(page);
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  await tid(page, 'quick-part-pt-pop-s').click();
+  await tid(page, 'promo-pick').waitFor();
+  const target = (await proj()).layout.items.at(-1).id;
+  await tid(page, 'promo-book-toggle').click();
+  const entry = tid(page, 'promo-book-item').filter({ hasText: '別の案件の販促物' });
+  eq(await until(() => entry.count(), (c) => c === 1), 1, '過去の販促物に、ほかの案件の販促物が出る');
+  let n = dialogs.log.length;
+  await entry.click();
+  const told = await until(() => dialogs.log[n], (d) => !!d);
+  ok(told?.message.includes('合計の大きさを超えます') && told.message.includes('画像を除いた内容（名称など）だけを、写しました'), `上限を超えるものを写したときの知らせ: ${told?.message.replace(/\n/g, ' ')}`);
+  p = await until(proj, (x) => !!x.layout.items.find((i) => i.id === target)?.promo);
+  eq([p.layout.items.find((i) => i.id === target).promo, far in p.promoImages, sizeOfImages(p.promoImages) <= 240000], [{ name: '別の案件の販促物' }, false, true], '上限を超えるときは、画像を除いた内容だけを写す（画像は、入れない）');
+  await tid(page, 'promo-clear').click();
+  await until(proj, (x) => !x.layout.items.find((i) => i.id === target)?.promo);
   // 案件 1 件の大きさ（共有データでは、1 件 1MB まで）
   const bytes = new TextEncoder().encode(JSON.stringify(p)).length;
   ok(bytes < 500000, `プレビュー画像を上限まで足した案件の大きさ（${bytes} バイト）`);
@@ -4466,7 +4546,7 @@ add('W3', 'プレビュー画像は、縮みにくい画像（写真）でも、
   ok(lastDialog().includes('合計の大きさを超えます'), `断ったときの知らせ: ${lastDialog()}`);
   eq(sizeOfImages(p.images), imgs, '図に置いた画像は、そのまま');
   // 4) 同じ上限: 図に画像を置く側（プレビュー画像の分も、数える）
-  let n = dialogs.log.length;
+  n = dialogs.log.length;
   await tid(page, 'image-input').setInputFiles({ name: 'more.jpg', mimeType: 'image/jpeg', buffer: await noiseJpeg(page, 77) });
   await until(() => dialogs.log.length, (c) => c > n, 10000);
   ok(lastDialog().includes('この案件に置ける画像の、合計の大きさを超えます'), `図に画像を置く側で、断ったときの知らせ: ${lastDialog()}`);
@@ -4526,15 +4606,43 @@ add('W4', '微調整の矢印（下の帯）を、押したままにすると、
   ok(x3 > x0 + 5, `取り消されるまでに動いた分が、残っていない（${x3}）`);
   await sleep(600);
   eq(await xNow(), x3, '取り消されたあとは、動かない');
+  // 続けて動いている間に、指が少しずれても（ページを送る向きに 40px ほど）、止まらない。ページも、送られない
+  // （ずれた指で、ページを送り始めると、ブラウザが、その押下を取り消して、離していないのに、長押しが止まる）
+  await select();
+  p = await at();
+  const scroll0 = await page.evaluate(() => window.scrollY);
+  ok(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight - window.scrollY > 100), '前提: ページは、下へ送れる');
+  await t.raw('touchStart', [p]);
+  await sleep(900);
+  const d1 = await shownX();
+  ok(d1 > x3, `前提: 続けて動き始めている（${x3} → ${d1}）`);
+  for (let k = 1; k <= 8; k++) { await t.raw('touchMove', [{ x: p.x + k, y: p.y - k * 5 }]); await sleep(30); }
+  await sleep(700);
+  const d2 = await shownX();
+  ok(d2 >= d1 + 20, `指がずれたあとも、続けて動く（${d1} → ${d2}）`);
+  eq(await page.evaluate(() => window.scrollY), scroll0, '続けて動いている間は、指がずれても、ページを送らない');
+  await t.raw('touchEnd', []);
+  const x4 = await until(xNow, (x) => x >= d2);
+  ok(x4 >= d2, `ずれたあとに離しても、動いた分は、残る（${x4}）`);
+  await sleep(400);
+  // 続けて動き始める前（押してすぐ）に、なぞったときは、これまでどおり、ページを送れる（長押しには、ならない）
+  p = await at();
+  await t.raw('touchStart', [p]);
+  for (let k = 1; k <= 8; k++) { await t.raw('touchMove', [{ x: p.x, y: p.y - k * 10 }]); await sleep(16); }
+  await t.raw('touchEnd', []);
+  await sleep(500);
+  ok((await page.evaluate(() => window.scrollY)) !== scroll0, '押してすぐに、なぞったときは、ページを送れる');
+  eq(await xNow(), x4, 'なぞって、ページを送ったときは、動かない');
+  await select();
   // 図面の端まで行っても、止まるだけ（はみ出さない）
   const W = (await openLayout(page)).width;
   p = await at();
   await t.raw('touchStart', [p]);
-  await until(shownX, (x) => x > x3 + 100, 4000);
+  await until(shownX, (x) => x > x4 + 100, 4000);
   await t.raw('touchEnd', []);
   await sleep(400);
   const it = (await openLayout(page)).items.find((i) => i.id === id);
-  ok(it.x > x3 + 100 && it.x <= W, `長く押したあとの位置（${it.x}。図面の幅 ${W}）`);
+  ok(it.x > x4 + 100 && it.x <= W, `長く押したあとの位置（${it.x}。図面の幅 ${W}）`);
 }, phone);
 
 add('W5', 'PC（マウス）でも、周辺環境の大きさの「＋」・微調整の矢印を、押したままにすると、続けて変わる（数値の欄も、一緒に変わる）。離したときに、1 回だけ保存する。Ctrl+Z の 1 回で戻る。押したまま、ボタンの外へ出ると、そこで止まる。押している途中の、キーでの操作は、受けない。キーボードで押したときは、1 回分', async ({ page }) => {
@@ -4611,6 +4719,37 @@ add('W5', 'PC（マウス）でも、周辺環境の大きさの「＋」・微�
   await right.focus();
   await page.keyboard.press('Enter');
   eq((await until(me, (e) => e.x === x4 + 5)).x, x4 + 5, 'キーボードで押したとき（1 回分）');
+  // 押したままにして、続けて動かしている途中に、ほかの変更（ここでは、レイアウトのファイルの読み込み）が確定したら、長押しの分は、確定せずに捨てる
+  // （長押しの分は、押し始めたときの図に重ねたもの。あとから確定すると、読み込んだ図を、古い図で、上書きしてしまう）
+  const [dl] = await Promise.all([page.waitForEvent('download'), tid(page, 'file-export').click()]);
+  const file = JSON.parse((await saved(dl)).toString('utf8'));
+  file.layout.notes = '読み込んだ図';
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await sleep(200);
+  const now5 = await me(), notes5 = (await openLayout(page)).notes;
+  const q5 = await screenOf(page, now5.x + now5.w / 2, now5.y + now5.h / 2);
+  await page.mouse.click(q5.x, q5.y);
+  await tid(page, 'sizer').waitFor();
+  await right.scrollIntoViewIfNeeded();
+  const rb5 = await right.boundingBox();
+  await page.mouse.move(rb5.x + rb5.width / 2, rb5.y + rb5.height / 2);
+  const s5 = await savesOf(page);
+  await page.mouse.down();
+  await sleep(1000);
+  ok(Number(await selNum(page, 'x').inputValue()) >= now5.x + 15, '前提: 押したままで、続けて動いている');
+  await tid(page, 'file-input').setInputFiles({ name: 'layout.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(file)) });
+  await until(async () => (await openLayout(page)).notes, (v) => v === '読み込んだ図', 8000);
+  await sleep(500);
+  eq((await openLayout(page)).notes, '読み込んだ図', '押している途中に読み込んだ図が、残っている（長押しの分で、上書きされない）');
+  await page.mouse.up();
+  await sleep(500);
+  const after5 = await openLayout(page);
+  eq([after5.notes, after5.env.find((e) => e.kind === 'shop')?.x, await savesOf(page)], ['読み込んだ図', now5.x, s5 + 1],
+    '押している途中に、ほかの変更が確定したら、長押しの分は、捨てる（読み込んだ図は、そのまま。離しても、動かない・保存しない）');
+  await page.locator('.editor').focus();
+  await page.keyboard.press('Control+z');
+  eq(await until(async () => (await openLayout(page)).notes, (v) => v !== '読み込んだ図', 8000), notes5, '「元に戻す」1 回で、読み込む前の図に戻る');
+  eq((await me())?.x, now5.x, '戻した図の位置は、長押しの前のまま（長押しの分は、どこにも残っていない）');
 });
 
 // ── 実行 ────────────────────────────────────────────────────

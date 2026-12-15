@@ -2183,4 +2183,57 @@ add('F18', '共有データでも、販促物の控えを付けられる（Versi
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
 
+add('F19', '共有データでも、控えだけを「元に戻す」で戻したときに、版は、進まない（Version 7.1）。図を変えて（次の版・未出力）、控えを書き、その版を出力したあとで、控えを戻す場合（共有データでは、保存のたびに、図が、同じ内容の、別の入れ物に作り直される。入れ物で見比べると、控えを戻すだけで、出力済みの図が、次の版になってしまう）。続けて、図の変更を戻すと、これまでどおり、その図を出力したときの版に戻る', async ({ device: mk }) => {
+  const { A, a, p0 } = await bothOnLayout(mk);
+  const slot = p0.layout.items.find((i) => ['pt-pop-l', 'pt-pop-s', 'pt-banner'].includes(i.partTypeId));
+  const promoAt = (p) => itemOf(p, slot.id)?.promo;
+  const t = (page, id) => page.locator(`[data-testid="${id}"]`);
+  const status = () => t(a, 'version-state').getAttribute('data-status');
+  /** 図を出力する（画像） */
+  const exportPng = async () => {
+    const [dl] = await Promise.all([a.waitForEvent('download'), t(a, 'export-png').click()]);
+    await dl.path();
+    await a.waitForFunction(() => !document.querySelector('[data-testid="export-png"]')?.disabled);
+  };
+  /** サーバーの図の [版, その版を出力済みか] */
+  const versionOf = (p) => [p.layout.version, p.layout.issued.some((r) => r.version === p.layout.version)];
+  /** 保存が往復するのを待つ（保存済みになったあと、サーバーから届いた内容に、入れ替わるまで） */
+  const settled = async () => { await saved(a); await a.waitForTimeout(1500); };
+  // 先に、図を出力する（出力済みの版 v0）
+  await exportPng();
+  let p = await until(firstProject, (x) => x.layout.issued.some((r) => r.version === x.layout.version), 20000);
+  const v0 = p.layout.version, n0 = countOf(p, 'pt-banner');
+  eq([versionOf(p), await until(status, (x) => x === 'issued', 8000)], [[v0, true], 'issued'], '前提: 出力済みの版');
+  await settled();
+  // 図を変える（備品を足す）→ 次の版（未出力）
+  await addBanner(a);
+  p = await until(firstProject, (x) => countOf(x, 'pt-banner') === n0 + 1, 20000);
+  eq([versionOf(p), await until(status, (x) => x === 'draft', 8000)], [[v0 + 1, false], 'draft'], '前提: 図を変えると、次の版（未出力）になる');
+  await settled();
+  // 控えを書く（版は、そのまま）→ その版を、出力する
+  if (!(await t(a, 'promo-list').evaluate((el) => el.open))) await t(a, 'promo-list').locator('summary').click();
+  await t(a, 'promo-row').first().click();
+  await t(a, 'promo-name').fill('体験メニュー ポスター');
+  p = await until(firstProject, (x) => promoAt(x)?.name === '体験メニュー ポスター', 20000);
+  eq(versionOf(p), [v0 + 1, false], '控えを書いても、版は、そのまま');
+  await settled();
+  await exportPng();
+  p = await until(firstProject, (x) => x.layout.issued.some((r) => r.version === v0 + 1), 20000);
+  eq([versionOf(p), await until(status, (x) => x === 'issued', 8000)], [[v0 + 1, true], 'issued'], '前提: 次の版を、出力した');
+  await settled();
+  // 「元に戻す」1 回目: 控えだけが戻る。図は変わらないので、出力済みの版は、そのまま
+  await undoBtn(a).click();
+  p = await until(firstProject, (x) => !promoAt(x), 20000);
+  await settled();
+  p = await firstProject();
+  eq([versionOf(p), countOf(p, 'pt-banner'), await status()], [[v0 + 1, true], n0 + 1, 'issued'], '控えだけを「元に戻す」で戻しても、出力済みの版は、そのまま（次の版に進まない。備品は、そのまま）');
+  // 「元に戻す」2 回目: 図の変更（足した備品）が戻る → これまでどおり、その図を出力したときの版（初めの版）に戻る
+  await undoBtn(a).click();
+  p = await until(firstProject, (x) => countOf(x, 'pt-banner') === n0, 20000);
+  await settled();
+  p = await firstProject();
+  eq([versionOf(p), await status()], [[v0, true], 'issued'], '図の変更を戻したときは、これまでどおり、その図を出力したときの版に戻る');
+  eq(A.errors, [], 'ブラウザのエラーが無いこと');
+}, V3);
+
 await runFile('Version 3 で追加した確認項目', stopLegacyApp);
