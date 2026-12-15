@@ -373,7 +373,15 @@ export default function ProjectView({
           <LayoutEditor
             mode="project" layout={p.layout} partTypes={data.partTypes} composites={data.composites}
             projectName={p.name} venueName={venue?.name ?? ''} venueAliases={venue?.reportNames} startDate={p.startDate} endDate={p.endDate} warnings={warnings}
-            onChange={(layout) => onChange((x) => ({ ...x, layout }))}
+            // レイアウトに置いた画像（フリーパーツ。Version 6.6）は、図と同じ 1 回の更新で、案件に入れる・外す（図で使っているものだけを残す）
+            onChange={(layout, extra) => onChange((x) => {
+              if (extra?.images === undefined) return { ...x, layout };
+              const { images: _old, ...rest } = x;
+              return Object.keys(extra.images).length > 0 ? { ...rest, layout, images: extra.images } : { ...rest, layout };
+            })}
+            images={p.images}
+            // 案件名・会期を、レイアウトの画面から直す（基本情報と同じ項目を、そのまま書き換える。二重には持たない）
+            onMeta={(patch) => set(patch)}
             foreign={layoutForeign}
             // 出力の記録は、その時点の最新のレイアウトに足す（出力の処理中に、ほかの端末から届いた変更を消さない）
             onIssue={(version, fp, issuedAt) => onChange((x) => ({ ...x, layout: issueAs(x.layout, version, fp, issuedAt) }))}

@@ -136,7 +136,11 @@ describe('テーブル番号の自動付番', () => {
   it('番号なしのパーツは表示名だけ。表示名が空（椅子など）なら何も出さない', () => {
     let l = emptyLayout();
     for (const id of ['pt-banner', 'pt-work', 'pt-chair', 'pt-pop-s']) l = addPart(l, pt(id));
-    expect(labelsOf(l)).toEqual(['バナー', '中央作業台', '', '']);
+    // POPパネル（小）は、Version 6.6 から、表示名「POP小」が出る（それまでは、表示名が空で、図に名前が出なかった）
+    expect(labelsOf(l)).toEqual(['バナー', '中央作業台', '', 'POP小']);
+    // 表示名を空にしたパーツは、これまでどおり、何も出さない
+    const blank = parts.map((p) => (p.id === 'pt-pop-s' ? { ...p, shortName: '' } : p));
+    expect(l.items.map((i) => buildLabels(l, blank).items.get(i.id))).toEqual(['バナー', '中央作業台', '', '']);
   });
   it('グループ内の連番と、グループ外の連番は別々に数える', () => {
     let l = addComposite(emptyLayout(), L, parts);

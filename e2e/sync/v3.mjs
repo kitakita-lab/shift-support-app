@@ -1851,6 +1851,63 @@ add('F14', '共有データでも、図のそばの「追加」の欄・数値�
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
 
+// （F16 は、見積書の確認項目が使う。この項目で使う checkerPng は、すぐ下で定義している）
+add('F17', '共有データでも、フリーパーツ（図形・画像）を置ける。画像は、案件の行に、置き方は、案件の図に保存され、ほかの端末の図にも出る。ほかの端末が備品を足しても、消えない。画像のパーツを消すと、画像も案件の行から外れ、「元に戻す」で、画像ごと戻る。読み込み直しても、残る', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  const banner0 = countOf(p0, 'pt-banner'), env0 = p0.layout.env.length;
+  const freeOf = (p, kind) => p.layout.env.filter((e) => e.kind === kind);
+  const imgKeys = (p) => Object.keys(p.images ?? {});
+  const imgCount = (page) => page.locator('svg.layout-svg [data-testid="figure-image"]').count();
+  const rectCount = (page) => page.locator('svg.layout-svg [data-free="rect"]').count();
+  eq([imgKeys(p0).length, freeOf(p0, 'rect').length, freeOf(p0, 'image').length], [0, 0, 0], '前提: フリーパーツ・画像は、まだ無い');
+  // A: 四角形を足す → サーバーと、B の図に届く（備品の数は、変わらない）
+  await a.locator('[data-testid="quick-free-rect"]').click();
+  let p = await until(firstProject, (x) => freeOf(x, 'rect').length === 1, 20000);
+  eq([p.layout.env.length, p.layout.items.length], [env0 + 1, p0.layout.items.length], 'A が足した四角形（サーバー。備品は、そのまま）');
+  eq(await until(() => rectCount(b), (n) => n === 1, 20000), 1, 'B の図にも、四角形が出る');
+  await saved(a);
+  // A: 画像を足す → 画像は、案件の行、置き方は、案件の図（サーバー）。B の図にも、同じ画像が出る
+  await a.locator('[data-testid="image-input"]').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: await checkerPng(a) });
+  p = await until(firstProject, (x) => freeOf(x, 'image').length === 1 && imgKeys(x).length === 1, 20000);
+  const el = freeOf(p, 'image')[0], im = p.images[el.img];
+  ok(im && im.src.startsWith('data:image/') && im.src.length <= 80000 && im.w > 0 && im.h > 0, `サーバーの案件の行の画像（${im?.src.slice(0, 22)}… ${im?.src.length} 字・${im?.w}×${im?.h}）`);
+  ok(el.w > 0 && el.h > 0 && el.venue !== true, `サーバーの案件の図の、画像の置き方（${el.w}×${el.h}。この案件のもの）`);
+  eq(await until(() => imgCount(b), (n) => n === 1, 20000), 1, 'B の図にも、画像が出る');
+  ok((await b.locator('svg.layout-svg [data-testid="figure-image"]').getAttribute('href')) === im.src, 'B の図の画像（サーバーの画像と同じ）');
+  await saved(a);
+  // B: 備品を足す → サーバーの案件の行に、画像とフリーパーツが残っている。A の図にも、出たまま
+  await addBanner(b);
+  p = await until(firstProject, (x) => countOf(x, 'pt-banner') === banner0 + 1, 20000);
+  same([p.images, freeOf(p, 'image').length, freeOf(p, 'rect').length], [{ [el.img]: im }, 1, 1], 'B が備品を足したあとの、サーバーの画像とフリーパーツ（消えていない）');
+  await saved(b);
+  eq(await until(() => partCount(a, 'pt-banner'), (n) => n === banner0 + 1, 20000), banner0 + 1, 'A の画面に、B の備品が届く');
+  eq([await imgCount(a), await rectCount(a)], [1, 1], 'A の図の画像・四角形は、出たまま');
+  // A: 画像のパーツを消す → 案件の行から、画像も外れる。B の図からも消える（四角形・B の備品は、残る）
+  await a.locator('svg.layout-svg [data-free="image"]').click();        // 図の上の画像を押して、選ぶ
+  await selPanel(a).getByRole('button', { name: '削除', exact: true }).click();
+  p = await until(firstProject, (x) => freeOf(x, 'image').length === 0 && imgKeys(x).length === 0, 20000);
+  eq([freeOf(p, 'image').length, imgKeys(p).length, freeOf(p, 'rect').length, countOf(p, 'pt-banner')], [0, 0, 1, banner0 + 1], '画像のパーツを消したあとのサーバー（画像も外れる。四角形・B の備品は、残る）');
+  eq(await until(() => imgCount(b), (n) => n === 0, 20000), 0, 'B の図からも、画像が消える');
+  await saved(a);
+  // A: 「元に戻す」→ 画像ごと戻る（サーバー・B の図）
+  await undoBtn(a).click();
+  p = await until(firstProject, (x) => freeOf(x, 'image').length === 1 && imgKeys(x).length === 1, 20000);
+  same(p.images, { [el.img]: im }, '「元に戻す」のあとの、サーバーの画像（消す前と同じ）');
+  eq(await until(() => imgCount(b), (n) => n === 1, 20000), 1, 'B の図にも、画像が戻る');
+  await saved(a);
+  // A: 読み込み直しても、残る
+  const a2 = await reopen(A);
+  await openProject(a2, 'ikyu');
+  await sheet(a2, 'レイアウト');
+  await a2.waitForSelector('svg.layout-svg');
+  eq(await until(async () => [await imgCount(a2), await rectCount(a2)], (v) => v[0] === 1 && v[1] === 1, 20000), [1, 1], '読み込み直したあとの A の図にも、画像と四角形が出る');
+  p = await firstProject();
+  same([p.images, freeOf(p, 'image').length, freeOf(p, 'rect').length, countOf(p, 'pt-banner')], [{ [el.img]: im }, 1, 1, banner0 + 1], '読み込み直したあとも、サーバーの案件は、そのまま');
+  eq([...(await notices(a2)), ...(await notices(b))].filter((t) => t.includes('反映していません') || t.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
+
 /** 架空の会場図（1200×800px の市松）。実際の会場図は、検査に使わない */
 const checkerPng = async (page) => Buffer.from(await page.evaluate(() => {
   const c = document.createElement('canvas'); c.width = 1200; c.height = 800;

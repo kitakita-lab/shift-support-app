@@ -62,7 +62,8 @@ describe('ファイルの版（傾き・会場図を使っていなければ、�
     expect(buildLayoutFile('', setEnvAngle(base, base.env[0].id, 30), parts).version).toBe(2);
     expect(buildLayoutFile('', laid, parts, MAP).version).toBe(2);
     expect(buildTemplateFile({ ...venue, map: MAP }).version).toBe(2);
-    expect(LAYOUT_FILE_VERSION).toBe(2);
+    // 読み込める、いちばん新しい版は、3（Version 6.6。フリーパーツなどを使ったファイル。layoutFileV66.test.ts）
+    expect(LAYOUT_FILE_VERSION).toBe(3);
   });
   it('画像の無い置き方は、書かない（会場から、画像が消えている。読み込んだ側で、敷くものが無い）', () => {
     const f = buildLayoutFile('北街モール', laid, parts);

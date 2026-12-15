@@ -1,5 +1,5 @@
 // レイアウト操作（純関数）。UI からはここだけを呼び、試算側は countParts（calc.ts）で個数を読む。
-import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, LayoutBg, PartType, PlacedItem } from '../types';
+import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, FinishPart, Layout, LayoutBg, PartType, PlacedItem } from '../types';
 import { circled, genId } from './util';
 
 export const DEFAULT_CAPTION = '配置確認用・縮尺なし／実寸・通路幅・防災条件は未確認';
@@ -22,9 +22,44 @@ export const DIMENSION_LABEL: Record<DimensionStatus, string> = {
   unconfirmed: '未確認（配置イメージ）', partial: '一部確認', confirmed: '確認済み',
 };
 
-/** 初期の体裁。寸法は「未確認」から始める（確認できるまで、縮尺のある図として出さない） */
+/** 初期の体裁。寸法は「未確認」から始める（確認できるまで、縮尺のある図として出さない）。凡例は、出さない（Version 6.6） */
 export function defaultFinish(): Finish {
-  return { legend: true, credit: DEFAULT_CREDIT, dimension: 'unconfirmed', dimensionNote: '' };
+  return { legend: false, credit: DEFAULT_CREDIT, dimension: 'unconfirmed', dimensionNote: '' };
+}
+
+// ── 図に出す・出さない（Version 6.6） ─────────────────────────────
+// タイトル・会期・制作表記・作成日・版番号は、出すのが初期設定。凡例・未確認事項は、出さないのが初期設定（内部の確認用。内容は、消さずに持つ）。
+// それまでに作ったレイアウト（凡例を「入れる」で保存してあるもの）も、同じ初期設定で読む（出したいものだけを、選んで出す）。
+
+export const FINISH_PARTS: FinishPart[] = ['title', 'period', 'credit', 'date', 'version', 'legend', 'notes'];
+export const FINISH_PART_LABEL: Record<FinishPart, string> = {
+  title: 'タイトル', period: '会期', credit: '制作表記', date: '作成日', version: '版番号', legend: '凡例', notes: '未確認事項',
+};
+const SHOW_DEFAULT: Record<FinishPart, boolean> = { title: true, period: true, credit: true, date: true, version: true, legend: false, notes: false };
+
+/** 図に出すか（体裁の無いレイアウトでは、初期設定） */
+export function shows(f: Pick<Finish, 'show'> | undefined, part: FinishPart): boolean {
+  const v = f?.show?.[part];
+  return typeof v === 'boolean' ? v : SHOW_DEFAULT[part];
+}
+
+/** 出す・出さないを切り替える。初期設定と同じ値は、項目を持たない。凡例は、古い版のアプリのために、legend にも同じ値を書く */
+export function setShow(f: Finish, part: FinishPart, on: boolean): Finish {
+  const show: Partial<Record<FinishPart, boolean>> = {};
+  for (const p of FINISH_PARTS) {
+    const v = p === part ? on : f.show?.[p];
+    if (typeof v === 'boolean' && v !== SHOW_DEFAULT[p]) show[p] = v;
+  }
+  const { show: _old, ...rest } = f;
+  return { ...rest, ...(part === 'legend' ? { legend: on } : {}), ...(Object.keys(show).length > 0 ? { show } : {}) };
+}
+
+function hydrateShow(raw: unknown): Finish['show'] | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const show: Partial<Record<FinishPart, boolean>> = {};
+  for (const p of FINISH_PARTS) if (typeof r[p] === 'boolean' && r[p] !== SHOW_DEFAULT[p]) show[p] = r[p] as boolean;
+  return Object.keys(show).length > 0 ? show : undefined;
 }
 
 /** 保存されていた体裁を、形の正しいものだけにして返す（読めないときは undefined＝体裁なし） */
@@ -32,12 +67,14 @@ export function hydrateFinish(raw: unknown): Finish | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const r = raw as Record<string, unknown>;
   const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : '');
+  const show = hydrateShow(r.show);
   return {
     legend: r.legend !== false,
     credit: typeof r.credit === 'string' ? r.credit.slice(0, 80) : DEFAULT_CREDIT,
     // 読めない値は「未確認」にする（確認していないのに、確認済みの図として出さないため）
     dimension: DIMENSION_STATUSES.includes(r.dimension as DimensionStatus) ? (r.dimension as DimensionStatus) : 'unconfirmed',
     dimensionNote: text(r.dimensionNote, 80),
+    ...(show ? { show } : {}),
   };
 }
 
@@ -81,6 +118,7 @@ export function hydrateLayout(raw: Partial<Layout> | undefined): Layout {
   const base = emptyLayout();
   const finish = hydrateFinish(raw?.finish);
   const bg = hydrateBg(raw?.bg);
+  const paper = raw?.paper === 'portrait' || raw?.paper === 'landscape' ? raw.paper : undefined;
   return {
     width: raw?.width ?? base.width,
     height: raw?.height ?? base.height,
@@ -93,6 +131,7 @@ export function hydrateLayout(raw: Partial<Layout> | undefined): Layout {
     notes: raw?.notes ?? '',
     ...(finish ? { finish } : {}),
     ...(bg ? { bg } : {}),
+    ...(paper ? { paper } : {}),
   };
 }
 
@@ -164,9 +203,16 @@ export function pointInBox(p: { x: number; y: number }, b: Box, angle?: number, 
   return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
 }
 
+/** この 1 台だけの寸法として、使える値か（正の数） */
+const ownSize = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+
+/**
+ * パーツの、図の上での幅・奥行（rot を反映したもの）。この 1 台だけの寸法（Version 6.6。item.w・item.h）があれば、それを使う。
+ * 無ければ、パーツマスタの寸法（マスタを直せば、一緒に変わる。これまでと同じ）
+ */
 export function itemSize(item: PlacedItem, pt: PartType | undefined): Size {
-  const w = pt?.widthCm ?? 60;
-  const h = pt?.depthCm ?? 60;
+  const w = ownSize(item.w) ?? pt?.widthCm ?? 60;
+  const h = ownSize(item.h) ?? pt?.depthCm ?? 60;
   return item.rot === 90 ? { w: h, h: w } : { w, h };
 }
 
@@ -469,6 +515,169 @@ export function bbox(items: PlacedItem[], partTypes: PartType[]) {
   return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
 }
 
+// ── 1 台ごとの寸法・反転・文字（Version 6.6） ─────────────────────────
+// パーツマスタの寸法は、置いたときの寸法。置いたあとで、1 台ごとに、幅・奥行を変えられる（その 1 台だけ。マスタ・ほかの案件には、影響しない）。
+// 変えていない辺は、これまでどおり、マスタの寸法に従う。複製は、変えた寸法ごと写す（duplicateItems は、項目をそのまま写す）。
+
+/**
+ * 大きさを変えたあとの、枠の左上（x・y）。傾けたものは、枠の中心を軸に回して描くので、幅・奥行だけを変えると、図の上では、全体がずれて見える。
+ * 図の上で、左上の角が動かないように、x・y を合わせる（0.1cm 単位）。a は、図に描くときの回転角。傾きが無ければ、そのまま
+ */
+function keepCornerBox(b: Box, a: number, w: number, h: number): { x: number; y: number } {
+  if (a === 0 || (w === b.w && h === b.h)) return { x: b.x, y: b.y };
+  const { c, s } = turnOf(a);
+  // 左上の角の、図の上での位置 ＝ 中心 ＋ 回した（−w/2, −h/2）。新しい中心 ＝ その角 ＋ 回した（新しい w/2, h/2）
+  const hx = (w - b.w) / 2, hy = (h - b.h) / 2;
+  const ncx = b.x + b.w / 2 + hx * c - hy * s, ncy = b.y + b.h / 2 + hx * s + hy * c;
+  return { x: round1(ncx - w / 2), y: round1(ncy - h / 2) };
+}
+
+/**
+ * パーツ 1 台の幅・奥行を、数値で決める（図の上での幅・奥行＝90° 回したものは、回したあとの向き）。左上の位置は変えない。
+ * 図面の外には出さない。0.1cm 単位。指定しなかった辺・読めない値の辺は、そのまま。変わらないときは、同じレイアウトを返す。
+ * パーツマスタの寸法と同じになった辺は、1 台だけの寸法を持たない（マスタに従う、に戻る）
+ */
+export function sizeItem(layout: Layout, id: string, size: { w?: number; h?: number }, partTypes: PartType[]): Layout {
+  const it = layout.items.find((i) => i.id === id);
+  if (!it) return layout;
+  const pt = partTypes.find((t) => t.id === it.partTypeId);
+  const cur = itemSize(it, pt);
+  const a = drawAngle(it.angle);
+  const far = layout.width + layout.height;
+  const fit = (c: number, v: number | undefined, room: number) => {
+    if (v === undefined || !Number.isFinite(v)) return c;
+    const want = Math.max(MIN_TYPED_ENV_SIZE, round1(v));
+    return room >= MIN_TYPED_ENV_SIZE ? Math.min(want, room) : want;
+  };
+  const w = fit(cur.w, size.w, a !== 0 ? far : layout.width - it.x), h = fit(cur.h, size.h, a !== 0 ? far : layout.height - it.y);
+  if (w === cur.w && h === cur.h) return layout;
+  const pos = keepCornerBox({ x: it.x, y: it.y, ...cur }, a, w, h);
+  // 寸法は、90° 回す前の向きで持つ
+  const [nw, nh] = it.rot === 90 ? [h, w] : [w, h];
+  const { w: _w, h: _h, ...rest } = it;
+  const own = { ...(pt && nw === pt.widthCm ? {} : { w: nw }), ...(pt && nh === pt.depthCm ? {} : { h: nh }) };
+  return { ...layout, items: layout.items.map((i) => (i.id === id ? { ...rest, ...pos, ...own } : i)) };
+}
+
+/**
+ * パーツ 1 台の右下の角を、つまみで動かして、大きさを変える（周辺環境の dragSizeEnv と同じ決まり）。
+ * dx・dy は、動かし始めてからの、角の移動量（cm）。左上の位置は変えない。小さくなりすぎず（5cm まで）、図面の外にも出ない
+ */
+export function dragSizeItem(layout: Layout, id: string, dx: number, dy: number, partTypes: PartType[], grid = 0): Layout {
+  const it = layout.items.find((i) => i.id === id);
+  if (!it) return layout;
+  const cur = itemSize(it, partTypes.find((t) => t.id === it.partTypeId));
+  const a = drawAngle(it.angle);
+  if (a !== 0) {
+    const { c, s } = turnOf(-a);
+    const lx = dx * c - dy * s, ly = dx * s + dy * c;
+    const grow = (size: number, d: number) => (Math.abs(d) < 0.05 ? size : Math.max(MIN_ENV_SIZE, round1(snapTo(size + d, grid))));
+    const tw = grow(cur.w, lx), th = grow(cur.h, ly);
+    return sizeItem(layout, id, { ...(tw !== cur.w ? { w: tw } : {}), ...(th !== cur.h ? { h: th } : {}) }, partTypes);
+  }
+  const side = (pos: number, size: number, d: number) => (d === 0 ? size : Math.max(MIN_ENV_SIZE, snapTo(pos + size + d, grid) - pos));
+  const w = side(it.x, cur.w, dx), h = side(it.y, cur.h, dy);
+  return sizeItem(layout, id, { ...(w !== cur.w ? { w } : {}), ...(h !== cur.h ? { h } : {}) }, partTypes);
+}
+
+/** 1 台だけの寸法を持っているか（パーツマスタの寸法と、違う大きさにしてある） */
+export function hasOwnSize(item: PlacedItem): boolean {
+  return ownSize(item.w) !== undefined || ownSize(item.h) !== undefined;
+}
+
+/** 選んだパーツの寸法を、パーツマスタの寸法に戻す（1 台だけの寸法を外す）。左上の位置は変えない（図面の外に出るときは、中に寄せる） */
+export function resetItemSize(layout: Layout, ids: string[], partTypes: PartType[]): Layout {
+  const set = new Set(ids);
+  if (!layout.items.some((i) => set.has(i.id) && (i.w !== undefined || i.h !== undefined))) return layout;
+  return {
+    ...layout,
+    items: layout.items.map((i) => {
+      if (!set.has(i.id) || (i.w === undefined && i.h === undefined)) return i;
+      const { w: _w, h: _h, ...rest } = i;
+      return { ...rest, ...clampTurned(layout, rest.x, rest.y, itemSize(rest, partTypes.find((t) => t.id === rest.partTypeId)), rest.angle) };
+    }),
+  };
+}
+
+/**
+ * 選んだパーツ（1 台・グループ）を、左右（axis が x）・上下（y）に反転する。軸は、選んだもの全体を囲む枠の中心。
+ * 並びが鏡に映した形になり、傾けてあるものは、傾きも映す。1 台だけで、傾きも無いものは、反転しても同じ形（同じレイアウトを返す）。
+ * 文字は、裏返さない（読める向きのまま。文字の向きを決めてあるものは、向きだけを映す）。個数・種類は、変わらない
+ */
+export function flipItems(layout: Layout, ids: string[], axis: 'x' | 'y', partTypes: PartType[]): Layout {
+  const set = new Set(ids);
+  const src = layout.items.filter((i) => set.has(i.id));
+  if (src.length === 0) return layout;
+  const bb = bbox(src, partTypes);
+  const cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
+  const snap = edgeSnap(src);
+  // 1 台だけのときは、その場で映す（位置は、変えない。傾けたものを囲む枠は 0.01cm に丸めてあるので、そこから軸を出すと、位置が 0.01cm ずれる）
+  const move = src.length > 1;
+  let changed = false;
+  const byId = new Map(src.map((i) => {
+    const sz = itemSize(i, partTypes.find((t) => t.id === i.partTypeId));
+    const x = move && axis === 'x' ? snap(2 * cx - i.x - sz.w) : i.x, y = move && axis === 'y' ? snap(2 * cy - i.y - sz.h) : i.y;
+    let next = withAngle({ ...i, x, y }, 180 - normAngle(i.angle));
+    if (normAngle(i.textAngle, 360) !== 0) next = withTextAngle(next, -normAngle(i.textAngle, 360));
+    if (x !== i.x || y !== i.y || next.angle !== i.angle || next.textAngle !== i.textAngle) changed = true;
+    return [i.id, next] as const;
+  }));
+  return changed ? { ...layout, items: layout.items.map((i) => byId.get(i.id) ?? i) } : layout;
+}
+
+// ── 文字の向き・大きさ（Version 6.6） ─────────────────────────────
+// 文字は、パーツの傾き・90° の回転とは別に、図の上での向きを決める（決めていなければ、横書き＝0°。パーツをどう回しても、同じ決まり）。
+// 大きさも、1 つずつ決められる（決めていなければ、枠に合わせて自動）。
+
+/** 文字の大きさの範囲（図の文字の基準での大きさ） */
+export const MIN_TEXT_SIZE = 4;
+export const MAX_TEXT_SIZE = 400;
+/** 文字の大きさとして、使える値にする（読めないものは undefined＝自動） */
+export function textSizeOf(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(MAX_TEXT_SIZE, Math.max(MIN_TEXT_SIZE, round1(v))) : undefined;
+}
+/** 文字の向きを書き込む（0 以上 360 未満。0 のときは、項目そのものを持たない） */
+export function withTextAngle<T extends { textAngle?: number }>(o: T, angle: number): T {
+  const { textAngle: _t, ...rest } = o;
+  const n = normAngle(angle, 360);
+  return (n === 0 ? rest : { ...rest, textAngle: n }) as T;
+}
+/** 文字の向き（angle）・大きさ（size。null は、自動に戻す）の変更 */
+export interface TextPatch { angle?: number; size?: number | null }
+function withText<T extends { textAngle?: number; textSize?: number }>(o: T, t: TextPatch): T {
+  let out = o;
+  if (t.angle !== undefined && Number.isFinite(t.angle)) out = withTextAngle(out, t.angle);
+  if (t.size !== undefined) {
+    const { textSize: _s, ...rest } = out;
+    const n = t.size === null ? undefined : textSizeOf(t.size);
+    out = (n === undefined ? rest : { ...rest, textSize: n }) as T;
+  }
+  return out;
+}
+const sameText = (a: { textAngle?: number; textSize?: number }, b: { textAngle?: number; textSize?: number }) => a.textAngle === b.textAngle && a.textSize === b.textSize;
+
+/** 選んだパーツ（グループなら、その全部）の、文字の向き・大きさを決める。変わらないときは、同じレイアウトを返す */
+export function setItemsText(layout: Layout, ids: string[], t: TextPatch): Layout {
+  const set = new Set(ids);
+  let changed = false;
+  const items = layout.items.map((i) => {
+    if (!set.has(i.id)) return i;
+    const next = withText(i, t);
+    if (sameText(i, next)) return i;
+    changed = true;
+    return next;
+  });
+  return changed ? { ...layout, items } : layout;
+}
+
+/** 周辺環境（フリーパーツ）の、文字の向き・大きさを決める。変わらないときは、同じレイアウトを返す */
+export function setEnvText(layout: Layout, id: string, t: TextPatch): Layout {
+  const e = layout.env.find((x) => x.id === id);
+  if (!e) return layout;
+  const next = withText(e, t);
+  return sameText(e, next) ? layout : { ...layout, env: layout.env.map((x) => (x.id === id ? next : x)) };
+}
+
 // ── 周辺環境 ────────────────────────────────────────────────
 
 const ENV_DEFAULTS: Record<EnvElement['kind'], Partial<EnvElement>> = {
@@ -484,7 +693,61 @@ const ENV_DEFAULTS: Record<EnvElement['kind'], Partial<EnvElement>> = {
   pillar:   { w: 60, h: 60, label: '' },
   power:    { w: 30, h: 30, label: '電源' },
   nogo:     { w: 200, h: 100, label: '設置不可' },
+  // フリーパーツ（Version 6.6）
+  rect:     { w: 160, h: 100, label: '', tone: 'blue' },
+  round:    { w: 160, h: 100, label: '', tone: 'green' },
+  ellipse:  { w: 100, h: 100, label: '', tone: 'yellow' },
+  triangle: { w: 110, h: 100, label: '', tone: 'orange' },
+  line:     { w: 200, h: 6, label: '', tone: 'black' },
+  arrow:    { w: 200, h: 30, label: '', tone: 'black' },
+  label:    { w: 200, h: 44, label: 'テキスト', tone: 'black' },
+  image:    { w: 200, h: 150, label: '' },
 };
+
+// ── フリーパーツ（Version 6.6） ─────────────────────────────────
+// 自由に置く図形（四角形・角丸四角形・円/楕円・三角形）・線・矢印・テキスト・画像。周辺環境と同じ入れ物（layout.env）に持つ:
+// 選ぶ・動かす・大きさを変える・傾ける・複製する・元に戻す・ファイル・共有データは、周辺環境の仕組みが、そのまま働く。
+// パーツ（layout.items）ではないので、個数・備品費・席数・収支には、入らない。
+// 案件ごとのもの（区画・動線と同じ。雛形には保存せず、雛形を読み込み直しても残す）。「会場のもの」にしたもの（venue）だけ、雛形に保存する。
+// 傾きは、1 回転（0 以上 360 未満）で持つ（三角形・矢印・画像は、180° 回すと、別の形になる）。
+// 重なりは、備品の上（back の無いもの）か、備品の下（back）。同じ重なりの中では、並び順（後ろのものが、手前）。
+
+export const FREE_KINDS: EnvKind[] = ['rect', 'round', 'ellipse', 'triangle', 'line', 'arrow', 'label', 'image'];
+const FREE: ReadonlySet<EnvKind> = new Set<EnvKind>(FREE_KINDS);
+export function isFreeKind(kind: EnvKind): boolean {
+  return FREE.has(kind);
+}
+/** 線として描くフリーパーツ（線・矢印）。幅＝長さ・奥行＝太さ。つまみは、終わりの端にあり、長さと向きを変える */
+export function isLineKind(kind: EnvKind): boolean {
+  return kind === 'line' || kind === 'arrow';
+}
+/** その種別の、傾きの範囲（フリーパーツは 1 回転、それ以外は半回転） */
+export function envTurn(kind: EnvKind): number {
+  return FREE.has(kind) ? 360 : 180;
+}
+/** 周辺環境の傾き（その種別の範囲にそろえたもの） */
+export function envAngle(e: Pick<EnvElement, 'kind' | 'angle'>): number {
+  return normAngle(e.angle, envTurn(e.kind));
+}
+/** 周辺環境を、図に描くときの回転角。フリーパーツは、傾きそのまま（0 以上 360 未満）。それ以外は、文字が逆さまにならない向き */
+export function envDrawAngle(e: Pick<EnvElement, 'kind' | 'angle'>): number {
+  return FREE.has(e.kind) ? normAngle(e.angle, 360) : drawAngle(e.angle);
+}
+/**
+ * 案件ごとの要素か（要素ごとに見る）: 区画・動線と、「会場のもの」にしていないフリーパーツ。画像は、いつも案件ごと（画像そのものを、案件に持つため）。
+ * 会場の雛形には保存せず、雛形を読み込み直しても残す
+ */
+export function isEventEl(e: Pick<EnvElement, 'kind' | 'venue'>): boolean {
+  return isEventEnv(e.kind) || (FREE.has(e.kind) && (e.kind === 'image' || e.venue !== true));
+}
+/** 備品（パーツ）より上に描くか（要素ごとに見る）: 柱・電源・動線・設置不可と、備品の下に置いていないフリーパーツ */
+export function isOverEl(e: Pick<EnvElement, 'kind' | 'back'>): boolean {
+  return FREE.has(e.kind) ? e.back !== true : isOverEnv(e.kind);
+}
+/** 広い範囲を覆い、その上に備品を置くものか（要素ごとに見る）: 会場区画・通路・区画と、備品の下に置いたフリーパーツ */
+export function isAreaEl(e: Pick<EnvElement, 'kind' | 'back'>): boolean {
+  return FREE.has(e.kind) ? e.back === true : isAreaEnv(e.kind);
+}
 
 /**
  * 案件ごとの要素（区画・動線）か。会場の雛形には保存せず、雛形を読み込み直しても残す。
@@ -510,13 +773,14 @@ function insertEnv(env: EnvElement[], el: EnvElement): EnvElement[] {
 function envSpawn(layout: Layout, kind: EnvKind): { x: number; y: number } {
   const n = layout.env.length % 10;
   const b = booth(layout);
-  if (b && (isEventEnv(kind) || kind === 'pillar' || kind === 'power' || kind === 'nogo')) return { x: b.x + 30 + n * 20, y: b.y + 50 + n * 20 };
+  if (b && (isEventEnv(kind) || FREE.has(kind) || kind === 'pillar' || kind === 'power' || kind === 'nogo')) return { x: b.x + 30 + n * 20, y: b.y + 50 + n * 20 };
   return { x: 40 + n * 20, y: 40 + n * 20 };
 }
 
-export function addEnv(layout: Layout, kind: EnvElement['kind'], at?: At): Layout {
+/** init は、初期値に重ねるもの（楕円の幅・画像の番号と大きさ・「会場のもの」の印 など） */
+export function addEnv(layout: Layout, kind: EnvElement['kind'], at?: At, init?: Partial<EnvElement>): Layout {
   const d = ENV_DEFAULTS[kind];
-  const el: EnvElement = { id: genId(), kind, ...envSpawn(layout, kind), w: 100, h: 100, label: '', ...d };
+  const el: EnvElement = { id: genId(), kind, ...envSpawn(layout, kind), w: 100, h: 100, label: '', ...d, ...init };
   // 拡大表示している間は、見えている範囲の中心に置く（続けて足しても、ぴったり重ならないよう、少しずつずらす）
   const p = at ? spawnAt(layout, at, { w: el.w, h: el.h }, (q) => layout.env.some((e) => e.x === q.x && e.y === q.y)) : { x: el.x, y: el.y };
   const c = clamp(layout, p.x, p.y, { w: el.w, h: el.h });
@@ -542,6 +806,8 @@ export const MIN_ENV_SIZE = 5;
 export function resizeEnv(layout: Layout, id: string, dw: number, dh: number): Layout {
   const e = layout.env.find((x) => x.id === id);
   if (!e) return layout;
+  // 画像は、縦横比を保つ（幅で決める。奥行だけを指定されたら、幅に直す）
+  if (e.kind === 'image') return dw === 0 && dh === 0 ? layout : sizeEnv(layout, id, { w: Math.max(MIN_ENV_SIZE, e.w + (dw !== 0 ? dw : dh * (e.w / e.h))) });
   // 変えるのは、増減を指定した辺だけ（もう一方の辺は、下限より細くても、そのまま。壁の太さ 3cm などを、勝手に太らせない）
   // 下限（5cm）より細い辺を、さらに「−」で細くしようとしても、太らせない（そのまま）
   const fit = (size: number, d: number, room: number) => {
@@ -550,7 +816,7 @@ export function resizeEnv(layout: Layout, id: string, dw: number, dh: number): L
     return Math.min(Math.max(lo, size + d), Math.max(lo, room));
   };
   // 傾けたものは、図面の端で切らない（傾けた形は、枠の幅・奥行のとおりには、図面の端に当たらない）。上限は、図面の縦横の合計まで
-  const turned = normAngle(e.angle) !== 0, far = layout.width + layout.height;
+  const turned = envDrawAngle(e) !== 0, far = layout.width + layout.height;
   const w = fit(e.w, dw, turned ? far : layout.width - e.x), h = fit(e.h, dh, turned ? far : layout.height - e.y);
   // 変わらないとき（下限・図面の端）は、同じレイアウトを返す（「元に戻す」の履歴と、版を、進めない）
   if (w === e.w && h === e.h) return layout;
@@ -564,13 +830,7 @@ export function resizeEnv(layout: Layout, id: string, dw: number, dh: number): L
  * 図の上での「左上」と「右下（つまみのある角）」が、入れ替わる
  */
 function keepCorner(e: EnvElement, w: number, h: number): { x: number; y: number } {
-  const a = drawAngle(e.angle);
-  if (a === 0 || (w === e.w && h === e.h)) return { x: e.x, y: e.y };
-  const { c, s } = turnOf(a);
-  // 左上の角の、図の上での位置 ＝ 中心 ＋ 回した（−w/2, −h/2）。新しい中心 ＝ その角 ＋ 回した（新しい w/2, h/2）
-  const hx = (w - e.w) / 2, hy = (h - e.h) / 2;
-  const ncx = e.x + e.w / 2 + hx * c - hy * s, ncy = e.y + e.h / 2 + hx * s + hy * c;
-  return { x: round1(ncx - w / 2), y: round1(ncy - h / 2) };
+  return keepCornerBox(e, envDrawAngle(e), w, h);
 }
 
 /** 数値で決めるときの、いちばん小さい大きさ（cm）。打った値は、そのまま使う（壁の太さ 3cm など）。0 以下には、しない */
@@ -591,8 +851,13 @@ export function sizeEnv(layout: Layout, id: string, size: { w?: number; h?: numb
     return room >= MIN_TYPED_ENV_SIZE ? Math.min(want, room) : want;
   };
   // 傾けたものは、図面の端で切らない（resizeEnv と同じ）。図の上で、左上の角が動かないように、枠の位置を合わせる
-  const turned = normAngle(e.angle) !== 0, far = layout.width + layout.height;
-  const w = fit(e.w, size.w, turned ? far : layout.width - e.x), h = fit(e.h, size.h, turned ? far : layout.height - e.y);
+  const turned = envDrawAngle(e) !== 0, far = layout.width + layout.height;
+  let w = fit(e.w, size.w, turned ? far : layout.width - e.x), h = fit(e.h, size.h, turned ? far : layout.height - e.y);
+  // 画像は、縦横比を保つ: 片方だけを決めたときは、もう片方を、いまの縦横比で決める（図面の端で切られたら、切られたほうに合わせる）
+  if (e.kind === 'image' && e.w > 0 && e.h > 0 && (size.w === undefined) !== (size.h === undefined)) {
+    if (size.w !== undefined) { h = Math.max(MIN_TYPED_ENV_SIZE, round1(w * (e.h / e.w))); if (!turned && h > layout.height - e.y && layout.height - e.y >= MIN_TYPED_ENV_SIZE) { h = round1(layout.height - e.y); w = Math.max(MIN_TYPED_ENV_SIZE, round1(h * (e.w / e.h))); } }
+    else { w = Math.max(MIN_TYPED_ENV_SIZE, round1(h * (e.w / e.h))); if (!turned && w > layout.width - e.x && layout.width - e.x >= MIN_TYPED_ENV_SIZE) { w = round1(layout.width - e.x); h = Math.max(MIN_TYPED_ENV_SIZE, round1(w * (e.h / e.w))); } }
+  }
   if (w === e.w && h === e.h) return layout;
   return { ...layout, env: layout.env.map((x) => (x.id === id ? { ...x, ...keepCorner(e, w, h), w, h } : x)) };
 }
@@ -631,7 +896,14 @@ export function dragSizeEnv(layout: Layout, id: string, dx: number, dy: number, 
   const thin = LINE_KINDS.has(e.kind) && Math.max(e.w, e.h) >= Math.min(e.w, e.h) * THIN_RATIO;
   // 傾けたもの: 角の移動量を、その要素の向き（傾ける前の、幅・奥行の向き）に直してから、幅・奥行を変える。吸着は、大きさそのものにかける。
   // 向きは、図に描くときの回転角で読む（つまみは、その向きの右下の角にある。keepCorner と同じ）
-  const a = drawAngle(e.angle);
+  const a = envDrawAngle(e);
+  if (e.kind === 'image') {
+    // 画像は、縦横比を保つ: 角の動きを、対角線の向きに直して、倍率にする（会場図の dragSizeBg と同じ）
+    const { c, s } = turnOf(-a);
+    const lx = dx * c - dy * s, ly = dx * s + dy * c;
+    const k = Math.max(MIN_ENV_SIZE / Math.min(e.w, e.h), 1 + (lx * e.w + ly * e.h) / (e.w * e.w + e.h * e.h));
+    return sizeEnv(layout, id, { w: Math.max(MIN_ENV_SIZE, round1(snapTo(e.w * k, grid))) });
+  }
   if (a !== 0) {
     const { c, s } = turnOf(-a);
     const lx = dx * c - dy * s, ly = dx * s + dy * c;
@@ -684,15 +956,101 @@ export function moveEnv(layout: Layout, id: string, dx: number, dy: number, grid
 export function setEnvAngle(layout: Layout, id: string, angle: number): Layout {
   const e = layout.env.find((x) => x.id === id);
   if (!e || !Number.isFinite(angle)) return layout;
-  const a = normAngle(angle);
-  if (a === normAngle(e.angle)) return layout;
-  return { ...layout, env: layout.env.map((x) => (x.id === id ? withAngle(x, a) : x)) };
+  // フリーパーツは、1 回転の範囲で持つ（三角形・矢印・画像は、180° 回すと、別の形になる）
+  const turn = envTurn(e.kind);
+  const a = normAngle(angle, turn);
+  if (a === normAngle(e.angle, turn)) return layout;
+  return { ...layout, env: layout.env.map((x) => (x.id === id ? withAngle(x, a, turn) : x)) };
 }
 
 /** 周辺環境を、delta 度だけ傾ける（時計回り） */
 export function turnEnv(layout: Layout, id: string, delta: number): Layout {
   const e = layout.env.find((x) => x.id === id);
   return e && Number.isFinite(delta) ? setEnvAngle(layout, id, (e.angle ?? 0) + delta) : layout;
+}
+
+// ── フリーパーツの操作（Version 6.6） ─────────────────────────────
+
+/**
+ * フリーパーツを、左右（axis が x）・上下（y）に反転する（その場で。位置・大きさは変えない）。
+ * 図形ごとの対称性で、反転を、傾きに直す: 三角形は、左右が対称・矢印は、上下が対称なので、反転は、傾きだけで表せる。
+ * 四角形・角丸・楕円・線・テキストは、反転しても、傾きの向きが変わるだけ（文字は、裏返さない）。
+ * 画像は、対称でないので、反転の印（flipX・flipY）を持つ。変わらないときは、同じレイアウトを返す
+ */
+export function flipEnv(layout: Layout, id: string, axis: 'x' | 'y'): Layout {
+  const e = layout.env.find((x) => x.id === id);
+  if (!e || !FREE.has(e.kind)) return layout;
+  const a = normAngle(e.angle, 360);
+  const half = (e.kind === 'triangle' && axis === 'y') || (e.kind === 'arrow' && axis === 'x');
+  let next = withAngle(e, half ? 180 - a : -a, 360);
+  if (e.kind === 'image') {
+    const key = axis === 'x' ? 'flipX' : 'flipY';
+    const { [key]: was, ...rest } = next;
+    next = (was === true ? rest : { ...rest, [key]: true }) as EnvElement;
+  }
+  if (normAngle(e.textAngle, 360) !== 0) next = withTextAngle(next, -normAngle(e.textAngle, 360));
+  if (next.angle === e.angle && next.textAngle === e.textAngle && next.flipX === e.flipX && next.flipY === e.flipY) return layout;
+  return { ...layout, env: layout.env.map((x) => (x.id === id ? next : x)) };
+}
+
+/**
+ * フリーパーツの重なり順を変える: いちばん手前（front）・いちばん奥（back）。フリーパーツどうしの中での順（備品の上か下かは、back の印で決める）。
+ * 変わらないときは、同じレイアウトを返す
+ */
+export function orderEnv(layout: Layout, id: string, to: 'front' | 'back'): Layout {
+  const i = layout.env.findIndex((e) => e.id === id);
+  if (i < 0 || !FREE.has(layout.env[i].kind)) return layout;
+  const rest = layout.env.filter((e) => e.id !== id);
+  const firstFree = rest.findIndex((e) => FREE.has(e.kind));
+  const at = to === 'front' ? rest.length : firstFree < 0 ? i : Math.min(i, firstFree);
+  if (at === i) return layout;
+  return { ...layout, env: [...rest.slice(0, at), layout.env[i], ...rest.slice(at)] };
+}
+
+/** 周辺環境の、あり・なしの印（枠線だけ・備品の下に置く・会場のもの）を、付ける・外す。外すときは、項目そのものを持たない */
+export function setEnvFlag(layout: Layout, id: string, key: 'hollow' | 'back' | 'venue', on: boolean): Layout {
+  const e = layout.env.find((x) => x.id === id);
+  if (!e || (e[key] === true) === on) return layout;
+  const { [key]: _old, ...rest } = e;
+  const next = (on ? { ...rest, [key]: true } : rest) as EnvElement;
+  return { ...layout, env: layout.env.map((x) => (x.id === id ? next : x)) };
+}
+
+/** 線・矢印の傾きを、45° の倍数に、そろえる幅（度） */
+const LINE_SNAP_DEG = 4;
+
+/**
+ * 線・矢印の、終わりの端を、つまみで動かす（始まりの端は、動かさない）。長さと、傾きが変わる。太さは、変わらない。
+ * dx・dy は、動かし始めてからの、端の移動量（cm）。45° の倍数に近い傾きは、そろえる。長さは、吸着の間隔にそろえる。端は、図面の外に出さない。
+ * 変わらないときは、同じレイアウトを返す
+ */
+export function dragLineEnd(layout: Layout, id: string, dx: number, dy: number, grid = 0): Layout {
+  const e = layout.env.find((x) => x.id === id);
+  if (!e || !isLineKind(e.kind)) return layout;
+  const t0 = turnOf(normAngle(e.angle, 360));
+  const cx = e.x + e.w / 2, cy = e.y + e.h / 2;
+  const sx = cx - (e.w / 2) * t0.c, sy = cy - (e.w / 2) * t0.s;
+  const ex = Math.min(Math.max(cx + (e.w / 2) * t0.c + dx, 0), layout.width), ey = Math.min(Math.max(cy + (e.w / 2) * t0.s + dy, 0), layout.height);
+  const vx = ex - sx, vy = ey - sy;
+  if (!(vx * vx + vy * vy >= 1)) return layout;
+  let deg = (Math.atan2(vy, vx) * 180) / Math.PI;
+  const near = Math.round(deg / 45) * 45;
+  if (Math.abs(deg - near) <= LINE_SNAP_DEG) deg = near;
+  const angle = normAngle(deg, 360);
+  const w = Math.max(MIN_ENV_SIZE, round1(snapTo(Math.sqrt(vx * vx + vy * vy), grid)));
+  const t = turnOf(angle);
+  const x = round1(sx + (w / 2) * t.c - w / 2), y = round1(sy + (w / 2) * t.s - e.h / 2);
+  if (x === e.x && y === e.y && w === e.w && angle === normAngle(e.angle, 360)) return layout;
+  return { ...layout, env: layout.env.map((el) => (el.id === id ? withAngle({ ...el, x, y, w }, angle, 360) : el)) };
+}
+
+/**
+ * レイアウトで使っている画像の番号（フリーパーツの「画像」が指すもの）。案件の images から、使っていない画像を外すのに使う
+ */
+export function usedImages(layout: Pick<Layout, 'env'>): string[] {
+  const out: string[] = [];
+  for (const e of layout.env) if (e.kind === 'image' && typeof e.img === 'string' && e.img !== '' && !out.includes(e.img)) out.push(e.img);
+  return out;
 }
 
 /** 区画の中にあるもの（パーツと、周辺環境のうち動線・小さい区画） */
@@ -730,7 +1088,8 @@ export function zoneContents(layout: Layout, zoneId: string, partTypes: PartType
     for (const i of layout.items) if (inside(centerOf(i))) items.add(i.id);
     for (const e of layout.env) {
       if (zones.has(e.id) || !inside({ x: e.x + e.w / 2, y: e.y + e.h / 2 })) continue;
-      if (e.kind === 'flow') envs.add(e.id);
+      // 動線と、案件ごとのフリーパーツ（区画に添えた図形・文字・矢印）
+      if (e.kind === 'flow' || (FREE.has(e.kind) && isEventEl(e))) envs.add(e.id);
       else if (e.kind === 'zone' && e.w * e.h < z.w * z.h) { zones.add(e.id); envs.add(e.id); collect(e); }
     }
   };
@@ -928,8 +1287,9 @@ const printedBg = (bg: LayoutBg | undefined): LayoutBg | null => {
  * そのときは、出力済みの版を、次の版に繰り上げない（図が同じなのに、版だけが進まないように）。
  */
 export function onlyScreenBgChanged(a: Layout, b: Layout): boolean {
-  const { bg: _a, ...ra } = a;
-  const { bg: _b, ...rb } = b;
+  // 用紙の向き（paper。Version 6.6）も、図そのものには関係しない（PDF のページの向きだけ）
+  const { bg: _a, paper: _pa, ...ra } = a;
+  const { bg: _b, paper: _pb, ...rb } = b;
   const x = ra as Record<string, unknown>, y = rb as Record<string, unknown>;
   for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) if (x[k] !== y[k]) return false;
   return JSON.stringify(printedBg(a.bg)) === JSON.stringify(printedBg(b.bg));
@@ -1080,7 +1440,7 @@ export function undoTo(current: Layout, prev: Layout): Layout {
 export function applyTemplate(layout: Layout, template: Layout): Layout {
   // 会場のものは雛形で置き換え、案件ごとのもの（区画・動線）は残す
   let env = venueEnv(template.env).map((e) => ({ ...e, id: genId() }));
-  for (const e of layout.env.filter((x) => isEventEnv(x.kind))) env = insertEnv(env, e);
+  for (const e of layout.env.filter(isEventEl)) env = insertEnv(env, e);
   // 寸法の確認状況は会場のものなので、雛形に合わせる。雛形に無ければ「未確認」に戻す（体裁を有効にしていない案件は、体裁なしのまま）
   const finish = finishAfterSwap(layout.finish, template.finish);
   return bumpIfIssued({
@@ -1096,9 +1456,9 @@ export function applyTemplate(layout: Layout, template: Layout): Layout {
   });
 }
 
-/** 会場のもの（案件ごとの区画・動線を除いた周辺環境） */
+/** 会場のもの（案件ごとの区画・動線・フリーパーツを除いた周辺環境。「会場のもの」にしたフリーパーツは、含む） */
 export function venueEnv(env: EnvElement[]): EnvElement[] {
-  return env.filter((e) => !isEventEnv(e.kind));
+  return env.filter((e) => !isEventEl(e));
 }
 
 /**
@@ -1124,9 +1484,10 @@ export function templateOf(layout: Layout, prev?: Layout): Layout {
   };
 }
 
-export function layoutTitle(projectName: string, venueName: string, version: number): string {
+/** withVersion が false なら、版番号を付けない（図に、版番号を出さないと決めたとき。Version 6.6） */
+export function layoutTitle(projectName: string, venueName: string, version: number, withVersion = true): string {
   const head = [projectName, venueName].filter(Boolean).join('｜');
-  return `${head} イベント配置図 V${version}`;
+  return withVersion ? `${head} イベント配置図 V${version}` : `${head} イベント配置図`;
 }
 
 /** 未確認事項を行ごとの配列にする（空行は除く） */

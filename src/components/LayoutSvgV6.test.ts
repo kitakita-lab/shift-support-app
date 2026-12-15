@@ -7,7 +7,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { FigureContext, figureModel } from '../domain/figure';
-import { addComposite, addEnv, addPart, defaultFinish, emptyLayout, updateEnv, updateItem, withFinish } from '../domain/layout';
+import { addComposite, addEnv, addPart, defaultFinish, emptyLayout, setShow, updateEnv, updateItem, withFinish } from '../domain/layout';
 import { defaultComposites, defaultPartTypes, sampleData, sampleTemplate } from '../domain/seed';
 import { AppData, Dir, EnvKind, Layout, PartType, Project, Warning } from '../types';
 import LayoutEditor from './LayoutEditor';
@@ -45,18 +45,31 @@ function rich(width = 1440, height = 1130): Layout {
   for (const id of ['pt-chair', 'pt-chair-other', 'pt-banner', 'pt-display', 'pt-nego']) l = addPart(l, part(id));
   return { ...l, notes: '区画の寸法\n電源の位置' };
 }
+/** 凡例・未確認事項も、図に出す体裁（Version 6.6 からは、初めは出さない。出すと決めた図） */
+const full = (l: Layout): Layout => ({ ...l, finish: setShow(setShow(l.finish!, 'legend', true), 'notes', true) });
 
 describe('約束 1: 体裁を有効にしていない図は、Version 5.3 までと 1 文字も変わらない', () => {
   // 変更前（Version 5.3・commit c0a8613）のコードで描いた図の要約値。図を意図して変えるとき以外は、書き換えないこと。
   // 値が変わったら、既存の案件の図（と、それを出力した PDF）が変わっている
   const data = sampleData();
-  const svgOf = (i: number) => renderToStaticMarkup(createElement(LayoutSvg, {
-    model: figureModel(data.projects[i].layout, data.partTypes, { mode: 'project', projectName: data.projects[i].name, venueName: 'ラソラ札幌', startDate: data.projects[i].startDate, endDate: data.projects[i].endDate }),
+  // Version 6.5 までのパーツの初期値（POPパネル（小）の表示名が、空）。Version 6.6 で、表示名を「POP小」にした（図に、名前が出る）。
+  // 描き方が変わっていないことは、それまでの初期値のパーツで描いて確かめる
+  const oldParts = data.partTypes.map((p) => (p.id === 'pt-pop-s' ? { ...p, shortName: '' } : p));
+  const svgOf = (i: number, partTypes: PartType[] = oldParts) => renderToStaticMarkup(createElement(LayoutSvg, {
+    model: figureModel(data.projects[i].layout, partTypes, { mode: 'project', projectName: data.projects[i].name, venueName: 'ラソラ札幌', startDate: data.projects[i].startDate, endDate: data.projects[i].endDate }),
     version: 1, stamp: '作成日 2026-12-01',
   }));
   it('サンプルの案件 2 件（周辺環境 17 個・パーツ 42 個・L 字 2 組・未確認事項つき）', () => {
     expect([sha(svgOf(0)), svgOf(0).length]).toEqual(['245a2945bc0e832b', 21480]);
     expect([sha(svgOf(1)), svgOf(1).length]).toEqual(['d259b89769911dfc', 21559]);
+  });
+  it('Version 6.6 のパーツの初期値では、POPパネル（小）に、名前（POP小）が出る。図で変わるのは、その文字だけ', () => {
+    for (const i of [0, 1]) {
+      const now = svgOf(i, data.partTypes);
+      const labels = now.match(/<text[^>]*><tspan[^>]*>POP小<\/tspan><\/text>/g) ?? [];
+      expect(labels).toHaveLength(2);
+      expect(now.replace(/<text[^>]*><tspan[^>]*>POP小<\/tspan><\/text>/g, '')).toBe(svgOf(i));
+    }
   });
   it('会場の雛形と、空のレイアウト', () => {
     const t = renderToStaticMarkup(createElement(LayoutSvg, { model: figureModel(sampleTemplate(), parts, { mode: 'template', projectName: '', venueName: 'ラソラ札幌', startDate: '', endDate: '' }) }));
@@ -73,20 +86,21 @@ describe('約束 1: 体裁を有効にしていない図は、Version 5.3 まで
 });
 
 describe('提出用の体裁', () => {
-  it('寸法が未確認の図: 「配置イメージ・寸法未確認」と入り、縮尺は入らない', () => {
+  // Version 6.6: 寸法を確認していない間は、図の下に、短い注意書きを 1 つだけ入れる（それまでは、タイトルの下の枠と、図の下の長い文の、2 か所に入れていた）
+  it('寸法が未確認の図: 図の下に「※ 配置イメージ（寸法未確認）」とだけ入り、縮尺は入らない', () => {
     const svg = render(rich());
-    expect(texts(svg)).toContain('配置イメージ・寸法未確認');
-    expect(texts(svg)).toContain('寸法：未確認／配置イメージです。縮尺は正確ではありません');
+    expect(texts(svg).filter((t) => t.includes('未確認'))).toEqual(['※ 配置イメージ（寸法未確認）']);
+    expect(svg).not.toContain('figure-dimension-badge');
+    expect(svg).not.toContain('縮尺は正確ではありません');
     expect(svg).not.toContain('figure-scale');
   });
-  it('一部確認の図: 「一部の寸法は未確認」と入り、根拠は出すが、縮尺は入らない', () => {
+  it('一部確認の図: 「※ 一部の寸法は未確認」と入り、根拠は出すが、縮尺は入らない', () => {
     const l = rich();
     const svg = render({ ...l, finish: { ...l.finish!, dimension: 'partial', dimensionNote: '間口のみ確認' } });
-    expect(texts(svg)).toContain('一部の寸法は未確認');
     // 注意が先、根拠が後（根拠が長くても、注意が後ろへ押し出されない）
-    expect(texts(svg)).toContain('寸法：一部確認／未確認の箇所があります。縮尺は参考です（間口のみ確認）');
+    expect(texts(svg).filter((t) => t.includes('未確認'))).toEqual(['※ 一部の寸法は未確認（間口のみ確認）']);
     expect(svg).not.toContain('figure-scale');
-    expect(svg).not.toContain('配置イメージ・寸法未確認');
+    expect(svg).not.toContain('配置イメージ');
   });
   it('確認済みの図だけ、縮尺（スケールバー）が入る。「未確認」の表示は消える', () => {
     const l = rich();
@@ -107,7 +121,10 @@ describe('提出用の体裁', () => {
   });
   it('寸法の確認状況の文', () => {
     expect(dimensionText({ dimension: 'confirmed', dimensionNote: '' })).toBe('寸法：確認済み');
-    expect(dimensionText({ dimension: 'unconfirmed', dimensionNote: '' })).toContain('縮尺は正確ではありません');
+    expect(dimensionText({ dimension: 'confirmed', dimensionNote: '12/2 区画図' })).toBe('寸法：確認済み（12/2 区画図）');
+    expect(dimensionText({ dimension: 'partial', dimensionNote: '間口のみ' })).toBe('※ 一部の寸法は未確認（間口のみ）');
+    // 未確認の間は、根拠を出さない（確認していないので）
+    expect(dimensionText({ dimension: 'unconfirmed', dimensionNote: '区画図' })).toBe('※ 配置イメージ（寸法未確認）');
   });
   it('制作表記が入る。空にすれば入らない', () => {
     const l = rich();
@@ -115,31 +132,76 @@ describe('提出用の体裁', () => {
     const none = render({ ...l, finish: { ...l.finish!, credit: '  ' } });
     expect(none).not.toContain('figure-credit');
   });
-  it('凡例には、図で使っているものだけが、決まった言葉で入る', () => {
-    const svg = render(rich());
+  it('凡例は、初めは出さない（Version 6.6）。出すと決めた図には、図で使っているものだけが、決まった言葉で入る', () => {
+    expect(render(rich())).not.toContain('figure-legend');
+    // それまでに作ったレイアウト（凡例を「入れる」で保存してあるもの）も、同じ（出すと決めるまで、出さない）
+    expect(render({ ...rich(), finish: { ...defaultFinish(), legend: true } })).not.toContain('figure-legend');
+    const svg = render(full(rich()));
     const legend = /data-testid="figure-legend">(.*?)<\/g><\/g>/s.exec(svg)![1];
     expect(texts(legend)).toEqual(['凡例', 'テーブル', '参加者席', '椅子（商談・待合など）', '展示台・花材バー', 'バナー・POP', '通路', '入口', '参加者の動線', '柱', '電源', '設置不可']);
-    expect(render({ ...rich(), finish: { ...defaultFinish(), legend: false } })).not.toContain('figure-legend');
-    expect(render(withFinish(emptyLayout()))).not.toContain('figure-legend');           // 何も置いていなければ、凡例の枠も出さない
+    expect(render(full(withFinish(emptyLayout())))).not.toContain('figure-legend');     // 何も置いていなければ、凡例の枠も出さない
   });
-  it('会場名・案件名・会期・未確認事項は、体裁ありでも入る', () => {
+  it('会場名・案件名・会期・作成日は、体裁ありでも入る。未確認事項は、初めは出さない（出すと決めた図にだけ、入る）', () => {
     const svg = render(rich(), { version: 2, stamp: '作成日 2026-12-01' });
-    expect(texts(svg)).toEqual(expect.arrayContaining([
-      '冬のワークショップ｜北街モール（中央広場） イベント配置図 V2', '未確認事項（要確認）', '・区画の寸法', '・電源の位置', '作成日 2026-12-01',
-    ]));
-    expect(texts(svg)).toContain('会期 2027/3/9(火)〜3/12(金)');
+    expect(texts(svg)).toEqual(expect.arrayContaining(['冬のワークショップ｜北街モール（中央広場） イベント配置図 V2', '会期 2027/3/9(火)〜3/12(金)', '作成日 2026-12-01']));
+    expect(svg).not.toContain('未確認事項（要確認）');
+    expect(svg).not.toContain('区画の寸法');
+    const shown = render(full(rich()), { version: 2, stamp: '作成日 2026-12-01' });
+    expect(texts(shown)).toEqual(expect.arrayContaining(['未確認事項（要確認）', '・区画の寸法', '・電源の位置']));
   });
-  it('雛形の編集では、寸法の確認状況だけが入る（凡例・制作表記は入らない）', () => {
-    const svg = render(rich(), {}, { mode: 'template' });
-    expect(texts(svg)).toContain('配置イメージ・寸法未確認');
+  it('雛形の編集では、寸法の確認状況だけが入る（凡例・制作表記は入らない）。未確認事項は、雛形では、いつも出る（確認用の図）', () => {
+    const svg = render(full(rich()), {}, { mode: 'template' });
+    expect(texts(svg)).toContain('※ 配置イメージ（寸法未確認）');
     expect(svg).not.toContain('figure-legend');
     expect(svg).not.toContain('figure-credit');
+    expect(texts(render(rich(), {}, { mode: 'template' }))).toEqual(expect.arrayContaining(['未確認事項（要確認）', '・区画の寸法']));
+  });
+});
+
+describe('図に出す項目（Version 6.6）: 出さない項目のぶんの余白は取らず、図面を、そのぶん大きく出す', () => {
+  const hide = (l: Layout, ...off: Parameters<typeof setShow>[1][]): Layout => ({ ...l, finish: off.reduce((f, p) => setShow(f, p, false), l.finish!) });
+  const height = (l: Layout, props: Record<string, unknown> = { version: 1, stamp: '作成日 2026-12-01' }) => viewBox(render(l, props))[3];
+  it('タイトル・会期・制作表記・作成日・版番号は、1 つずつ、出す・出さないを選べる', () => {
+    const base = render(rich(), { version: 3, stamp: '作成日 2026-12-01' });
+    for (const id of ['figure-title', 'figure-period', 'figure-credit', 'figure-stamp']) expect(base).toContain(id);
+    expect(texts(base)).toContain('冬のワークショップ｜北街モール（中央広場） イベント配置図 V3');
+    const at = (...off: Parameters<typeof setShow>[1][]) => render(hide(rich(), ...off), { version: 3, stamp: '作成日 2026-12-01' });
+    expect(at('title')).not.toContain('figure-title');
+    expect(at('title')).toContain('figure-period');
+    expect(at('period')).not.toContain('figure-period');
+    expect(at('credit')).not.toContain('figure-credit');
+    expect(at('date')).not.toContain('figure-stamp');
+    expect(at('date')).not.toContain('作成日');
+    // 版番号だけを外す: タイトルは残り、「V3」が付かない
+    expect(texts(at('version'))).toContain('冬のワークショップ｜北街モール（中央広場） イベント配置図');
+    expect(at('version')).not.toContain('イベント配置図 V3');
+  });
+  it('出さない項目のぶんだけ、図の全体（用紙に収める枠）が、低くなる＝図面が、大きく出る。図面そのものの大きさ（幅・高さ）は、変わらない', () => {
+    const l = rich();
+    const all = height(full(l)), std = height(l);
+    expect(std).toBeLessThan(all);                                                         // 凡例・未確認事項を出さないぶん
+    const noHead = height(hide(l, 'title', 'period'));
+    expect(noHead).toBeLessThan(std);
+    const bare = hide(l, 'title', 'period', 'credit', 'date', 'version');
+    const min = height(bare);
+    expect(min).toBeLessThan(noHead);
+    // 何も出さない図: 図面の上に、わずかな余白（8）。下は、寸法の注意書きの 1 行だけ
+    const [x, top, w, h] = viewBox(render(bare, { version: 1, stamp: '作成日 2026-12-01' }));
+    expect([x, top, w]).toEqual([0, -8, l.width]);
+    expect(h - l.height).toBeLessThan(70);
+    const box = figureBox(figureModel(bare, parts, CTX));
+    expect([box.x, box.y, box.w, box.h]).toEqual([x, top, w, h]);
+  });
+  it('出す・出さないは、案件の図だけ。雛形の図（確認用）は、これまでどおり', () => {
+    const bare = hide(rich(), 'title', 'period', 'credit', 'date', 'version');
+    const svg = render(bare, {}, { mode: 'template' });
+    expect(texts(svg)).toContain('北街モール（中央広場） 雛形');
   });
 });
 
 describe('体裁ありの図の枠と文字の大きさ', () => {
   it('凡例・未確認事項・いちばん下の行のぶんだけ、図が縦に伸びる。どの文字も、図の中に収まる', () => {
-    for (const l of [rich(), rich(2880, 1800), { ...rich(600, 500), notes: Array.from({ length: 12 }, (_, i) => `確認事項その${i + 1}`).join('\n') }]) {
+    for (const l of [full(rich()), full(rich(2880, 1800)), { ...full(rich(600, 500)), notes: Array.from({ length: 12 }, (_, i) => `確認事項その${i + 1}`).join('\n') }, rich()]) {
       const svg = render(l, { version: 1, stamp: '作成日 2026-12-01' });
       const [x, top, w, h] = viewBox(svg);
       expect([x, w]).toEqual([0, l.width]);
@@ -154,12 +216,12 @@ describe('体裁ありの図の枠と文字の大きさ', () => {
   it('大きな図面では、タイトル・凡例・未確認事項の文字を、図面の幅に合わせて大きくする（印刷したときに読める大きさを保つ）', () => {
     expect(figureScale({ width: 1440, finish: undefined })).toBe(1);
     expect(figureScale({ width: 2880, finish: undefined })).toBe(1);                 // 体裁なしは、従来どおり
-    const f = { legend: [], credit: '', dimension: 'unconfirmed' as const, dimensionNote: '' };
+    const f = { style: 2 as const, legend: [], credit: '', dimension: 'unconfirmed' as const, dimensionNote: '' };
     expect([900, 1440, 2160, 2880].map((width) => figureScale({ width, finish: f }))).toEqual([1, 1, 1.5, 2]);
-    const big = render(rich(2880, 1800));
+    const big = render(full(rich(2880, 1800)));
     expect(fontOf(big, '凡例')).toBe(30);
     expect(fontOf(big, '・区画の寸法')).toBe(32);
-    expect(fontOf(render(rich()), '凡例')).toBe(15);
+    expect(fontOf(render(full(rich())), '凡例')).toBe(15);
   });
   it('図の中の文字（グループ名・入口の名前・テーブルの番号）も、同じ倍率で大きくする。体裁なしは、従来の大きさのまま', () => {
     const big = render(rich(2880, 1800));
@@ -178,7 +240,7 @@ describe('体裁ありの図の枠と文字の大きさ', () => {
     expect(size).toBeLessThan(36);
     expect(size * (12 * 4 + 22)).toBeLessThanOrEqual(1440);
   });
-  it('幅の狭い図・長い根拠・長い制作表記でも、「寸法未確認」の表示・寸法の確認状況・制作表記・スケールバーが、図の外にはみ出さない', () => {
+  it('幅の狭い図・長い根拠・長い制作表記でも、寸法の確認状況（未確認の注意書き）・制作表記・スケールバーが、図の外にはみ出さない', () => {
     // 文字幅の概算（全角 1・半角 0.58）。実際の字形での確認は、e2e/verify.mjs の F13
     const units = (t: string) => [...t].reduce((s, ch) => s + (ch.charCodeAt(0) < 0x2000 ? 0.58 : 1), 0);
     const num = (tag: string, name: string) => Number(new RegExp(` ${name}="(-?[\\d.]+)"`).exec(tag)![1]);
@@ -204,14 +266,9 @@ describe('体裁ありの図の枠と文字の大きさ', () => {
           const cr = /<text[^>]*data-testid="figure-credit"[^>]*>([^<]*)<\/text>/.exec(svg);
           expect(!!cr).toBe(credit !== '');
           if (cr) expect(num(cr[0], 'x') - units(cr[1]) * num(cr[0], 'font-size')).toBeGreaterThanOrEqual(0);
-          const badge = /data-testid="figure-dimension-badge"><rect([^>]*)><\/rect><text([^>]*)>([^<]*)<\/text>/.exec(svg);
-          expect(!!badge).toBe(dimension !== 'confirmed');
-          if (badge) {
-            const x = num(badge[1], 'x'), w = num(badge[1], 'width');
-            expect(x).toBeGreaterThanOrEqual(0);
-            expect(x + w).toBeLessThanOrEqual(W);
-            expect(units(badge[3]) * num(badge[2], 'font-size')).toBeLessThanOrEqual(w);              // 文字が、枠の中に収まる
-          }
+          // タイトルの下の枠（「配置イメージ・寸法未確認」）は、Version 6.6 で無くした（注意書きは、図の下の 1 行だけ）
+          expect(svg).not.toContain('figure-dimension-badge');
+          expect(dim[1].startsWith(dimension === 'confirmed' ? '寸法：確認済み' : dimension === 'partial' ? '※ 一部の寸法は未確認' : '※ 配置イメージ（寸法未確認）')).toBe(true);
           const bar = /data-testid="figure-scale"[^>]*><rect([^>]*)><\/rect><rect([^>]*)>/.exec(svg);
           expect(!!bar).toBe(dimension === 'confirmed');
           if (bar) expect(num(bar[2], 'x') + num(bar[2], 'width')).toBeLessThanOrEqual(W);
@@ -221,7 +278,7 @@ describe('体裁ありの図の枠と文字の大きさ', () => {
     }
     expect(checked).toBe(6 * 3 * 3);
     // ふつうの幅・ふつうの長さでは、縮めない（読みやすい大きさのまま）
-    expect(fitSize('配置イメージ・寸法未確認', 1440 - 56, 17)).toBe(17);
+    expect(fitSize('※ 配置イメージ（寸法未確認）', 1440 - 40, 15)).toBe(15);
     expect(fitSize('あ'.repeat(100), 500, 15)).toBeCloseTo(4.7, 1);
     expect(fitSize('', 500, 15)).toBe(15);
     expect(fitSize('あ', -10, 15)).toBe(0);
@@ -229,7 +286,7 @@ describe('体裁ありの図の枠と文字の大きさ', () => {
   it('幅の狭い図でも、凡例の項目が、図の外にはみ出さない（いちばん長い項目が 1 行に入らないときは、凡例の全体を小さくする）', () => {
     const units = (t: string) => [...t].reduce((s, ch) => s + (ch.charCodeAt(0) < 0x2000 ? 0.58 : 1), 0);
     for (const W of [100, 160, 240, 300, 600, 1440, 2880]) {
-      const l = { ...rich(), width: W };                                   // 凡例の項目が、すべて出るレイアウト
+      const l = { ...full(rich()), width: W };                             // 凡例の項目が、すべて出るレイアウト
       const svg = render(l);
       const k = Math.max(1, W / 1440);
       const legend = /data-testid="figure-legend">(.*?)<\/g><\/g>/s.exec(svg)![1];
@@ -248,18 +305,18 @@ describe('体裁ありの図の枠と文字の大きさ', () => {
       else expect(item).toBeLessThan(14);
     }
   });
-  it('確認の根拠が長いときは、根拠だけを次の行に分ける。注意の文（未確認の箇所があります…）は、元の大きさのまま', () => {
+  it('確認の根拠が長いときは、根拠だけを次の行に分ける。注意の文（一部の寸法は未確認）は、元の大きさのまま', () => {
     const size = (svg: string, id: string) => Number(new RegExp(`<text[^>]* font-size="([\\d.]+)"[^>]*data-testid="${id}"`).exec(svg)?.[1]);
     const text = (svg: string, id: string) => new RegExp(`data-testid="${id}"[^>]*>([^<]*)</text>`).exec(svg)?.[1];
-    const long = '確認の根拠'.repeat(16);
+    const long = '確認の根拠'.repeat(20);                                               // 注意の文と続けては、1 行に入らない長さ
     const at = (dimension: 'partial' | 'confirmed', note: string, w = 1440) => render({ ...withFinish(emptyLayout(w, 900)), finish: { ...defaultFinish(), dimension, dimensionNote: note } });
     // 短い根拠: 1 行に続けて書く
     const short = at('partial', '間口のみ確認');
-    expect(text(short, 'figure-dimension')).toBe('寸法：一部確認／未確認の箇所があります。縮尺は参考です（間口のみ確認）');
+    expect(text(short, 'figure-dimension')).toBe('※ 一部の寸法は未確認（間口のみ確認）');
     expect(short).not.toContain('figure-dimension-note');
     // 長い根拠: 注意の文は 15（元の大きさ）のまま。根拠は、次の行に、幅に収まる大きさで
     const split = at('partial', long);
-    expect(text(split, 'figure-dimension')).toBe('寸法：一部確認／未確認の箇所があります。縮尺は参考です');
+    expect(text(split, 'figure-dimension')).toBe('※ 一部の寸法は未確認');
     expect(size(split, 'figure-dimension')).toBe(15);
     expect(text(split, 'figure-dimension-note')).toBe(`（${long}）`);
     expect(size(split, 'figure-dimension-note')).toBeLessThanOrEqual(15);
@@ -277,7 +334,7 @@ describe('体裁ありの図の枠と文字の大きさ', () => {
     const units = (t: string) => [...t].reduce((s, ch) => s + (ch.charCodeAt(0) < 0x2000 ? 0.58 : 1), 0);
     const long = '区画の形状と寸法'.repeat(12);                                             // 96 文字
     for (const W of [600, 1440, 2880]) {
-      const svg = render({ ...withFinish(emptyLayout(W, 600)), notes: `電源の位置\n${long}` });
+      const svg = render(full({ ...withFinish(emptyLayout(W, 600)), notes: `電源の位置\n${long}` }));
       const k = Math.max(1, W / 1440);
       const line = (t: string) => new RegExp(`<text x="([\\d.]+)"[^>]* font-size="([\\d.]+)"[^>]*>・${t}</text>`).exec(svg)!.slice(1).map(Number);
       expect(line('電源の位置')[1]).toBe(16 * k);
@@ -299,8 +356,11 @@ describe('体裁ありの図の枠と文字の大きさ', () => {
   });
   it('幅の狭い図では、寸法の確認状況と制作表記を 2 行に分ける（重ならない）', () => {
     const y = (svg: string, id: string) => Number(new RegExp(`<text[^>]* y="([\\d.]+)"[^>]*data-testid="${id}"`).exec(svg)![1]);
-    const narrow = render(withFinish(emptyLayout(600, 500)));
+    // 注意書きが短くなったので（Version 6.6）、幅 600 では、1 行に並ぶ。もっと狭い図で、2 行に分かれる
+    const narrow = render(withFinish(emptyLayout(400, 500)));
     expect(y(narrow, 'figure-credit')).toBeGreaterThan(y(narrow, 'figure-dimension'));
+    const mid = render(withFinish(emptyLayout(600, 500)));
+    expect(y(mid, 'figure-credit')).toBe(y(mid, 'figure-dimension'));
     const wide = render(withFinish(emptyLayout(1440, 900)));
     expect(y(wide, 'figure-credit')).toBe(y(wide, 'figure-dimension'));
   });
@@ -362,8 +422,8 @@ describe('約束 2: 図に内部情報が入らない', () => {
     n = 0;
     const base = sampleData();
     const src = base.projects[1];
-    // 図に出るもの（そのまま残す）: 配置（位置・向き・表示名）・周辺環境・注記・未確認事項・体裁
-    let layout: Layout = { ...rich(), items: [], groups: [] };
+    // 図に出るもの（そのまま残す）: 配置（位置・向き・表示名）・周辺環境・注記・未確認事項・体裁（凡例・未確認事項も、出す）
+    let layout: Layout = { ...full(rich()), items: [], groups: [] };
     layout = addComposite(layout, defaultComposites()[0], parts);
     for (const p of parts) layout = addPart(layout, p);
     layout = updateItem(layout, layout.items[0].id, { label: '受付' });
@@ -460,6 +520,32 @@ describe('約束 2: 図に内部情報が入らない', () => {
     const svg = renderToStaticMarkup(createElement(LayoutSvg, { model: figureModel(project.layout, data.partTypes, CTX), version: 1 }));
     expect([...svg.matchAll(/ id="([^"]+)"/g)].map((m) => m[1])).toEqual(['kkl-hatch']);          // 斜線の定義だけ
     expect([...new Set([...svg.matchAll(/ (data-[a-z-]+)=/g)].map((m) => m[1]))].sort()).toEqual(['data-testid']);
-    expect([...new Set([...svg.matchAll(/ data-testid="([^"]+)"/g)].map((m) => m[1]))].sort()).toEqual(['figure-credit', 'figure-dimension', 'figure-dimension-badge', 'figure-legend', 'figure-period']);
+    expect([...new Set([...svg.matchAll(/ data-testid="([^"]+)"/g)].map((m) => m[1]))].sort()).toEqual(['figure-credit', 'figure-dimension', 'figure-legend', 'figure-period', 'figure-title']);
+  });
+  it('図形・テキスト・画像（フリーパーツ）を置いた図でも、同じ。足すのは、種別（data-free）と、画像の置き方（data-img。位置・大きさ・傾き・反転だけ）', () => {
+    const { data, project } = poisoned();
+    let layout = project.layout;
+    const put = (kind: EnvKind, patch: Record<string, unknown>) => {
+      const before = new Set(layout.env.map((e) => e.id));
+      layout = addEnv(layout, kind);
+      layout = updateEnv(layout, layout.env.find((e) => !before.has(e.id))!.id, patch);
+    };
+    put('rect', { x: 300, y: 300, w: 200, h: 100, label: '受付台' });
+    put('arrow', { x: 300, y: 450, w: 300, h: 40, label: '' });
+    put('label', { x: 600, y: 300, w: 300, h: 60, label: 'ご案内' });
+    put('image', { x: 700, y: 500, w: 200, h: 100, img: 'img-1', label: '社内用の画像の名前' });
+    layout = { ...layout, env: layout.env.map((e) => (e.kind === 'rect' || e.kind === 'arrow' || e.kind === 'label' || e.kind === 'image' ? { ...e, id: poison(e.id) } : e)) };
+    const src = 'data:image/png;base64,AAAA';
+    const svg = renderToStaticMarkup(createElement(LayoutSvg, { model: figureModel(layout, data.partTypes, CTX), version: 1, images: { 'img-1': { src } } }));
+    expect(svg.match(LEAK)).toBeNull();
+    expect(svg).not.toContain('社内用の画像の名前');                                        // 画像の名称は、図に出ない
+    expect(svg).not.toContain('img-1');                                                    // 画像の番号も、図に出ない
+    expect(svg).toContain('>ご案内</tspan>');
+    expect(svg).toContain('>受付台</tspan>');
+    expect([...svg.matchAll(/ id="([^"]+)"/g)].map((m) => m[1])).toEqual(['kkl-hatch']);
+    expect([...new Set([...svg.matchAll(/ (data-[a-z-]+)=/g)].map((m) => m[1]))].sort()).toEqual(['data-free', 'data-img', 'data-testid']);
+    expect([...new Set([...svg.matchAll(/ data-free="([^"]+)"/g)].map((m) => m[1]))].sort()).toEqual(['arrow', 'image', 'label', 'rect']);
+    const img = /data-img="([^"]+)"/.exec(svg)![1].replace(/&quot;/g, '"');
+    expect(JSON.parse(img)).toEqual({ x: 700, y: 500, w: 200, h: 100, angle: 0, flipX: false, flipY: false });
   });
 });

@@ -3,6 +3,7 @@
 // 日本語フォントを PDF に埋め込む必要がなく、追加ライブラリなしでダウンロードできる。
 // （文字は画像になるため PDF 上でテキスト選択はできない。docs/作業ログ.md 判断 D-06 参照）
 
+import { PaperDir } from '../types';
 import { downloadBlob } from './download';
 
 const enc = new TextEncoder();
@@ -117,12 +118,90 @@ export function parseBgPlacement(raw: string | null): BgPlacement | null {
   }
 }
 
+/** レイアウトに置いた画像（フリーパーツの「画像」）の置き方。図（SVG）の、画像のパーツの要素が、data-img に持っている（components/LayoutSvg.tsx） */
+interface ImgPlacement { x: number; y: number; w: number; h: number; angle: number; flipX: boolean; flipY: boolean }
+export function parseImgPlacement(raw: string | null): ImgPlacement | null {
+  try {
+    const v = JSON.parse(raw ?? '') as Record<string, unknown>;
+    const n = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
+    if (!n(v.x) || !n(v.y) || !n(v.w) || !n(v.h) || !n(v.angle) || v.w <= 0 || v.h <= 0) return null;
+    return { x: v.x, y: v.y, w: v.w, h: v.h, angle: v.angle, flipX: v.flipX === true, flipY: v.flipY === true };
+  } catch {
+    return null;
+  }
+}
+
+/** 図から外した層: 図の一部（SVG）か、画像のパーツ */
+type UpperLayer = { svg: SVGSVGElement } | { image: Element };
+
+/**
+ * 図（SVG）から、画像のパーツと、それより上に重なるものを外して、下から順の層にして返す（重なりの順は、そのまま）。
+ * 画像のパーツは、図の直下の要素（LayoutSvg）。渡した図には、最初の画像のパーツより下のものだけが残る（定義〔defs。斜線の模様など〕は、残したうえで、どの層にも写す）。
+ * 画像のパーツが無ければ、図には手を付けず、空を返す（これまでと同じ出力）
+ */
+export function liftImages(svg: SVGSVGElement): UpperLayer[] {
+  const kids = Array.from(svg.children);
+  const first = kids.findIndex((el) => el.hasAttribute('data-img'));
+  if (first < 0) return [];
+  const defs = kids.filter((el) => el.tagName.toLowerCase() === 'defs');
+  const out: UpperLayer[] = [];
+  let part: Element[] = [];
+  const flush = () => {
+    if (part.length === 0) return;
+    const layer = svg.cloneNode(false) as SVGSVGElement;
+    for (const d of defs) layer.appendChild(d.cloneNode(true));
+    for (const el of part) layer.appendChild(el);          // 図から外して、層へ移す
+    out.push({ svg: layer });
+    part = [];
+  };
+  for (const el of kids.slice(first)) {
+    if (defs.includes(el)) continue;
+    if (el.hasAttribute('data-img')) { flush(); el.remove(); out.push({ image: el }); }
+    else part.push(el);
+  }
+  flush();
+  return out;
+}
+
 const loadImage = (src: string, message: string): Promise<HTMLImageElement> => new Promise((res, rej) => {
   const img = new Image();
   img.onload = () => res(img);
   img.onerror = () => rej(new Error(message));
   img.src = src;
 });
+
+/** 図から外した層（liftImages）を、下から順に、キャンバスへ重ねる。at は、キャンバスの上の、図の位置（余白・大きさ）と、図の枠（図面の座標） */
+async function drawUpper(
+  ctx: CanvasRenderingContext2D, layers: UpperLayer[], at: { pad: number; w: number; h: number; box: { x: number; y: number; w: number; h: number } },
+): Promise<void> {
+  const { pad, w, h, box } = at;
+  for (const layer of layers) {
+    if ('svg' in layer) {
+      const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(layer.svg)], { type: 'image/svg+xml' }));
+      try {
+        ctx.drawImage(await loadImage(url, '配置図の画像化に失敗しました'), pad, pad, w, h);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      continue;
+    }
+    const p = parseImgPlacement(layer.image.getAttribute('data-img'));
+    const src = layer.image.querySelector('image')?.getAttribute('href') ?? '';
+    if (!p || !src.startsWith('data:image/')) continue;
+    const pic = await loadImage(src, '図に置いた画像を読み込めませんでした。その画像を、置き直すか、削除してから、もう一度お試しください。');
+    // 図面の座標のまま描けるように、キャンバスを、図の枠に合わせる。傾き・反転は、枠の中心を軸に
+    ctx.save();
+    ctx.translate(pad, pad);
+    ctx.scale(w / box.w, h / box.h);
+    ctx.translate(-box.x, -box.y);
+    ctx.translate(p.x + p.w / 2, p.y + p.h / 2);
+    ctx.rotate((p.angle * Math.PI) / 180);
+    ctx.scale(p.flipX ? -1 : 1, p.flipY ? -1 : 1);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(pic, -p.w / 2, -p.h / 2, p.w, p.h);
+    ctx.restore();
+  }
+}
 
 /** SVG 要素を画像にする（ブラウザ専用）。画面と同じ SVG から、編集用の表示を除いて描く */
 async function drawSvg(svg: SVGSVGElement, o: DrawOptions): Promise<{ blob: Blob; w: number; h: number }> {
@@ -154,6 +233,10 @@ async function drawSvg(svg: SVGSVGElement, o: DrawOptions): Promise<{ blob: Blob
   clone.setAttribute('viewBox', `${box.x} ${box.y} ${box.w} ${box.h}`);
   clone.setAttribute('width', String(w));
   clone.setAttribute('height', String(h));
+  // レイアウトに置いた画像（フリーパーツ）も、会場図と同じ理由で、図（SVG）とは別に、キャンバスへ描く。
+  // 重なりの順を保つために、最初の画像より上にあるものを、図から外して、層に分ける（図には、いちばん下の層だけが残る）。
+  // 図を描いたあとで、外した層を、下から順に「画像 → 図の一部 → 画像 …」と重ねる（画像が無ければ、図そのもの 1 つ。これまでと同じ出力）
+  const upper = liftImages(clone);
   const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml' }));
   try {
     const img = await loadImage(url, '配置図の画像化に失敗しました');
@@ -183,6 +266,7 @@ async function drawSvg(svg: SVGSVGElement, o: DrawOptions): Promise<{ blob: Blob
       ctx.restore();
     }
     ctx.drawImage(img, pad, pad, w, h);
+    await drawUpper(ctx, upper, { pad, w, h, box });
     const blob = await new Promise<Blob>((res, rej) =>
       canvas.toBlob((b) => (b ? res(b) : rej(new Error('画像への変換に失敗しました'))), o.type, o.type === 'image/jpeg' ? 0.93 : undefined));
     return { blob, w: total.w, h: total.h };
@@ -202,11 +286,18 @@ export async function svgToPng(svg: SVGSVGElement, pixelWidth = 3000): Promise<{
   return drawSvg(svg, { type: 'image/png', pixelWidth, padRatio: 0.02, background: FIGURE_BG });
 }
 
-/** PDF を作って保存する。作ったファイルを返す（共有に使う） */
-export async function downloadSvgAsPdf(svg: SVGSVGElement, fileName: string): Promise<Blob> {
+/**
+ * PDF のページの大きさ（pt）。用紙の向き（A4 縦・横）を決めてあれば、その向き。決めていなければ、図が横長なら A4 横、縦長なら A4 縦
+ */
+export function pdfPage(w: number, h: number, paper?: PaperDir): [number, number] {
+  const landscape = paper ? paper === 'landscape' : w >= h;
+  return landscape ? [841.89, 595.28] : [595.28, 841.89];
+}
+
+/** PDF を作って保存する。作ったファイルを返す（共有に使う）。paper は、用紙の向き（決めていなければ、図の形に合わせる） */
+export async function downloadSvgAsPdf(svg: SVGSVGElement, fileName: string, paper?: PaperDir): Promise<Blob> {
   const { bytes, w, h } = await svgToJpeg(svg);
-  // 図が横長なら A4 横、縦長なら A4 縦
-  const [pw, ph] = w >= h ? [841.89, 595.28] : [595.28, 841.89];
+  const [pw, ph] = pdfPage(w, h, paper);
   const pdf = buildImagePdf(bytes, w, h, pw, ph);
   const blob = new Blob([pdf as BlobPart], { type: 'application/pdf' });
   downloadBlob(blob, fileName);

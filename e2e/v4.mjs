@@ -2166,14 +2166,14 @@ add('R1', '層を切り替えずに、図の上の備品も、周辺環境（店
   ok((await bar(page).locator('[data-testid="selbar-name"]').innerText()).includes('周辺店舗'), '下の帯に、選んだものの種類が出る');
   eq(await layerOn(page), 'パーツ配置', '周辺環境を選んでも、層は、「パーツ配置」のまま');
   eq(await page.locator('[data-testid="resize-handle"]').count(), 1, '選んだ周辺環境には、大きさを変える ● が出る');
-  // (2) 続けて、備品（商談席 1）に触れる → 備品が選ばれる（● は、出ない。大きさは、パーツマスタの寸法）
+  // (2) 続けて、備品（商談席 1）に触れる → 備品が選ばれる（Version 6.6 から、備品にも ● が出る: 1 台ごとに、大きさを変えられる。U1）
   const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
   const labelAt = async () => { const b = await label.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
   const tapLabel = async () => { const q = await labelAt(); await page.touchscreen.tap(q.x, q.y); await sleep(200); };
   await tapLabel();
   await selPanel(page).locator('[data-testid="nudge"]').waitFor();
   const seat = await posOf(page);
-  eq(await page.locator('[data-testid="resize-handle"]').count(), 0, '備品には、● は出ない');
+  eq(await page.locator('[data-testid="resize-handle"]').count(), 1, '1 台だけ選んだ備品にも、大きさを変える ● が出る');
   // (3) 備品を選んだまま、会場区画の、何も置いていない所に触れる → 選択が外れるだけ（会場区画は、選ばれない。「これを選ぶ」も、まだ出ない）
   const booth = l.env.find((e) => e.kind === 'booth');
   const free = await freeCmIn(page, booth);
@@ -2648,6 +2648,412 @@ async function bgInImage(page, withBg, base, type, bg, size, pad, tol, same = fa
 }
 const showBad = (r) => `比べた点 ${r.free}・合わない点 ${r.bad.length}${r.bad.length ? ` 例 ${JSON.stringify(r.bad.slice(0, 2))}` : ''}`;
 
+// ══ Version 6.6: レイアウトの自由度（1 台ごとの大きさ・反転・文字の向きと大きさ・図形とテキスト・画像・案件名と会期・出力の項目と用紙の向き） ══
+/** 選んだものの ●（大きさ・線の端を変えるつまみ）の中心（画面上の位置）。ほかのものに隠れていないことも確かめる */
+async function gripAt(page) {
+  const b = await page.locator('[data-testid="resize-handle"] circle').last().boundingBox();
+  const at = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest('[data-testid="resize-handle"]'), [at.x, at.y]), '前提: ● が、ほかのものに隠れていない');
+  return at;
+}
+const cmPerPx = async (page) => (await vbOf(page))[2] / (await figure(page).boundingBox()).width;
+/** 図の中の文字（内容が text のもの）の、紙の上での向き（度。時計回り。0 = 横書き）と、文字の大きさ（図面上の大きさ） */
+const textOnPage = (page, text) => page.evaluate((t) => {
+  const el = [...document.querySelectorAll('svg.layout-svg text')].filter((e) => e.textContent === t).pop();
+  if (!el) return null;
+  const m = el.getScreenCTM();
+  return { angle: (Math.round((Math.atan2(m.b, m.a) * 180) / Math.PI) + 360) % 360, size: Number(el.getAttribute('font-size') ?? el.querySelector('tspan')?.getAttribute('font-size')) };
+}, text);
+/** 置いたグループ（items の最後の n 台）の並び: 左上を 0,0 にした [dx, dy, rot]（左上から順） */
+const shapeOf = (items) => {
+  const x0 = Math.min(...items.map((i) => i.x)), y0 = Math.min(...items.map((i) => i.y));
+  return items.map((i) => [i.x - x0, i.y - y0, i.rot]).sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+};
+const L_SHAPE = [[0, 0, 0], [150, 0, 0], [0, 60, 90]];
+const L_MIRROR = [[0, 0, 0], [150, 0, 0], [240, 60, 90]];
+
+add('V1', '置いた備品 1 台だけ、幅・奥行を変えられる（数値と、● をなぞる操作）。パーツマスタ・ほかの備品・備品の数・収支は、変わらない。複製は、変えた大きさを引き継ぐ。「マスタの寸法に戻す」で戻る。再読み込みしても、残る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const t = await touches(page);
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-table"]'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  eq((await posOf(page)).slice(2), [150, 60], '前提: 足したテーブルの大きさ（パーツマスタの寸法）');
+  const d0 = await appData(page), l0 = await openLayout(page);
+  const n0 = await countOf(page, 'pt-table'), profit0 = await headProfit(page);
+  const id = l0.items[l0.items.length - 1].id;
+  const me = async () => (await openLayout(page)).items.find((i) => i.id === id);
+  const others = (l) => l.items.filter((i) => i.id !== id);
+  // (1) 数値で、幅だけを変える: その 1 台だけが、自分の寸法を持つ（変えた辺だけ）
+  await typeNum(page, 'item-w', '177');
+  const it1 = await until(me, (i) => i.w === 177);
+  eq([it1.w, it1.h], [177, undefined], '変えた辺（幅）だけを、この 1 台に持つ（奥行は、マスタのまま）');
+  eq((await posOf(page)).slice(2), [177, 60], '「選択中」の欄の大きさ');
+  ok((await tid(page, 'item-dim').innerText()).includes('この 1 台の寸法'), '「この 1 台の寸法」と出ない');
+  const d1 = await appData(page);
+  ok(same(d1.partTypes, d0.partTypes), 'パーツマスタが、変わってしまった');
+  ok(same(others(await openLayout(page)), others(l0)), 'ほかの備品が、変わってしまった');
+  eq(await countOf(page, 'pt-table'), n0, '大きさを変えても、備品の数は、変わらない');
+  eq(await headProfit(page), profit0, '大きさを変えても、収支は、変わらない');
+  // (2) ● を、右下へなぞる: 幅・奥行が、指の動きのぶんだけ変わる（左上は、動かない）
+  await showFigure(page);
+  await sleep(250);
+  const k = await cmPerPx(page), p1 = await posOf(page);
+  await t.drag(await gripAt(page), 24, 16);
+  const p2 = await until(() => posOf(page), (p) => p && p[2] !== p1[2] && p[3] !== p1[3]);
+  eq(p2.slice(0, 2), p1.slice(0, 2), '● をなぞっても、左上の位置は、動かない');
+  ok(near(p2[2] - p1[2], 24 * k, 6) && near(p2[3] - p1[3], 16 * k, 6), `大きさの変わった量が、指の動きと合わない（${p2[2] - p1[2]}, ${p2[3] - p1[3]} ／ 期待 ${Math.round(24 * k)}, ${Math.round(16 * k)}）`);
+  const it2 = await until(me, (i) => i.w === p2[2] && i.h === p2[3]);
+  eq([it2.w, it2.h], [p2[2], p2[3]], '保存してある図にも、入っている');
+  ok(same((await appData(page)).partTypes, d0.partTypes), '● をなぞったあと、パーツマスタが、変わってしまった');
+  // (3) 複製は、変えた大きさを引き継ぐ（数は、1 つ増える）
+  await tapBar(page, 'bar-duplicate');
+  const l3 = await until(() => openLayout(page), (l) => l.items.length === l0.items.length + 1);
+  const copy = l3.items[l3.items.length - 1];
+  eq([copy.partTypeId, copy.w, copy.h], ['pt-table', it2.w, it2.h], '複製した備品は、変えた大きさのまま');
+  eq(await countOf(page, 'pt-table'), n0 + 1, '複製で、備品の数は 1 つ増える');
+  // (4) 「マスタの寸法に戻す」: 選んでいる 1 台（複製）だけが、マスタの寸法に戻る
+  const mine = async (l = null) => (l ?? await openLayout(page)).items.find((i) => i.id === copy.id);
+  await tapOn(page, tid(page, 'size-reset'));
+  const c4 = await until(mine, (i) => i.w === undefined && i.h === undefined);
+  eq([c4.w, c4.h], [undefined, undefined], '「マスタの寸法に戻す」で、自分の寸法を持たなくなる');
+  eq((await posOf(page)).slice(2), [150, 60], '戻したあとの大きさ（マスタの寸法）');
+  eq(await tid(page, 'size-reset').count(), 0, 'マスタの寸法のものには、「マスタの寸法に戻す」を出さない');
+  eq([(await me()).w, (await me()).h], [it2.w, it2.h], '元の 1 台は、変えた大きさのまま');
+  // (5) 「元に戻す」1 回で、戻す前の大きさに戻る。再読み込みしても、残る
+  await undoTap(page);
+  eq((await until(mine, (i) => i.w !== undefined)).w, it2.w, '「元に戻す」で、戻す前の大きさに戻る');
+  const before = await openLayout(page);
+  await page.reload();
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  ok(same((await openLayout(page)).items, before.items), '再読み込みで、1 台ごとの大きさが、変わってしまった');
+  eq(await countOf(page, 'pt-table'), n0 + 1, '再読み込みしたあとの、備品の数');
+}, phone);
+
+add('V2', '「L字（逆）」は、L字を鏡に映した形（L字を回しても、同じ形にはならない）。選んだグループ・備品を、左右・上下に反転できる（下の帯。数・収支は、変わらない）。傾けた 1 台は、向きが反転する', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const l0 = await openLayout(page);
+  const last3 = async () => (await openLayout(page)).items.slice(-3);
+  // L字と、L字（逆）を足す
+  await tapOn(page, page.locator('[data-testid="quick-comp-cp-l-a"]'));
+  await until(() => openLayout(page), (l) => l.items.length === l0.items.length + 3);
+  eq(shapeOf(await last3()), L_SHAPE, '「L字」の並び');
+  await tapOn(page, page.locator('[data-testid="quick-comp-cp-l-b"]'));
+  await until(() => openLayout(page), (l) => l.items.length === l0.items.length + 6);
+  eq(shapeOf(await last3()), L_MIRROR, '「L字（逆）」の並び（L字を、左右に映した形）');
+  ok((await selPanel(page).innerText()).includes('グループ: L字（逆）'), '足した L字（逆）が、グループごと選ばれていない');
+  const n0 = await countOf(page, 'pt-table'), profit0 = await headProfit(page);
+  const box = (items) => [Math.min(...items.map((i) => i.x)), Math.min(...items.map((i) => i.y))];
+  const b0 = box(await last3());
+  // 左右反転: L字（逆）が、L字の形になる（外枠の位置は、変わらない）
+  await tapBar(page, 'bar-flip-x');
+  const f1 = await until(last3, (it) => same(shapeOf(it), L_SHAPE));
+  eq(shapeOf(f1), L_SHAPE, '左右反転した L字（逆）は、L字の形になる');
+  eq(box(f1), b0, '反転しても、外枠の位置は、変わらない');
+  // 上下反転: 横 2 台が下・縦 1 台が上に来る
+  await tapBar(page, 'bar-flip-y');
+  const f2 = await until(last3, (it) => !same(shapeOf(it), L_SHAPE));
+  eq(shapeOf(f2), [[0, 0, 90], [0, 150, 0], [150, 150, 0]], '上下反転した L字の並び');
+  eq(box(f2), b0, '上下反転しても、外枠の位置は、変わらない');
+  eq(await countOf(page, 'pt-table'), n0, '反転しても、備品の数は、変わらない');
+  eq(await headProfit(page), profit0, '反転しても、収支は、変わらない');
+  // 「元に戻す」2 回で、L字（逆）の形に戻る
+  await undoTap(page);
+  await undoTap(page);
+  eq(shapeOf(await until(last3, (it) => same(shapeOf(it), L_MIRROR))), L_MIRROR, '「元に戻す」2 回で、反転の前に戻る');
+  // 傾けた 1 台: 左右反転で、傾きが反転する（30° → 150°）。文字の向きも、一緒に反転する（20° → 340°）
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-banner"]'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  const id = (await openLayout(page)).items.slice(-1)[0].id;
+  const me = async () => (await openLayout(page)).items.find((i) => i.id === id);
+  await typeNum(page, 'angle', '30');
+  await until(me, (i) => i.angle === 30);
+  await typeNum(page, 'text-angle', '20');
+  const a0 = await until(me, (i) => i.textAngle === 20);
+  await tapBar(page, 'bar-flip-x');
+  const a1 = await until(me, (i) => i.angle === 150);
+  eq([a1.angle, a1.textAngle, a1.x, a1.y], [150, 340, a0.x, a0.y], '傾けた 1 台の左右反転（傾き・文字の向きが反転。位置は、そのまま）');
+  await tapBar(page, 'bar-flip-x');
+  eq(await until(me, (i) => i.angle === 30), a0, '2 回反転すると、元に戻る');
+}, phone);
+
+add('V3', '文字は、備品の回し方（90° の回転・45° の傾き）に関係なく、横書きのまま・同じ大きさで出る。文字の向き・大きさは、備品ごとに変えられる（備品の向きとは別）。POPパネル（小）にも、名称が出る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const nameBox = () => selPanel(page).locator('label.panel__row', { hasText: '表示名' }).locator('input');
+  // POPパネル（小）: サンプルの図の 2 枚にも、足した 1 枚にも、名称が出る
+  const pops = async () => (await figureTexts(page)).filter((x) => x === 'POP小').length;
+  const p0 = await pops(), nPop = (await openLayout(page)).items.filter((i) => i.partTypeId === 'pt-pop-s').length;
+  ok(nPop > 0 && p0 === nPop, `POPパネル（小）の名称が、図に出ていない（${nPop} 枚に対して ${p0} か所）`);
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-pop-s"]'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  eq(await until(pops, (n) => n === p0 + 1), p0 + 1, '足した POPパネル（小）にも、名称が出る');
+  // テーブルを足して、名前を付ける（図の中で、この 1 台の文字を見分けるため）
+  await tapOn(page, page.locator('[data-testid="quick-part-pt-table"]'));
+  await selPanel(page).locator('[data-testid="nudge"]').waitFor();
+  const id = (await openLayout(page)).items.slice(-1)[0].id;
+  const me = async () => (await openLayout(page)).items.find((i) => i.id === id);
+  await nameBox().fill('試験卓');
+  const s0 = await until(() => textOnPage(page, '試験卓'), (x) => !!x);
+  eq(s0.angle, 0, '前提: 置いたばかりの備品の文字は、横書き');
+  // 90° 回す（下の帯の「回転」）: 文字は、横書きのまま（縦書きに変えない）
+  await tapBar(page, 'bar-rotate');
+  await until(me, (i) => i.rot === 90);
+  const s90 = await textOnPage(page, '試験卓');
+  eq(s90.angle, 0, '90° 回した備品の文字は、横書きのまま');
+  // 文字の大きさを決めてから、45° 傾ける: 文字は、横書きのまま・同じ大きさ
+  await typeNum(page, 'text-size', '24');
+  await until(me, (i) => i.textSize === 24);
+  const z90 = await textOnPage(page, '試験卓');
+  await tapBar(page, 'bar-turn45');
+  await until(me, (i) => i.angle === 45);
+  const z45 = await textOnPage(page, '試験卓');
+  eq([z45.angle, z45.size], [0, z90.size], '45° 傾けても、文字は、横書きのまま・同じ大きさ（回し方で、扱いが変わらない）');
+  ok(z90.size > 0 && z90.size !== s90.size, `文字の大きさを変えても、図の文字が変わらない（${s90.size} → ${z90.size}）`);
+  // 文字の向きだけを変える（備品の向きは、そのまま）
+  await typeNum(page, 'text-angle', '90');
+  const it = await until(me, (i) => i.textAngle === 90);
+  eq([it.rot, it.angle, it.textAngle, it.textSize], [90, 45, 90, 24], '文字の向きを変えても、備品の向き・傾きは、変わらない');
+  eq((await textOnPage(page, '試験卓')).angle, 90, '図の上の文字の向き（紙に対して 90°）');
+  // 備品をまっすぐに戻しても、文字の向きは、決めたまま
+  await typeNum(page, 'angle', '0');
+  await until(me, (i) => i.angle === undefined);
+  eq((await textOnPage(page, '試験卓')).angle, 90, '備品の傾きを戻しても、文字の向きは、決めたまま（備品の向きとは別）');
+  // 「横書き」（文字の向きを 0° に戻す）
+  await tapOn(page, tid(page, 'text-h'));
+  eq((await until(me, (i) => i.textAngle === undefined)).textAngle, undefined, '「横書き」で、文字の向きの指定が消える');
+  eq((await textOnPage(page, '試験卓')).angle, 0, '「横書き」を押したあとの、図の上の文字の向き');
+}, phone);
+
+add('V4', '図形・テキスト（四角形・角丸・円・楕円・三角形・線・矢印・テキスト）を、図に自由に置ける。備品の数・収支には、入らない。名称・色・大きさ・角度・文字の大きさと向きを変えられる。線は、端の ● をなぞって、長さと向きを変えられる。再読み込みしても、残る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const t = await touches(page);
+  const l0 = await openLayout(page);
+  const counts = () => page.locator('[data-testid^="count-"]').allInnerTexts();
+  const c0 = await counts(), profit0 = await headProfit(page);
+  const lastEnv = async () => (await openLayout(page)).env.slice(-1)[0];
+  // 8 種類を、1 つずつ足す: 足したものは、選ばれた状態になる
+  const KINDS = [['rect', 'rect'], ['round', 'round'], ['circle', 'ellipse'], ['ellipse', 'ellipse'], ['triangle', 'triangle'], ['line', 'line'], ['arrow', 'arrow'], ['label', 'label']];
+  for (const [i, [key, kind]] of KINDS.entries()) {
+    await tapOn(page, page.locator(`[data-testid="quick-free-${key}"]`));
+    const l = await until(() => openLayout(page), (x) => x.env.length === l0.env.length + i + 1);
+    eq([l.env.length, l.env.slice(-1)[0].kind], [l0.env.length + i + 1, kind], `「${key}」を足したあとの、図形の数と種類`);
+    await until(() => selPanel(page).innerText(), (x) => x.includes('選択中の図形・テキスト'));
+  }
+  const l1 = await openLayout(page);
+  ok(same(l1.items, l0.items), '図形・テキストを足して、備品が変わってしまった');
+  eq(await counts(), c0, '図形・テキストは、備品の数に入らない');
+  eq(await headProfit(page), profit0, '図形・テキストは、収支に入らない');
+  ok(l1.env.slice(-8).every((e) => e.venue !== true), '足した図形・テキストは、この案件のもの（会場雛形には入らない）');
+  const circle = l1.env.slice(-6)[0];
+  eq(circle.w, circle.h, '「円」は、幅と奥行が同じ');
+  // 四角形を足して、名称・色・大きさ・角度・文字を変える
+  await tapOn(page, page.locator('[data-testid="quick-free-rect"]'));
+  await until(() => openLayout(page), (x) => x.env.length === l0.env.length + 9);
+  const id = (await lastEnv()).id;
+  const me = async () => (await openLayout(page)).env.find((e) => e.id === id);
+  await tid(page, 'env-label').fill('受付｜案内');
+  eq((await until(me, (e) => e.label === '受付\n案内')).label, '受付\n案内', '名称（「｜」で改行）');
+  ok((await figureTexts(page)).some((x) => x.includes('受付')), '名称が、図に出ない');
+  await tapOn(page, tid(page, 'tone-red'));
+  eq((await until(me, (e) => e.tone === 'red')).tone, 'red', '色');
+  await typeNum(page, 'w', '240');
+  await typeNum(page, 'h', '90');
+  await typeNum(page, 'angle', '200');
+  await typeNum(page, 'text-size', '18');
+  await typeNum(page, 'text-angle', '45');
+  const e1 = await until(me, (e) => e.textAngle === 45);
+  eq([e1.w, e1.h, e1.angle, e1.textSize, e1.textAngle], [240, 90, 200, 18, 45], '大きさ・角度（180° 以上も指定できる）・文字の大きさ・文字の向き');
+  await tapOn(page, tid(page, 'free-hollow'));
+  eq((await until(me, (e) => e.hollow === true)).hollow, true, '枠線だけ');
+  // 線: 端の ● をなぞると、長さと向きが変わる（始点は、動かない）
+  await tapOn(page, page.locator('[data-testid="quick-free-line"]'));
+  await until(() => openLayout(page), (x) => x.env.length === l0.env.length + 10);
+  const line0 = await lastEnv();
+  eq(await page.locator('[data-testid="resize-handle"]').getAttribute('data-grip'), 'end', '線の ● は、端（長さと向き）のつまみ');
+  await showFigure(page);
+  await sleep(250);
+  await t.drag(await gripAt(page), 30, 40);
+  const line1 = await until(lastEnv, (e) => e.w !== line0.w);
+  ok(line1.w > line0.w && line1.angle !== line0.angle, `線の端をなぞっても、長さ・向きが変わらない（${line0.w}・${line0.angle ?? 0}° → ${line1.w}・${line1.angle ?? 0}°）`);
+  eq(line1.h, line0.h, '線の太さは、変わらない');
+  // 削除（下の帯）→「元に戻す」で、戻る
+  await tapBar(page, 'bar-delete');
+  await until(() => openLayout(page), (x) => x.env.length === l0.env.length + 9);
+  await undoTap(page);
+  eq((await until(() => openLayout(page), (x) => x.env.length === l0.env.length + 10)).env.length, l0.env.length + 10, '削除を「元に戻す」と、線が戻る');
+  // 再読み込みしても、残る（図形・テキストの項目が、落ちない）
+  const before = await openLayout(page);
+  await page.reload();
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  ok(same((await openLayout(page)).env, before.env), '再読み込みで、図形・テキストが、変わってしまった');
+  eq(await counts(), c0, '再読み込みしたあとの、備品の数');
+}, phone);
+
+add('V5', '画像を、独立したパーツとして置ける（縮めて、案件に保存する）。動かす・大きさを変える・反転する、ができる。PNG・PDF の出力にも入る。消すと、画像のデータも案件から消える（「元に戻す」で、戻る）。備品の数・収支には、入らない', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const pid = (await appData(page)).projects.find((x) => x.name === 'ikyu').id;
+  const proj = async () => (await appData(page)).projects.find((x) => x.id === pid);
+  const p0 = await proj(), profit0 = await headProfit(page);
+  const counts = () => page.locator('[data-testid^="count-"]').allInnerTexts();
+  const c0 = await counts();
+  eq(Object.keys(p0.images ?? {}).length, 0, '前提: 案件に、画像は無い');
+  await tid(page, 'image-input').setInputFiles({ name: 'photo.png', mimeType: 'image/png', buffer: await checkerPng(page) });
+  const p1 = await until(proj, (p) => p.layout.env.some((e) => e.kind === 'image'), 8000);
+  const el = p1.layout.env.find((e) => e.kind === 'image');
+  ok(el && el.img && p1.images?.[el.img], '画像を選んでも、画像のパーツが置かれない');
+  const im = p1.images[el.img];
+  // 透明な所の無い PNG は、JPEG にして持つ（PNG のままだと、小さくしないと、入らない）
+  ok(im.src.startsWith('data:image/jpeg;base64,') && im.src.length <= 80000, `画像が、縮められていない（${im.src.slice(0, 22)}… ${im.src.length} 文字）`);
+  ok(near(el.w / el.h, MAP.w / MAP.h, 0.02), `画像のパーツの縦横比が、元の画像と違う（${el.w}×${el.h}）`);
+  eq(await figure(page).locator('[data-testid="figure-image"]').count(), 1, '図の上に、画像が出る');
+  ok((await selPanel(page).innerText()).includes('選択中の図形・テキスト'), '足した画像が、選ばれていない');
+  eq(await counts(), c0, '画像は、備品の数に入らない');
+  eq(await headProfit(page), profit0, '画像は、収支に入らない');
+  ok(el.venue !== true && same(p1.layout.items, p0.layout.items), '画像は、この案件のもの（備品は、変わらない）');
+  // 位置・大きさを、数値で決める（画像は、片方の辺を決めると、縦横比を保って、もう片方も決まる）
+  await typeNum(page, 'x', '300');
+  await typeNum(page, 'y', '200');
+  await typeNum(page, 'w', '300');
+  const me = async () => (await proj()).layout.env.find((e) => e.id === el.id);
+  const e2 = await until(me, (e) => e.x === 300 && e.y === 200 && e.w === 300);
+  eq([e2.x, e2.y, e2.w], [300, 200, 300], '画像の位置と幅');
+  ok(near(e2.h, 200, 1), `幅だけを決めたとき、画像の縦横比が保たれない（${e2.w}×${e2.h}）`);
+  // PNG・PDF の出力に、画像が入る（画像の中心の色が、紙の色ではない）
+  const box = await fullBox(page);
+  const widthOf = async (buf, type) => (await pixelsOf(page, buf, type, [[0, 0]])).w;
+  const at = [410, 260];                // 画像の中（市松模様の、ます目の中ほど）
+  const png = await exportPng(page);
+  const pngPx = (await pixelsOf(page, png, 'image/png', [toImage(box, await widthOf(png, 'image/png'), 0.02)(...at)])).px[0];
+  ok(colorGap(pngPx, MAP.paper) > 60, `PNG の出力に、画像が入っていない（画像の中の色 ${pngPx}）`);
+  const jpg = jpegOfPdf(await exportPdf(page));
+  const pdfPx = (await pixelsOf(page, jpg, 'image/jpeg', [toImage(box, await widthOf(jpg, 'image/jpeg'), 0)(...at)])).px[0];
+  ok(colorGap(pdfPx, MAP.paper) > 60, `PDF の出力に、画像が入っていない（画像の中の色 ${pdfPx}）`);
+  // 図の上の画像を押して、選び直す（出力すると、選択は外れる）→ 左右反転（下の帯）
+  await showFigure(page);
+  await sleep(250);
+  await tapCm(page, ...at);
+  await bar(page).waitFor();
+  ok((await selPanel(page).innerText()).includes('選択中の図形・テキスト'), '図の上の画像を押しても、選ばれない');
+  await tapBar(page, 'bar-flip-x');
+  eq((await until(me, (e) => e.flipX === true)).flipX, true, '画像の左右反転');
+  // 消すと、画像のデータも、案件から消える。「元に戻す」で、画像ごと戻る
+  await tapBar(page, 'bar-delete');
+  const p3 = await until(proj, (p) => !p.layout.env.some((e) => e.kind === 'image') && Object.keys(p.images ?? {}).length === 0);
+  eq([p3.layout.env.filter((e) => e.kind === 'image').length, Object.keys(p3.images ?? {}).length], [0, 0], '画像のパーツを消すと、画像のデータも、案件から消える');
+  await undoTap(page);
+  const p4 = await until(proj, (p) => p.layout.env.some((e) => e.kind === 'image') && !!p.images?.[el.img]);
+  eq(p4.images[el.img], im, '「元に戻す」で、画像のデータごと戻る');
+  eq(await figure(page).locator('[data-testid="figure-image"]').count(), 1, '戻したあと、図の上に、画像が出る');
+  // 再読み込みしても、残る
+  await page.reload();
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  eq(await figure(page).locator('[data-testid="figure-image"]').count(), 1, '再読み込みしたあとも、図の上に、画像が出る');
+  eq((await proj()).images[el.img], im, '再読み込みしたあとの、画像のデータ');
+}, phone);
+
+add('V6', 'レイアウトの画面から、案件名・会期を直せる（基本情報と同じデータ。二重に持たない）。直すと、図のタイトル・会期・基本情報が、一緒に変わる。基本情報で直しても、レイアウトの画面に出る', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const pid = (await appData(page)).projects.find((x) => x.name === 'ikyu').id;
+  const proj = async () => (await appData(page)).projects.find((x) => x.id === pid);
+  const p0 = await proj();
+  ok((await tid(page, 'meta-now').innerText()).includes('ikyu'), '図のそばに、いまの案件名が出ていない');
+  // 開く: 案件名・開始日・終了日の欄が出る（文字は 16px 以上。iPhone が、入力時に画面を拡大しない）
+  await tapOn(page, tid(page, 'meta-toggle'));
+  await tid(page, 'meta-form').waitFor();
+  for (const id of ['meta-name', 'meta-start', 'meta-end']) {
+    const fs = await tid(page, id).evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+    ok(fs >= 16, `入力欄（${id}）の文字が、16px より小さい（${fs}px）`);
+  }
+  eq([await tid(page, 'meta-name').inputValue(), await tid(page, 'meta-start').inputValue(), await tid(page, 'meta-end').inputValue()], [p0.name, p0.startDate, p0.endDate], '欄の値は、基本情報と同じ');
+  // 案件名を直す → 案件のデータ・図のタイトルが変わる
+  await tid(page, 'meta-name').fill('ikyu 秋の回');
+  eq((await until(proj, (p) => p.name === 'ikyu 秋の回')).name, 'ikyu 秋の回', '案件名（案件のデータ）');
+  ok((await figureTexts(page)).some((x) => x.includes('ikyu 秋の回')), '図のタイトルが、変わらない');
+  // 終了日を直す → 案件のデータ・図の会期が変わる
+  await tid(page, 'meta-end').fill('2026-11-18');
+  const p1 = await until(proj, (p) => p.endDate === '2026-11-18');
+  eq([p1.startDate, p1.endDate], [p0.startDate, '2026-11-18'], '会期（案件のデータ）');
+  ok((await figureTexts(page)).some((x) => x.includes('会期') && x.includes('11/18')), `図の会期が、変わらない（${(await figureTexts(page)).filter((x) => x.includes('会期')).join(' / ')}）`);
+  ok(same(p1.layout.items, p0.layout.items) && same(p1.layout.env, p0.layout.env), '案件名・会期を直して、図の中身が変わってしまった');
+  eq(Object.keys(p1).filter((k) => !(k in p0)).filter((k) => k !== 'updatedAt'), [], '案件に、別の項目を増やさない（基本情報と同じ項目を、書き換える）');
+  // 基本情報にも、同じ値が出る
+  await sheet(page, '基本情報');
+  eq([await kv(page, '案件名').inputValue(), await kv(page, '終了日').inputValue()], ['ikyu 秋の回', '2026-11-18'], '基本情報の案件名・終了日');
+  // 基本情報で直すと、レイアウトの画面にも出る
+  await kv(page, '案件名').fill('ikyu 冬の回');
+  await until(proj, (p) => p.name === 'ikyu 冬の回');
+  await sheet(page, 'レイアウト');
+  ok((await tid(page, 'meta-now').innerText()).includes('ikyu 冬の回'), '基本情報で直した案件名が、レイアウトの画面に出ない');
+  ok((await figureTexts(page)).some((x) => x.includes('ikyu 冬の回')), '基本情報で直した案件名が、図のタイトルに出ない');
+}, phone);
+
+add('V7', '出力の項目（タイトル・会期・制作表記・作成日・版数・凡例・未確認事項）を、出す・出さないで選べる。出さない項目のぶんの余白は取らず、図面が大きくなる。PDF は、A4 縦・横を選べる（用紙の向きだけを変えても、版数は上がらない）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const finishOf = async () => (await openLayout(page)).finish;
+  if (await tid(page, 'finish-enable').count()) await tid(page, 'finish-enable').click();
+  const f0 = await until(finishOf, (f) => !!f);
+  ok(f0, '「提出用の体裁を有効にする」を押しても、体裁が付かない');
+  const checked = (id) => tid(page, id).isChecked();
+  eq([await checked('finish-show-title'), await checked('finish-show-period'), await checked('finish-show-credit'), await checked('finish-show-date'), await checked('finish-show-version'), await checked('finish-legend'), await checked('finish-show-notes')],
+    [true, true, true, true, true, false, false], '初めの設定: 凡例・未確認事項は出さない。ほかは出す');
+  eq([await figure(page).locator('[data-testid="figure-legend"]').count(), (await figureTexts(page)).filter((x) => x.includes('未確認事項')).length], [0, 0], '初めは、凡例・未確認事項を、図に出さない');
+  const notes0 = (await openLayout(page)).notes;
+  const W = (await openLayout(page)).width, H = (await openLayout(page)).height;
+  const b0 = await fullBox(page);
+  eq(await figure(page).locator('[data-testid="figure-title"], [data-testid="figure-period"], [data-testid="figure-credit"]').count(), 3, '前提: 初めは、タイトル・会期・制作表記が、図に出ている');
+  // すべて出さない → 図の枠が、図面そのもの（＋寸法の注記の 1 行）まで小さくなる = 用紙の上で、図面が大きくなる
+  for (const id of ['finish-show-title', 'finish-show-period', 'finish-show-credit', 'finish-show-date', 'finish-show-version']) await tid(page, id).uncheck();
+  const b1 = await until(() => fullBox(page), (b) => b[3] < b0[3]);
+  ok(b1[3] < b0[3] && b1[2] <= b0[2], `項目を出さないようにしても、図の枠が小さくならない（${b0} → ${b1}）`);
+  ok(b1[2] / W < 1.02 && b1[3] / H < 1.06, `出さない項目のぶんの余白が、残っている（図面 ${W}×${H} に対して、枠 ${b1[2]}×${b1[3]}）`);
+  eq(await figure(page).locator('[data-testid="figure-title"], [data-testid="figure-period"], [data-testid="figure-credit"]').count(), 0, 'タイトル・会期・制作表記を、図に出さない');
+  ok((await figureTexts(page)).some((x) => x.includes('寸法未確認')), '寸法が未確認のときは、短い注意書きだけを残す');
+  eq((await openLayout(page)).notes, notes0, '出さない項目の内容（未確認事項）は、そのまま残る');
+  // 凡例を出す → 凡例のぶん、枠が広がる。外すと、元に戻る
+  await tid(page, 'finish-legend').check();
+  const b2 = await until(() => fullBox(page), (b) => b[3] > b1[3]);
+  eq(await figure(page).locator('[data-testid="figure-legend"]').count(), 1, '凡例を出す');
+  await tid(page, 'finish-legend').uncheck();
+  eq(await until(() => fullBox(page), (b) => b[3] === b1[3]), b1, `凡例を外すと、枠が元に戻る（凡例あり ${b2}）`);
+  // PDF: 用紙の向き（自動・A4 横・A4 縦）。図面は、余白の内側いっぱいに置く
+  const mediaBox = (pdf) => /\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/.exec(pdf.toString('latin1')).slice(1).map(Number).map(Math.round);
+  const placed = (pdf) => /q ([\d.]+) 0 0 ([\d.]+) ([\d.]+) ([\d.]+) cm \/Im0 Do Q/.exec(pdf.toString('latin1')).slice(1).map(Number);
+  const versionNow = async () => (await openLayout(page)).version;
+  const v0 = await versionNow();
+  const paper = tid(page, 'paper-select');
+  eq(await paper.inputValue(), '', '初めは「自動」（図の形に合わせる）');
+  eq(mediaBox(await exportPdf(page)), W >= H ? [842, 595] : [595, 842], '「自動」の用紙の向き（横長の図面は、A4 横）');
+  const v1 = await versionNow();
+  for (const [value, box] of [['portrait', [595, 842]], ['landscape', [842, 595]]]) {
+    await paper.selectOption(value);
+    await until(async () => (await openLayout(page)).paper, (p) => p === value);
+    const pdf = await exportPdf(page);
+    eq(mediaBox(pdf), box, `用紙の向き（${value}）`);
+    const [w, h, x, y] = placed(pdf);
+    ok(x >= 0 && y >= 0 && x + w <= box[0] + 0.5 && y + h <= box[1] + 0.5, `図が、用紙からはみ出している（${value}: ${[w, h, x, y]}）`);
+    const mx = Math.min(x, box[0] - x - w), my = Math.min(y, box[1] - y - h);
+    ok(near(mx, 0, 40) || near(my, 0, 40), `図面が、用紙いっぱいに置かれていない（${value}: 余白 ${Math.round(mx)}・${Math.round(my)}pt）`);
+    ok(near(w / h, b1[2] / b1[3], 0.02), `PDF の図の縦横比が、画面の図と違う（${value}: ${w / h} と ${b1[2] / b1[3]}）`);
+  }
+  eq(await versionNow(), v1, '用紙の向きだけを変えて出力しても、版数は上がらない');
+  ok(v1 >= v0, `版数が、下がっている（${v0} → ${v1}）`);
+  // 再読み込みしても、設定が残る
+  await page.reload();
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  eq(await tid(page, 'paper-select').inputValue(), 'landscape', '再読み込みしたあとの、用紙の向き');
+  eq([await checked('finish-show-title'), await checked('finish-show-credit'), await checked('finish-legend')], [false, false, false], '再読み込みしたあとの、出す項目');
+});
+
 add('A1', '選んだ備品を、斜めに置ける: 下の帯の「45°」と、「選択中」の欄の「傾き」（数値）。位置・備品の数・収支は、変わらない。90° の回転・複製・「元に戻す」・再読み込みでも、傾きが保たれる', async ({ page }) => {
   await setup(page);
   const profit0 = await headProfit(page);
@@ -2667,8 +3073,9 @@ add('A1', '選んだ備品を、斜めに置ける: 下の帯の「45°」と、
   const cx = it0.x + s0.w / 2, cy = it0.y + s0.h / 2;
   const me = async () => (await openLayout(page)).items.find((i) => i.id === id);
   eq(await me(), { ...it0, angle: 45 }, '傾けても、位置（左上の角）・向きは、変わらない（傾きだけが増える）');
-  const drawn = () => label.evaluate((el) => el.closest('g[transform]')?.getAttribute('transform') ?? '');
-  eq(await drawn(), `rotate(45 ${cx} ${cy})`, '図の上でも、枠の中心を軸に、傾く');
+  // 図の上: 枠は、中心を軸に傾く。文字は、横書きのまま（Version 6.6: 文字の向きは、パーツの傾きとは別。枠の中で、逆向きに同じ角度だけ回して、打ち消す）
+  const drawn = () => label.evaluate((el) => { const out = []; for (let g = el.closest('g[transform]'); g; g = g.parentElement?.closest('g[transform]') ?? null) out.push(g.getAttribute('transform')); return out; });
+  eq(await drawn(), [`rotate(-45 ${cx} ${cy})`, `rotate(45 ${cx} ${cy})`], '図の上でも、枠の中心を軸に、傾く（文字は、横書きのまま）');
   ok((await selPanel(page).innerText()).includes('傾き 45°'), '「選択中」の欄に、傾きが出る');
   eq(await selNum(page, 'angle').inputValue(), '45', '「傾き」の欄の値');
   // (2) 45° を 4 回（180°）で、まっすぐに戻る。戻したパーツは、傾ける前と同じ（傾きの項目を、残さない）
@@ -2680,7 +3087,7 @@ add('A1', '選んだ備品を、斜めに置ける: 下の帯の「45°」と、
   eq(await until(angled, (a) => a.length === 1 && a[0][1] === 30), [[id, 30]], '傾きを、数値（30）で決めたあと');
   await typeNum(page, 'angle', '200');
   eq(await until(angled, (a) => a.length === 1 && a[0][1] === 20), [[id, 20]], '180 以上の値は、同じ向きの 0〜179° に直る（200 → 20）');
-  eq(await drawn(), `rotate(20 ${cx} ${cy})`, '数値で決めた傾きが、図に出る');
+  eq(await drawn(), [`rotate(-20 ${cx} ${cy})`, `rotate(20 ${cx} ${cy})`], '数値で決めた傾きが、図に出る（文字は、横書きのまま）');
   // (4) 1 回の変更は、「元に戻す」1 回で戻る
   await undoTap(page);
   eq(await until(angled, (a) => a.length === 1 && a[0][1] === 30), [[id, 30]], '「元に戻す」1 回で、1 つ前の傾き（30°）に戻る');

@@ -9,6 +9,18 @@ import { genId } from './util';
 const T = 'pt-table', CH = 'pt-chair', CHO = 'pt-chair-other', NEG = 'pt-nego', REG = 'pt-reg', WORK = 'pt-work',
   BAN = 'pt-banner', POPL = 'pt-pop-l', POPS = 'pt-pop-s', DISP = 'pt-display', EYE = 'pt-eye';
 
+/** POPパネル（小）の、図の上の表示名（Version 6.6 から） */
+const POPS_SHORT = 'POP小';
+
+/**
+ * Version 6.5 までの初期値のままのパーツを、Version 6.6 の初期値に直す（保存されているデータを読むときに使う。利用者が変えた行は、そのまま）。
+ * POPパネル（小）: 表示名が空で、図に名前が出なかった。名称・区分が初期値のままで、表示名が空の行だけ、表示名を「POP小」にする
+ * （この行の表示名を、あえて空にしたいときは、名称を少し変えるか、表示名に空白を 1 つ入れる）
+ */
+export function fixSeedPartType(p: PartType): PartType {
+  return p.id === POPS && p.name === 'POPパネル（小）' && p.category === 'pop' && p.shortName === '' ? { ...p, shortName: POPS_SHORT } : p;
+}
+
 export function defaultPartTypes(): PartType[] {
   const p = (
     id: string, name: string, shortName: string, category: PartType['category'],
@@ -24,10 +36,41 @@ export function defaultPartTypes(): PartType[] {
     p(REG, '登録スペース（パーテーション区画）', '登録スペース', 'partition', 310, 130),
     p(BAN, 'バナースタンド', 'バナー', 'banner', 145, 45),
     p(POPL, 'POPパネル（大）', 'POP', 'pop', 120, 170, true),
-    p(POPS, 'POPパネル（小）', '', 'pop', 85, 125),
+    // 表示名は「POP小」（Version 6.6。それまでは空で、図に名前が出なかった）
+    p(POPS, 'POPパネル（小）', POPS_SHORT, 'pop', 85, 125),
     p(DISP, '展示台', '展示', 'display', 205, 65),
     p(EYE, 'アイキャッチ台', 'アイキャッチ', 'other', 115, 65),
   ];
+}
+
+/**
+ * 「L字（逆）」の、Version 6.5 までの並び。L字を 180° 回したものと同じ形で、鏡に映した形（逆）になっていなかった。
+ * サンプルの配置（sampleItems）は、この並びのまま置く（参考の配置図を、なぞったもの。図を変えない）
+ */
+const OLD_L_REVERSED: Composite['members'] = [
+  { partTypeId: T, dx: 0, dy: 150, rot: 0 },
+  { partTypeId: T, dx: 150, dy: 150, rot: 0 },
+  { partTypeId: T, dx: 240, dy: 0, rot: 90 },
+];
+/** 「L字（逆）」の並び（Version 6.6）: L字を、左右に映した形（横 2 台の右端から、縦 1 台が下へ）。L字を回しても、この形にはならない */
+const L_REVERSED: Composite['members'] = [
+  { partTypeId: T, dx: 0, dy: 0, rot: 0 },
+  { partTypeId: T, dx: 150, dy: 0, rot: 0 },
+  { partTypeId: T, dx: 240, dy: 60, rot: 90 },
+];
+
+/**
+ * Version 6.5 までの初期値のままの組み合わせを、Version 6.6 の初期値に直す（保存されているデータを読むときに使う）。
+ * 「L字（逆）」: 並びが、それまでの初期値と、まったく同じ行だけを、鏡に映した形に直す（利用者が並びを変えた行は、そのまま）。
+ * すでに図に置いてあるグループは、変わらない（置いたあとは、組み合わせとは別のもの）
+ */
+export function fixSeedComposite(c: Composite): Composite {
+  if (c.id !== 'cp-l-b' || !Array.isArray(c.members) || c.members.length !== OLD_L_REVERSED.length) return c;
+  const same = c.members.every((m, i) => {
+    const o = OLD_L_REVERSED[i];
+    return m.partTypeId === o.partTypeId && m.dx === o.dx && m.dy === o.dy && m.rot === o.rot;
+  });
+  return same ? { ...c, members: L_REVERSED.map((m) => ({ ...m })) } : c;
 }
 
 export function defaultComposites(): Composite[] {
@@ -42,11 +85,7 @@ export function defaultComposites(): Composite[] {
     },
     {
       id: 'cp-l-b', name: 'L字（逆）',
-      members: [
-        { partTypeId: T, dx: 0, dy: 150, rot: 0 },
-        { partTypeId: T, dx: 150, dy: 150, rot: 0 },
-        { partTypeId: T, dx: 240, dy: 0, rot: 90 },
-      ],
+      members: L_REVERSED.map((m) => ({ ...m })),
     },
     {
       id: 'cp-row2', name: '横2台連結',
@@ -107,14 +146,14 @@ function sampleItems(): Pick<Layout, 'items' | 'groups'> {
 
   const g1 = genId(), g2 = genId();
   const comps = defaultComposites();
-  const place = (compId: string, groupId: string, px: number, py: number) => {
-    const c = comps.find((x) => x.id === compId)!;
-    for (const m of c.members) {
+  const place = (members: Composite['members'], groupId: string, px: number, py: number) => {
+    for (const m of members) {
       items.push({ id: genId(), partTypeId: m.partTypeId, x: cx(px) + m.dx, y: cy(py) + m.dy, rot: m.rot, groupId });
     }
   };
-  place('cp-l-a', g1, 423, 335);
-  place('cp-l-b', g2, 533, 453);
+  place(comps.find((x) => x.id === 'cp-l-a')!.members, g1, 423, 335);
+  // 2 つ目は、L字を 180° 回した向き（Version 6.5 までの「L字（逆）」の並び。参考の配置図のとおり）
+  place(OLD_L_REVERSED, g2, 533, 453);
 
   at(REG, 386, 139);
   at(POPL, 696, 137);

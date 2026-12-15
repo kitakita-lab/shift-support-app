@@ -57,7 +57,7 @@ function LayoutThumb({ project: p, data, index }: { project: Project; data: AppD
   // 出力に入れない会場図（画面にだけ出すもの）は、編集画面と同じく、図のモデルの外から渡す
   const backdrop = useMemo(() => (p.layout.bg?.noPrint ? figureBg(p.layout.bg, figMap) : undefined), [p.layout.bg, figMap]);
   // 斜線（設置不可）の定義の名前は、図ごとに変える（同じ名前だと、どの図も、1 つ目の図の定義で塗られる）
-  return <LayoutSvg model={model} version={p.layout.version} hatchId={`kkl-hatch-${index}`} bgSrc={map?.src} backdrop={backdrop} />;
+  return <LayoutSvg model={model} version={p.layout.version} hatchId={`kkl-hatch-${index}`} bgSrc={map?.src} backdrop={backdrop} images={p.images} />;
 }
 
 /** JCOS 案件で、アルバイトを配置していないときの注意（一覧の「利益」のセル・カードに出す） */

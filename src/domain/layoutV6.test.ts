@@ -16,8 +16,8 @@ const kinds = (l: Layout) => l.env.map((e) => e.kind);
 const env = (kind: EnvKind, extra: Partial<EnvElement> = {}): EnvElement => ({ id: `e-${kind}-${Math.random()}`, kind, x: 0, y: 0, w: 100, h: 100, label: kind, ...extra });
 
 describe('提出用の体裁（finish）', () => {
-  it('初期値は、凡例あり・制作表記あり・寸法は未確認', () => {
-    expect(defaultFinish()).toEqual({ legend: true, credit: DEFAULT_CREDIT, dimension: 'unconfirmed', dimensionNote: '' });
+  it('初期値は、制作表記あり・寸法は未確認。凡例は、出さない（Version 6.6。それまでは、凡例ありが初期値）', () => {
+    expect(defaultFinish()).toEqual({ legend: false, credit: DEFAULT_CREDIT, dimension: 'unconfirmed', dimensionNote: '' });
     expect(DEFAULT_CREDIT).toBe('企画・運営設計：KitaKita Lab');
   });
   it('保存済みのレイアウトを読むときは、体裁を足さない（無いものは無いまま）', () => {
@@ -33,7 +33,9 @@ describe('提出用の体裁（finish）', () => {
     for (const bad of [null, 'x', 3, [], true]) expect(hydrateFinish(bad)).toBeUndefined();
     expect(hydrateFinish({ dimension: 'ok' })!.dimension).toBe('unconfirmed');
     expect(hydrateFinish({ dimension: 'CONFIRMED' })!.dimension).toBe('unconfirmed');
-    expect(hydrateFinish({})).toEqual(defaultFinish());
+    // legend（それまでの「凡例を入れる」）は、保存されていた値を、そのまま持つ（無ければ true＝それまでの初期値）。
+    // Version 6.6 からは、図に出すかどうかは、show で決める（legend だけでは、凡例は出ない。下の「図に出す項目」）
+    expect(hydrateFinish({})).toEqual({ ...defaultFinish(), legend: true });
     expect(hydrateFinish({ legend: false, credit: 5, dimensionNote: 7 })).toEqual({ legend: false, credit: DEFAULT_CREDIT, dimension: 'unconfirmed', dimensionNote: '' });
     expect(hydrateFinish({ credit: '' })!.credit).toBe('');                         // 空欄（入れない）は、そのまま
     expect(hydrateFinish({ credit: 'あ'.repeat(200), dimensionNote: 'い'.repeat(200) })).toMatchObject({ credit: 'あ'.repeat(80), dimensionNote: 'い'.repeat(80) });
@@ -47,7 +49,7 @@ describe('提出用の体裁（finish）', () => {
   it('新しい案件の寸法の確認状況は、会場の雛形のものを引き継ぐ（凡例・制作表記は初期値）', () => {
     const v = newVenue();
     v.template = { ...v.template, finish: { legend: false, credit: '', dimension: 'confirmed', dimensionNote: '12/2 区画図' } };
-    expect(newProject(v).layout.finish).toEqual({ legend: true, credit: DEFAULT_CREDIT, dimension: 'confirmed', dimensionNote: '12/2 区画図' });
+    expect(newProject(v).layout.finish).toEqual({ legend: false, credit: DEFAULT_CREDIT, dimension: 'confirmed', dimensionNote: '12/2 区画図' });
   });
   it('注記を自分で書いていたレイアウトに体裁を付けても、その注記は消さない', () => {
     expect(withFinish({ ...emptyLayout(), caption: '搬入口は北側' }).caption).toBe('搬入口は北側');

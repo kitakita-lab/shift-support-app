@@ -824,12 +824,18 @@ async function captureSvg(page) {
   });
 }
 
-add('F1', '新しい案件の図には、「配置イメージ・寸法未確認」と制作表記が入り、縮尺は入らない。サンプルの案件は従来の図のまま', async ({ page }) => {
+add('F1', '新しい案件の図には、短い注意書き「※ 配置イメージ（寸法未確認）」と制作表記が入り、縮尺・凡例・未確認事項は入らない（Version 6.6）。サンプルの案件は従来の図のまま', async ({ page }) => {
   await newLayout(page);
   const t = await figTexts(page);
-  ok(t.includes('配置イメージ・寸法未確認'), `寸法未確認の表示が無い: ${t.slice(0, 6)}`);
-  ok(t.includes('寸法：未確認／配置イメージです。縮尺は正確ではありません'), '図の下の、寸法の確認状況');
+  ok(t.includes('※ 配置イメージ（寸法未確認）'), `寸法未確認の、短い注意書きが無い: ${t.slice(-4)}`);
+  ok(!t.some((x) => x.includes('縮尺は正確ではありません') || x === '配置イメージ・寸法未確認'), 'Version 6.5 までの、長い文・タイトルの下の枠は、出さない');
+  eq(await page.locator('[data-testid="figure-dimension-badge"]').count(), 0, 'タイトルの下の枠（Version 6.5 まで）は、出さない');
   ok(t.includes('企画・運営設計：KitaKita Lab'), '制作表記');
+  // 凡例・未確認事項は、初めは図に出さない（内部の情報として、欄には持つ）
+  eq(await page.locator('[data-testid="figure-legend"]').count(), 0, '凡例は、初めは出さない');
+  ok(!t.includes('凡例') && !t.includes('未確認事項（要確認）'), `凡例・未確認事項が、初めから図に出ている: ${t.filter((x) => /凡例|未確認事項/.test(x))}`);
+  eq([await page.locator('[data-testid="finish-legend"]').isChecked(), await page.locator('[data-testid="finish-show-notes"]').isChecked()], [false, false], '「図に出す項目」の、凡例・未確認事項の初期値');
+  eq(await Promise.all(['title', 'period', 'credit', 'date', 'version'].map((k) => page.locator(`[data-testid="finish-show-${k}"]`).isChecked())), [true, true, true, true, true], '「図に出す項目」の、ほかの初期値');
   eq(await page.locator('[data-testid="figure-scale"]').count(), 0, 'スケールバー（未確認なので出ない）');
   ok(t.some((x) => x.startsWith('冬の案件｜ラソラ札幌 イベント配置図 V1')), `タイトル: ${t[0]}`);
   eq(await page.locator('.panel--notes input.full').inputValue(), '', 'タイトル下の注記（体裁ありは空から）');
@@ -842,7 +848,7 @@ add('F1', '新しい案件の図には、「配置イメージ・寸法未確認
   eq(await page.locator('[data-testid="finish-enable"]').count(), 1, '「提出用の体裁を有効にする」ボタン');
 });
 
-add('F2', '体裁なしの案件で「提出用の体裁を有効にする」と、凡例・制作表記・寸法の確認状況が入る。出力済みなら次の版になる', async ({ page }) => {
+add('F2', '体裁なしの案件で「提出用の体裁を有効にする」と、制作表記・寸法の注意書きが入る（凡例は、「図に出す項目」で選ぶと入る）。出力済みなら次の版になる', async ({ page }) => {
   await setup(page);
   await sheet(page, 'レイアウト');
   await exportPdf(page);
@@ -850,13 +856,27 @@ add('F2', '体裁なしの案件で「提出用の体裁を有効にする」と
   await page.locator('[data-testid="finish-enable"]').click();
   const v = await until(() => versionText(page), (x) => x.includes('V2'));
   ok(v.includes('現在の版 V2（未出力）'), `体裁を有効にした後の版: ${v}`);
-  const t = await figTexts(page);
-  ok(t.includes('凡例') && t.includes('テーブル') && t.includes('参加者席') && t.includes('椅子（商談・待合など）') && t.includes('バナー・POP'), `凡例: ${t.filter((x) => x.length < 14).slice(-16)}`);
-  ok(t.includes('企画・運営設計：KitaKita Lab') && t.includes('配置イメージ・寸法未確認'), '制作表記と寸法の表示');
+  let t = await figTexts(page);
+  ok(t.includes('企画・運営設計：KitaKita Lab') && t.includes('※ 配置イメージ（寸法未確認）'), `制作表記と寸法の注意書き: ${t.slice(-4)}`);
   ok(!t.includes('配置確認用・縮尺なし／実寸・通路幅・防災条件は未確認'), '体裁なしの頃の決まり文句の注記が残っている');
-  // 元に戻すと、体裁なしの図に戻る
-  await page.getByRole('button', { name: /元に戻す/ }).first().click();
-  ok(!(await figTexts(page)).includes('凡例'), '元に戻しても凡例が残っている');
+  ok(!t.includes('凡例') && !t.includes('未確認事項（要確認）'), '凡例・未確認事項は、初めは出さない（サンプルの案件には、未確認事項が書いてある）');
+  // 「図に出す項目」で、凡例を選ぶと、凡例が入る
+  await page.locator('[data-testid="finish-legend"]').check();
+  t = await until(() => figTexts(page), (x) => x.includes('凡例'));
+  ok(t.includes('凡例') && t.includes('テーブル') && t.includes('参加者席') && t.includes('椅子（商談・待合など）') && t.includes('バナー・POP'), `凡例: ${t.filter((x) => x.length < 14).slice(-16)}`);
+  // 未確認事項も、選ぶと入る（外すと、図から消える。欄の中身は、残る）
+  const notes = await page.locator('.panel--notes textarea').inputValue();
+  ok(notes.trim() !== '', '前提: サンプルの案件には、未確認事項が書いてある');
+  await page.locator('[data-testid="finish-show-notes"]').check();
+  ok((await until(() => figTexts(page), (x) => x.includes('未確認事項（要確認）'))).includes('未確認事項（要確認）'), '未確認事項を選ぶと、図に入る');
+  await page.locator('[data-testid="finish-show-notes"]').uncheck();
+  ok(!(await until(() => figTexts(page), (x) => !x.includes('未確認事項（要確認）'))).includes('未確認事項（要確認）'), '未確認事項を外すと、図から消える');
+  eq(await page.locator('.panel--notes textarea').inputValue(), notes, '図に出さなくても、未確認事項の欄の中身は、残る（内部の情報として持つ）');
+  // 元に戻す（未確認事項を外す → 入れる → 凡例 → 体裁）と、体裁なしの図に戻る
+  for (let k = 0; k < 4; k++) await page.getByRole('button', { name: /元に戻す/ }).first().click();
+  t = await until(() => figTexts(page), (x) => !x.includes('企画・運営設計：KitaKita Lab'));
+  ok(!t.includes('凡例') && !t.includes('企画・運営設計：KitaKita Lab'), '元に戻しても、体裁（凡例・制作表記）が残っている');
+  eq(await page.locator('[data-testid="finish-enable"]').count(), 1, '元に戻すと、体裁なしに戻る（「提出用の体裁を有効にする」が出る）');
 });
 
 add('F3', '区画・動線・柱・電源・設置不可を追加でき、図と凡例に出る。区画は名前と色を変えられ、会場区画のすぐ後ろに入る', async ({ page }) => {
@@ -874,7 +894,10 @@ add('F3', '区画・動線・柱・電源・設置不可を追加でき、図と
   await row.locator('[data-c="label"]').fill('ワークショップ');
   await row.locator('[data-c="sublabel"]').fill('運営：テスト');
   await row.locator('select[data-c="tone"]').selectOption('pink');
-  const t = await until(() => figTexts(page), (x) => x.includes('ワークショップ'));
+  // 凡例は、初めは図に出さない（Version 6.6）。「図に出す項目」で選んでから、確かめる
+  ok(!(await figTexts(page)).includes('参加者の動線'), '凡例は、初めは出さない');
+  await page.locator('[data-testid="finish-legend"]').check();
+  const t = await until(() => figTexts(page), (x) => x.includes('ワークショップ') && x.includes('凡例'));
   ok(t.includes('ワークショップ') && t.includes('運営：テスト'), `区画の名前が図に無い: ${t.slice(-20)}`);
   for (const w of ['参加者の動線', '柱', '電源', '設置不可', '通路', '入口']) ok(t.includes(w), `凡例に「${w}」が無い`);
   eq(await page.locator('svg.layout-svg ellipse').count(), 1, '柱（円）');
@@ -928,8 +951,9 @@ add('F5', '寸法の確認状況を「確認済み」にすると、縮尺（ス
   eq(await page.locator('[data-testid="finish-note"]').count(), 0, '未確認の間は、確認の根拠の欄を出さない');
   await dim.selectOption('partial');
   await page.locator('[data-testid="finish-note"]').fill('間口のみ確認');
-  let t = await until(() => figTexts(page), (x) => x.includes('一部の寸法は未確認'));
-  ok(t.includes('一部の寸法は未確認') && t.includes('寸法：一部確認／未確認の箇所があります。縮尺は参考です（間口のみ確認）'), `一部確認: ${t.slice(-4)}`);
+  let t = await until(() => figTexts(page), (x) => x.includes('※ 一部の寸法は未確認（間口のみ確認）'));
+  ok(t.includes('※ 一部の寸法は未確認（間口のみ確認）'), `一部確認（短い注意書きと、確認の根拠）: ${t.slice(-4)}`);
+  ok(!t.some((x) => x.includes('縮尺は参考です')), 'Version 6.5 までの、長い文は、出さない');
   eq(await page.locator('[data-testid="figure-scale"]').count(), 0, 'スケールバー（一部確認では出ない）');
   await dim.selectOption('confirmed');
   t = await until(() => figTexts(page), (x) => x.includes('寸法：確認済み（間口のみ確認）'));
@@ -941,7 +965,9 @@ add('F5', '寸法の確認状況を「確認済み」にすると、縮尺（ス
   await until(() => page.locator('[data-testid="figure-credit"]').count(), (c) => c === 0);
   eq(await page.locator('[data-testid="figure-credit"]').count(), 0, '制作表記を空にすると、図から消える');
   await page.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
-  eq(await page.locator('[data-testid="figure-legend"]').count(), 1, '凡例');
+  eq(await page.locator('[data-testid="figure-legend"]').count(), 0, '凡例は、初めは入れない');
+  await page.locator('[data-testid="finish-legend"]').check();
+  eq(await page.locator('[data-testid="figure-legend"]').count(), 1, '凡例を入れる');
   await page.locator('[data-testid="finish-legend"]').uncheck();
   eq(await page.locator('[data-testid="figure-legend"]').count(), 0, '凡例を入れない');
   // 会場雛形として保存すると、寸法の確認状況が会場に残り、次の案件に引き継がれる
@@ -993,7 +1019,8 @@ add('F7', '出力する図（PDF・PNG の元になる SVG）に、選択枠・�
   ok(amounts.length >= 3, `前提: 試算に金額が出ている（${amounts}）`);
   await sheet(page, 'レイアウト');
   await page.locator('[data-testid="finish-enable"]').click();
-  await page.locator('.toolbar select').selectOption('50');                               // 補助グリッドを出す
+  await page.locator('[data-testid="finish-legend"]').check();                             // 凡例も、出力に入れる（初めは、入れない）
+  await page.locator('.toolbar select:not([data-testid="paper-select"])').selectOption('50');   // 補助グリッドを出す（吸着の欄。用紙の向きの欄ではなく）
   // テーブルを選ぶ（選択枠が出る）。椅子が重なっていることがあるので、テーブルの左上の角を押す
   const table = await page.locator('svg.layout-svg rect[rx="3"]').first().boundingBox();
   await page.mouse.click(table.x + 4, table.y + 4);
@@ -1094,7 +1121,7 @@ add('F10', '会場の雛形をファイルで受け渡す: 既存の会場の行
   await page.locator('[data-testid="file-input"]').setInputFiles({ name: layoutFile.name, mimeType: 'application/json', buffer: layoutFile.bytes });
   await until(() => rows.nth(1).locator('td').nth(4).innerText(), (x) => x === '17');
   eq(await rows.nth(1).locator('td').nth(4).innerText(), '17', '雛形の要素数（区画を除く 17 個）');
-  ok(dialogs.some((d) => d.includes('会場「北街モール（中央広場）」の雛形として読み込みます') && d.includes('区画・動線・パーツ（43 個）は、雛形には入れません') && d.includes('会場名・会場費・別名は変わりません')), `確認の文: ${dialogs.slice(-1)}`);
+  ok(dialogs.some((d) => d.includes('会場「北街モール（中央広場）」の雛形として読み込みます') && d.includes('区画・動線・パーツ・案件ごとの図形（43 個）は、雛形には入れません') && d.includes('会場名・会場費・別名は変わりません')), `確認の文: ${dialogs.slice(-1)}`);
   // ファイルの会場名（ラソラ札幌）が、読み込み先の会場と違うことを、先頭で知らせる
   ok(dialogs.some((d) => d.startsWith('⚠ ファイルの会場名は「ラソラ札幌」で、読み込み先の会場「北街モール（中央広場）」と違います')), `会場名が違うときの知らせ: ${dialogs.slice(-1)}`);
   eq([await rows.nth(1).locator('[data-c="name"]').inputValue(), await rows.nth(1).locator('[data-c="feePerDay"]').inputValue(), await rows.nth(1).locator('[data-c="reportNames"]').inputValue()],
@@ -1161,8 +1188,8 @@ add('F11', '会場の未確認事項と寸法の確認状況は、雛形に書�
   await page.locator('[data-testid="finish-enable"]').click();
   await page.locator('[data-testid="finish-dimension"]').selectOption('partial');
   await page.locator('[data-testid="finish-note"]').fill('間口のみ');
-  const t = await until(() => figTexts(page), (x) => x.includes('一部の寸法は未確認'));
-  ok(t.includes('一部の寸法は未確認') && t.includes('・柱の位置'), `雛形の図: ${t.slice(-6)}`);
+  const t = await until(() => figTexts(page), (x) => x.includes('※ 一部の寸法は未確認（間口のみ）'));
+  ok(t.includes('※ 一部の寸法は未確認（間口のみ）') && t.includes('・柱の位置'), `雛形の図（雛形の編集では、会場の未確認事項を、いつも出す）: ${t.slice(-6)}`);
   eq(await page.locator('[data-testid="finish-credit"]').count(), 0, '雛形の編集では、制作表記の欄を出さない');
   await tab(page, '案件');
   await page.getByRole('button', { name: '＋ 新しい案件' }).first().click();
@@ -1195,7 +1222,7 @@ add('F11', '会場の未確認事項と寸法の確認状況は、雛形に書�
   await page.locator('[data-testid="venue-select"]').selectOption({ label: '北街モール（東口前）' });
   await sheet(page, 'レイアウト');
   eq(await page.locator('[data-testid="finish-dimension"]').inputValue(), 'unconfirmed', '確認状況の無い会場に変えた後');
-  ok((await figTexts(page)).includes('配置イメージ・寸法未確認'), '「配置イメージ・寸法未確認」の表示');
+  ok((await figTexts(page)).includes('※ 配置イメージ（寸法未確認）'), '「※ 配置イメージ（寸法未確認）」の注意書き');
 });
 
 add('F12', 'スマホ幅でも、区画の追加・体裁の設定・画像の出力ができ、図が画面の幅に収まる', async ({ page }) => {
@@ -1216,10 +1243,11 @@ add('F12', 'スマホ幅でも、区画の追加・体裁の設定・画像の�
   ok(box.width <= 390 && box.width >= 340, `図の幅: ${box.width}`);
 }, { viewport: { width: 390, height: 844 } });
 
-add('F13', '幅の狭い図・長い根拠・長い制作表記でも、「寸法未確認」の表示・寸法の確認状況・制作表記・凡例が、図の外にはみ出さない（実際の字形で測る）', async ({ page }) => {
+add('F13', '幅の狭い図・長い根拠・長い制作表記でも、寸法の注意書き（「寸法未確認」）・確認の根拠・制作表記・凡例が、図の外にはみ出さない（実際の字形で測る）', async ({ page }) => {
   await newLayout(page);
-  // 凡例で、いちばん長い項目（椅子（商談・待合など））が出るようにする
+  // 凡例で、いちばん長い項目（椅子（商談・待合など））が出るようにする。凡例は、「図に出す項目」で選ぶ（初めは、出さない。Version 6.6）
   await page.getByRole('button', { name: '椅子（その他）を増やす' }).click();
+  await page.locator('[data-testid="finish-legend"]').check();
   await envLayer(page);
   const inside = async (label) => {
     const r = await page.evaluate(() => {
@@ -1245,7 +1273,9 @@ add('F13', '幅の狭い図・長い根拠・長い制作表記でも、「寸�
     await page.locator('[data-testid="finish-dimension"]').selectOption('unconfirmed');
     await page.locator('[data-testid="finish-credit"]').fill('企画・運営設計：KitaKita Lab');
     let r = await inside(`幅 ${w}・未確認`);
-    ok(r.badge && r.dim && r.credit && r.legend, `幅 ${w}: 表示が欠けています`);
+    ok(r.dim && r.credit && r.legend, `幅 ${w}: 表示が欠けています`);
+    ok(!r.badge, `幅 ${w}: タイトルの下の枠（Version 6.5 まで）は、出さない（注意書きは、図の下の 1 か所だけ）`);
+    ok((await figTexts(page)).includes('※ 配置イメージ（寸法未確認）'), `幅 ${w}: 寸法未確認の、短い注意書きが出ていない`);
     ok((await figTexts(page)).includes('椅子（商談・待合など）'), `幅 ${w}: 凡例に、いちばん長い項目が出ていない`);
     // 一部確認＋長い根拠＋長い制作表記
     await page.locator('[data-testid="finish-dimension"]').selectOption('partial');
@@ -1254,12 +1284,16 @@ add('F13', '幅の狭い図・長い根拠・長い制作表記でも、「寸�
     eq((await page.locator('[data-testid="finish-credit"]').inputValue()).length, 80, '制作表記は 80 文字まで');
     await until(() => figTexts(page), (t) => t.some((x) => x.endsWith(`（${long}）`)));
     r = await inside(`幅 ${w}・一部確認・長い文`);
-    ok(r.badge && r.dim && r.note && r.credit, `幅 ${w}・一部確認: 表示が欠けています（長い根拠は、次の行に分かれる）`);
+    // 長い根拠は、注意書きの後ろに入らなければ、次の行に分かれる（注意書きは、小さくしない）。
+    // 注意書きが短くなったので（Version 6.6）、幅の広い図（1440）では、80 文字の根拠も、同じ行に入る
+    const texts = await figTexts(page);
+    ok(r.dim && r.credit && (r.note ? texts.includes('※ 一部の寸法は未確認') : texts.includes(`※ 一部の寸法は未確認（${long}）`)), `幅 ${w}・一部確認: 表示が欠けています（${texts.slice(-3)}）`);
+    if (w !== '1440') ok(r.note, `幅 ${w}・一部確認: 長い根拠は、次の行に分かれるはずです`);
     // 確認済み（スケールバー）
     await page.locator('[data-testid="finish-dimension"]').selectOption('confirmed');
     await until(() => page.locator('[data-testid="figure-scale"]').count(), (c) => c === 1);
     r = await inside(`幅 ${w}・確認済み`);
-    ok(r.scale && !r.badge, `幅 ${w}・確認済み: スケールバーが無い／未確認の表示が残っている`);
+    ok(r.scale && !r.badge && !(await figTexts(page)).some((x) => x.includes('未確認')), `幅 ${w}・確認済み: スケールバーが無い／未確認の表示が残っている`);
   }
 });
 
