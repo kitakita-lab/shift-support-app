@@ -324,7 +324,8 @@ describe('案件の明細に、内部の情報が混ざらない', () => {
       fixedRevenue: 45678, assignments: [], memo: '内部のメモ', contents: [],
     };
     expect(bare(projectSection(changed, '会場'))).toEqual(bare(projectSection(p0, '会場')));
-    const text = JSON.stringify(projectSection(changed, '会場'));
+    // 行の ID は、無作為に振られる（たまたま、下の数字と同じ並びを含むことがある）ので、ID を除いた内容だけを見る
+    const text = JSON.stringify(bare(projectSection(changed, '会場')));
     for (const hidden of ['99999', '777', '555', '123456', '2345', '34567', '45678', '内部']) expect(text, hidden).not.toContain(hidden);
   });
 });
