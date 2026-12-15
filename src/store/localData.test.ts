@@ -2,8 +2,10 @@
 // 手で直したバックアップ・ほかの版のアプリ・ほかの人が書いたデータを読んでも、画面が落ちないこと。
 import { describe, expect, it } from 'vitest';
 import { defaultJcos, jcosEstimate, withJcosDay } from '../domain/jcos';
+import { QUOTE_LIMITS, emptyIssuer, isQuoteBox, newQuote, quoteTotals, withoutQuoteBox } from '../domain/quote';
 import { unmatchedGaps, usableReportDays } from '../domain/report';
 import { makeMap } from '../domain/figure';
+import { quoteBoxProject } from '../domain/seed';
 import { mkContent, mkData, mkProject, venue1 } from '../domain/testkit';
 import { projectWarnings } from '../domain/warnings';
 import { AppData, Project, ReportSync } from '../types';
@@ -135,5 +137,53 @@ describe('会場図（会場の行に持つ、背景の画像）と、その置�
     expect('bg' in hydrateProject({ ...p, layout: { ...layout, bg: { x: 0, y: 0, w: 0, h: 10, opacity: 1 } } }).layout).toBe(false);
     expect('bg' in hydrateProject(p).layout).toBe(false);
     expect(venues([{ ...venue1, template: { ...venue1.template, bg } }])[0].template.bg).toEqual(bg);
+  });
+});
+
+describe('見積書（案件の中に持つ。Version 7）', () => {
+  const quote = () => ({
+    ...newQuote({ today: '2026-12-04', now: 1000, quotes: [] }, [{ project: mkProject({ jcos: defaultJcos() }), venueName: '会場1' }]),
+    toName: 'サンプル商事株式会社', issuer: { ...emptyIssuer(), tel: '000-0000-0000' },
+  });
+  it('見積書の無い案件には、項目を足さない（保存済みのデータの形を、変えない）', () => {
+    expect('quotes' in hydrateProject(mkProject())).toBe(false);
+  });
+  it('アプリが書いた見積書は、そのまま読める（保存 → 読み込みで、変わらない）。空の一覧は、空のまま', () => {
+    const p = mkProject({ quotes: [quote(), { ...quote(), issuedAt: 2000 }] });
+    expect(p.quotes![0].lines.length).toBeGreaterThan(3);   // 見出し・材料費・日ごとの人件費が、入っている
+    expect(hydrateProject(JSON.parse(JSON.stringify(p)))).toEqual(p);
+    expect(hydrateProject(mkProject({ quotes: [] })).quotes).toEqual([]);
+  });
+  it('一覧でないものは、項目ごと外す。形の違う見積書は外し、欠けた項目は空にする。案件の、ほかの項目は、そのまま', () => {
+    for (const quotes of [null, 'x', 3, {}]) {
+      const h = hydrateProject(broken({ quotes, memo: '搬入は前日' }));
+      expect('quotes' in h, JSON.stringify(quotes)).toBe(false);
+      expect(h).toEqual(mkProject({ memo: '搬入は前日' }));
+    }
+    const h = hydrateProject(broken({ quotes: [null, 'x', { no: 'ID が無い' }, { id: 'q1', lines: [{ name: '運営費', qty: 1, unitPrice: 50000 }, 7], issuer: 5 }] }));
+    expect(h.quotes).toHaveLength(1);
+    expect(h.quotes![0]).toMatchObject({ id: 'q1', toName: '', payment: '', issuer: { name: '', postal: '', address: '', tel: '', email: '' }, updatedAt: 0 });
+    // 税率の無い行（以前の形）は、10%
+    expect(h.quotes![0].lines.map((l) => l.taxPct)).toEqual([10]);
+    expect(quoteTotals(h.quotes![0])).toMatchObject({ subtotal: 50000, tax: 5000, total: 55000 });
+    expect(() => usable(h)).not.toThrow();
+  });
+  it('読み込みで残す見積書の数は、どの案件も、見積書の入れ物と同じ 40 件まで（共有に反映できなかった入れ物の「控え」は、ふつうの案件として残る。そこで、切り捨てない）', () => {
+    const many = Array.from({ length: QUOTE_LIMITS.boxQuotes + 5 }, (_, i) => ({ ...quote(), id: `q${i}` }));
+    const box = hydrateProject({ ...quoteBoxProject(), quotes: many });
+    expect([isQuoteBox(box), box.quotes?.length]).toEqual([true, QUOTE_LIMITS.boxQuotes]);
+    // 入れ物の控え（ID も名前も、ふつうの案件）: 入れ物にあった 40 件が、そのまま残る
+    const stash = hydrateProject(mkProject({ id: 'p-stash', quotes: many.slice(0, QUOTE_LIMITS.boxQuotes) }));
+    expect(stash.quotes?.map((q) => q.id)).toEqual(many.slice(0, QUOTE_LIMITS.boxQuotes).map((q) => q.id));
+    expect(hydrateProject(mkProject({ quotes: many })).quotes).toHaveLength(QUOTE_LIMITS.boxQuotes);
+  });
+  it('見積書の入れ物は、保存データ・バックアップの読み込みで、ほかの案件と一緒に残る。案件の画面に渡すときだけ、外す', () => {
+    const box = { ...quoteBoxProject(), quotes: [quote()], updatedAt: 0 };
+    const saved: AppData = mkData({ projects: [mkProject(), box] });
+    const loaded = hydrateData(JSON.parse(JSON.stringify(saved)));
+    expect(loaded.projects.map((p) => p.id)).toEqual(['p1', box.id]);
+    expect(loaded.projects[1].quotes).toEqual(box.quotes);
+    expect(withoutQuoteBox(loaded).projects.map((p) => p.id)).toEqual(['p1']);
+    expect(() => usable(loaded.projects[1])).not.toThrow();
   });
 });
