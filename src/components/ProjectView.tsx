@@ -14,7 +14,7 @@ import JcosView from './JcosView';
 import LayoutEditor from './LayoutEditor';
 import NumInput from './NumInput';
 import ReportBar from './ReportBar';
-import { PHONE, stickyBottom, useMediaQuery } from './useMedia';
+import { PHONE, useMediaQuery } from './useMedia';
 
 // estimate＝内部の試算・収支。quote＝取引先に出す見積書（Version 7。内部の収支とは、別のもの）
 export type Sheet = 'basic' | 'staff' | 'layout' | 'estimate' | 'quote';
@@ -60,9 +60,9 @@ interface Props {
   quoteSheet: ReactNode;
   /**
    * 保存の状態（「保存済み」「この端末に保存」など。アプリの見出しに出しているものと、同じ内容。Version 7.2）。
-   * スマホの幅のレイアウトの画面では、アプリの見出しを出さないので、案件の見出しに出す
+   * スマホの幅のレイアウトの画面では、アプリの見出しを出さないので、案件の見出しに出す（short＝狭い場所に収まる、短い文。label＝全文）
    */
-  sync?: { label: string; tone: 'shared' | 'local' | 'error' };
+  sync?: { label: string; short: string; tone: 'shared' | 'local' | 'error' };
   onBack: () => void;
 }
 
@@ -86,30 +86,30 @@ export default function ProjectView({
   // レイアウトを作ることに絞って、見出しを組み替える: 案件名を押すと、その場で、案件名・会期を直せる（基本情報と同じ項目を書き換える。二重には持たない）。
   // 利益・警告の件数・日報の帯は、出さない（図に関わる警告は、図のそばに出る。案件名・会期の未入力は、見出しの色で分かる）
   const onLayout = sheet === 'layout';
-  /** 見出しの下の、案件名・会期の欄を開いているか */
-  const [metaOpen, setMetaOpen] = useState(false);
-  /** スマホの幅で、「出力」の欄（版・用紙・PDF・画像・吸着・編集する層＝レイアウトのツールバー）を開いているか。広い画面では、いつも出ている */
-  const [toolsOpen, setToolsOpen] = useState(false);
+  /**
+   * 見出しから、下へ開いている欄。'meta'＝案件名・会期の欄。'tools'＝スマホの幅の「出力・設定」（版・用紙・PDF・画像・吸着・編集する層＝レイアウトのツールバー。
+   * 広い画面では、いつも出ている）。開くのは、どちらか 1 つ（両方を開くと、案件名の欄が、「出力・設定」の中身を隠す）。
+   * どちらも、図の上に重ねて出す（図を、押し下げない。開け閉めで、図の位置・ページの位置が、変わらない）
+   */
+  const [drop, setDrop] = useState<'meta' | 'tools' | null>(null);
+  const metaOpen = drop === 'meta', toolsOpen = drop === 'tools';
   const headRef = useRef<HTMLDivElement>(null);
-  const goSheet = (s: Sheet) => { onSheet(s); setMetaOpen(false); setToolsOpen(false); };
-  // 案件名・会期の欄は、欄の外を押す・Esc で閉じる（図の上に重ねて出すので、図に戻るときに、閉じる手間を掛けない）
+  const goSheet = (s: Sheet) => { onSheet(s); setDrop(null); };
+  // 開いた欄は、欄の外を押す・Esc で閉じる（図の上に重ねて出すので、図に戻るときに、閉じる手間を掛けない）。
+  // 「出力・設定」の中身は、見出しの外（レイアウトの編集画面の中の .toolwrap）にあるので、そこも、欄の中として扱う
   useEffect(() => {
-    if (!metaOpen) return undefined;
-    const outside = (e: Event) => { if (!headRef.current?.contains(e.target as Node)) setMetaOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMetaOpen(false); };
+    if (!drop) return undefined;
+    const outside = (e: Event) => {
+      const t = e.target as Element | null;
+      if (t && (headRef.current?.contains(t) || t.closest?.('.toolwrap'))) return;
+      setDrop(null);
+    };
+    // 日本語の変換を取り消す Esc では、閉じない（変換中の文字が、案件名に残ったまま、欄が閉じてしまう）
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) setDrop(null); };
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', esc);
     return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', esc); };
-  }, [metaOpen]);
-  // 「出力・設定」を開いたとき、開いた欄（ツールバー）が、見出しの裏・画面の上に出てしまうなら、見える所まで、ページを戻す
-  // （ページを下へ送ってから開いたとき。ブラウザによっては、上に入った分だけ、ページを送って、見えていたものの位置を保つ）
-  useEffect(() => {
-    if (!toolsOpen || !onLayout) return;
-    const bar = document.querySelector<HTMLElement>('.pv--layout .toolbar');
-    if (!bar) return;
-    const over = stickyBottom() + 4 - bar.getBoundingClientRect().top;
-    if (over > 0) window.scrollBy(0, -over);
-  }, [toolsOpen, onLayout]);
+  }, [drop]);
   const warnings = useMemo(() => projectWarnings(p, data), [p, data]);
   const est = useMemo(() => estimate(p, data), [p, data]);
   // JCOS 案件（請求と実費を分ける収支）。それ以外は、従来の汎用の試算
@@ -138,6 +138,7 @@ export default function ProjectView({
   const periodShort = !dates.length ? '' : dates.length === 1 ? monthDay(dates[0]) : `${monthDay(dates[0])}〜${monthDay(dates[dates.length - 1])}`;
   const nameWarn = wOf('project:name');
   const periodWarn = wOf('project:endDate');
+  const venueWarn = wOf('project:venueId');
 
   // ── 会場を、その場で足す（会場タブへ行かなくてよいように） ──
   const addVenue = () => {
@@ -267,7 +268,7 @@ export default function ProjectView({
         {onLayout ? (
           <h2>
             {/* 案件名を押すと、その場で、案件名・会期を直せる（Version 7.2。それまでは、図の下の「✎ 案件名・会期を直す」。見つけにくかった） */}
-            <button className="pv__title" onClick={() => setMetaOpen((v) => !v)} aria-expanded={metaOpen} title="押すと、案件名・会期を直せます" data-testid="meta-toggle">
+            <button className="pv__title" onClick={() => setDrop((d) => (d === 'meta' ? null : 'meta'))} aria-expanded={metaOpen} title="押すと、案件名・会期を直せます" data-testid="meta-toggle">
               <span className="pv__titletext" data-testid="meta-now">
                 <span className={`pv__name${nameWarn ? ' is-missing' : ''}`}>{p.name.trim() ? p.name : '（名称未設定）'}</span>
                 <small className="pv__sub">
@@ -287,9 +288,9 @@ export default function ProjectView({
         {onLayout ? (
           <>
             {/* スマホの幅だけ（広い画面では、アプリの見出しに出ている・ツールバーは、いつも出ている） */}
-            {sync && <span className={`pv__sync pv__sync--${sync.tone}`} title={sync.label} data-testid="pv-sync">{sync.label}</span>}
+            {sync && <span className={`pv__sync pv__sync--${sync.tone}`} title={sync.label} data-testid="pv-sync">{sync.short}</span>}
             <button
-              className="pv__tools" onClick={() => setToolsOpen((v) => !v)} aria-expanded={toolsOpen} data-testid="tools-toggle"
+              className="pv__tools" onClick={() => setDrop((d) => (d === 'tools' ? null : 'tools'))} aria-expanded={toolsOpen} data-testid="tools-toggle"
               aria-label={`出力・設定（PDF・画像・用紙・吸着・編集する層）を${toolsOpen ? '閉じる' : '開く'}`}
             ><span className="pv__toolstext">出力<br />設定</span><span aria-hidden="true">{toolsOpen ? '▴' : '▾'}</span></button>
           </>
@@ -305,15 +306,17 @@ export default function ProjectView({
             <label>終了日<input type="date" value={p.endDate} className={periodWarn ? 'is-warn' : undefined} onChange={(e) => set({ endDate: e.target.value })} data-testid="meta-end" /></label>
             {/* 入れた会期の確かめ（曜日・日数）。スマホの幅の見出しには、月日だけを出しているので */}
             {period && !periodWarn && <p className="pv__metadays" data-testid="meta-days">{period}</p>}
-            {(nameWarn || periodWarn) && (
+            {(nameWarn || periodWarn || venueWarn) && (
               <ul className="pv__metawarn" data-testid="meta-warn">
                 {nameWarn && <li>⚠ {nameWarn}</li>}
                 {periodWarn && <li>⚠ {periodWarn}</li>}
+                {/* 会場は、ここでは変えない（会場を変えると、図の雛形が入れ替わる）。見出しで黄色にしているので、直す場所を示す */}
+                {venueWarn && <li data-testid="meta-venue-hint">⚠ {venueWarn} 会場は、下の「基本情報」で選べます。</li>}
               </ul>
             )}
             <div className="pv__metafoot">
               <span className="panel__hint">「基本情報」と同じ内容です（ここで直すと、基本情報・図のタイトル・会期も、一緒に変わります）。</span>
-              <button onClick={() => setMetaOpen(false)} data-testid="meta-close">閉じる</button>
+              <button onClick={() => setDrop(null)} data-testid="meta-close">閉じる</button>
             </div>
           </div>
         )}
@@ -493,8 +496,9 @@ export default function ProjectView({
             images={p.images}
             promoImages={p.promoImages}
             promoBook={book}
-            // スマホの幅では、ツールバー（版・用紙・PDF・画像・吸着・編集する層）を、見出しの「出力」で開け閉めする（Version 7.2）
-            toolsOpen={toolsOpen}
+            // スマホの幅では、ツールバー（版・用紙・PDF・画像・吸着・編集する層）を、見出しの「出力・設定」で開け閉めする（Version 7.2）。
+            // 広い画面では、渡さない（いつも出ている）
+            toolsOpen={phone ? toolsOpen : undefined}
             foreign={layoutForeign}
             // 出力の記録は、その時点の最新のレイアウトに足す（出力の処理中に、ほかの端末から届いた変更を消さない）
             onIssue={(version, fp, issuedAt) => onChange((x) => ({ ...x, layout: issueAs(x.layout, version, fp, issuedAt) }))}

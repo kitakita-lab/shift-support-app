@@ -1494,8 +1494,14 @@ add('E20', 'スマホで、レイアウトの画面の見出しから案件名�
   await until(firstProject, (p) => p.name === 'ikyu PC の回', 8000);
   eq(await until(() => nameOn(b), (t) => t === 'ikyu PC の回', 8000), 'ikyu PC の回', 'スマホの見出しの案件名（PC の基本情報で直したもの）');
   eq([await tid(b, 'meta-name').inputValue(), await tid(b, 'meta-end').inputValue()], ['ikyu PC の回', '2026-11-19'], 'スマホの、開いたままの欄の値');
-  // スマホを開き直しても、残る（一覧のカード）
   await tid(b, 'meta-close').click();
+  // スマホが圏外のとき: 見出しの保存の状態は、短い文（場所が狭いので。全文は、アプリの見出しと同じものを、title に持つ）。圏内に戻ると、「保存済み」に戻る
+  await b.context().setOffline(true);
+  eq(await until(() => tid(b, 'pv-sync').innerText(), (t) => t === 'オフライン', 8000), 'オフライン', '圏外のときの、スマホの見出しの保存の状態（短い文）');
+  eq(await tid(b, 'pv-sync').getAttribute('title'), 'オフライン（最後に受信した内容を表示）', '全文（アプリの見出しに出す文と、同じ）');
+  await b.context().setOffline(false);
+  eq(await until(() => tid(b, 'pv-sync').innerText(), (t) => t === '保存済み', 20000), '保存済み', '圏内に戻ったあとの、保存の状態');
+  // スマホを開き直しても、残る（一覧のカード）
   await b.reload();
   await b.locator('[data-testid="project-card"]', { hasText: 'ikyu PC の回' }).first().waitFor({ timeout: 20000 });
   const p2 = await firstProject();

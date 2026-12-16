@@ -276,6 +276,11 @@ export default function App() {
     : onShared ? sharedLabel()
     : `この端末に保存${shared.unsent > 0 ? `／共有: 未送信 ${shared.unsent} 件` : ''}`;
   const syncTone = onShared && (shared.phase === 'error' || shared.phase === 'unregistered') ? 'error' : onShared ? 'shared' : 'local';
+  // スマホの幅のレイアウトの画面の見出し（Version 7.2）に出す、短い文。場所が狭い（全角 7 文字 × 2 行まで）ので、長い文は、要点だけにする
+  // （そのままだと、「オフライン（最後に受信した内容を表示）」は途中で切れ、「この端末に保存／共有: 未送信 N 件」は、件数が切れる）
+  const syncShort = onShared && shared.phase === 'ready' && !shared.online && shared.unsent === 0 ? 'オフライン'
+    : !onShared && isFirebaseConfigured && user && shared.unsent > 0 ? `端末に保存／未送信 ${shared.unsent} 件`
+    : syncLabel;
   const metaReport = (shared.report ?? (shared.meta?.report as MigrationReport | undefined)) || null;
   // 案件のレイアウトのシートを見せているか（Version 7.2）。スマホの幅では、その間、アプリの見出し・置き場所の帯・上のタブを畳んで、図の場所を広く取る
   // （畳むのは、スタイルの側。app.css の .app--layout。戻るのは、案件の見出しの「←」と、下のシートタブ）
@@ -307,7 +312,7 @@ export default function App() {
             key={open.id} sheet={openSheet} onSheet={setOpenSheet}
             project={open} data={data} onBack={() => setOpenId(null)}
             space={space} current={() => store.getProject(open.id)}
-            sync={{ label: syncLabel, tone: syncTone }}
+            sync={{ label: syncLabel, short: syncShort, tone: syncTone }}
             onChange={(fn) => store.updateProject(open.id, fn)}
             layoutForeign={space === 'shared' ? shared.foreign[`projects/${open.id}`] ?? 0 : 0}
             // 会場のもの（区画・動線を除く周辺環境）だけを、雛形に写す（domain/layout.ts の templateOf）

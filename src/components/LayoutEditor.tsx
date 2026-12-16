@@ -292,8 +292,9 @@ interface Props {
   /** レイアウトに置いた画像（フリーパーツの「画像」）。案件に持つ（project モード。番号 → 画像） */
   images?: Record<string, PartImage>;
   /**
-   * ツールバー（版・用紙・PDF・画像・吸着・編集する層）を、出すか（Version 7.2。project モード）。
-   * スマホの幅では、案件の見出しの「出力」で開け閉めする（閉じている間は、図の上の場所を取らない）。広い画面・雛形の編集では、いつも出す（未指定＝出す）
+   * ツールバー（版・用紙・PDF・画像・吸着・編集する層）を、開け閉めするときに渡す（Version 7.2。project モードの、スマホの幅）。true＝開いている・false＝閉じている。
+   * 案件の見出しの「出力・設定」で開け閉めする。開いたツールバーは、見出しのすぐ下に、図の上に重ねて出す（図を、押し下げない）。
+   * 広い画面・雛形の編集では、渡さない（未指定＝これまでどおり、図の上に、いつも出す）
    */
   toolsOpen?: boolean;
   /** 販促物のプレビュー画像（Version 7.1）。案件に持つ（project モード。番号 → 画像） */
@@ -335,6 +336,16 @@ export default function LayoutEditor({
     io.observe(el);
     return () => io.disconnect();
   }, []);
+  // スマホの幅の、案件のレイアウトの画面: 開いたツールバーを、案件の見出しのすぐ下に重ねる位置（見出しの下端。Version 7.2）。
+  // 開いたときに測る（文字を大きくしている端末では、見出しが高くなる。決め打ちにすると、ツールバーの上の端が、見出しの裏に入る）
+  const [toolsTop, setToolsTop] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!toolsOpen) return undefined;
+    const fit = () => setToolsTop(stickyBottom());
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [toolsOpen]);
   const drag = useRef<{
     /** 押している指（ポインタ）。ほかの指・ボタンの動きでは、動かさない */
     id: number;
@@ -2243,8 +2254,10 @@ export default function LayoutEditor({
 
   return (
     <div className={`editor${selBar || bgBar || offerBar ? ' editor--bar' : ''}`} tabIndex={0} onKeyDown={onKey}>
-      {/* スマホの幅の、案件のレイアウトの画面では、閉じておける（案件の見出しの「出力」で開け閉めする。Version 7.2）。
+      {/* スマホの幅の、案件のレイアウトの画面では、閉じておける（案件の見出しの「出力・設定」で開け閉めする。Version 7.2）。
+          開いたときは、見出しのすぐ下に、図の上に重ねて出す（.toolwrap＝高さ 0 の入れ物を、見出しの下に固定して、中身を下へはみ出させる。図を、押し下げない）。
           2 つのまとまり（編集の設定・出力）は、広い画面では、これまでどおり 1 行に並ぶ（まとまりの箱は、並びに関わらない）。スマホの幅では、出力を先に、1 まとまりずつ並べる */}
+      <div className="toolwrap" style={toolsOpen && toolsTop !== undefined ? { top: toolsTop } : undefined}>
       <div className={`toolbar${toolsOpen === false ? ' is-closed' : ''}`} ref={barRef} data-testid="toolbar">
         <div className="toolbar__group">
           {mode === 'project' && (
@@ -2282,6 +2295,7 @@ export default function LayoutEditor({
           {exported.shareable && <button onClick={share} data-testid="export-share">共有…（写真・ファイルに保存、送信）</button>}
         </div>
       )}
+      </div>
 
       <div className="editor__body">
         <aside className="editor__side">
@@ -2504,7 +2518,8 @@ export default function LayoutEditor({
       {bgBar}
       {offerBar}
 
-      {!barVisible && (
+      {/* ツールバーを閉じている間（スマホの幅の、案件のレイアウトの画面）は、いつも出す（「元に戻す」は、ここだけになる。見えているかの判定を、待たない） */}
+      {(toolsOpen === false || !barVisible) && (
         <div className="undofab" data-testid="undo-fab">
           <button onClick={undo} disabled={busy || history.current.length === 0} aria-label="元に戻す（直前の配置の変更を取り消す）">↩ 元に戻す</button>
         </div>

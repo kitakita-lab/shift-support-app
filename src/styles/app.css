@@ -899,10 +899,23 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
   .pv__head--layout .pv__tools { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 40px; padding: 0 8px; font-size: 12px; font-weight: 700; line-height: 1.2; }
   .pv__tools[aria-expanded='true'] { background: #e8f0fe; border-color: var(--accent); color: var(--accent); }
   .pv__meta { right: 0; top: 100%; width: auto; border-width: 0 0 1px; border-radius: 0 0 8px 8px; }
-  /* ツールバー（版・用紙・PDF・画像・吸着・編集する層）は、「出力」を押すまで出さない。開いたときは、出力を先に、1 まとまりずつ並べる */
+  /* ツールバー（版・用紙・PDF・画像／編集する層・吸着・元に戻す）は、「出力・設定」を押すまで出さない。開いたときは、出力を先に、1 まとまりずつ並べる。
+     開いたツールバーは、見出しのすぐ下に、図の上に重ねて出す（図を、押し下げない。開け閉めで、図の位置・ページの位置が、変わらない。
+     iPhone の Safari は、上に物が入っても、見ていた位置を保たないので、押し下げる作りでは、ページを送ったあとの開け閉めで、図が跳ぶ）。
+     .toolwrap＝高さ 0 の入れ物を、見出しの下に固定して、中身（ツールバーと、出力の結果）を、下へはみ出させる。
+     固定する位置（top）は、見出しの高さ。開いたときに測って、入れる（LayoutEditor の toolsTop。ここの 50px は、測る前の値） */
+  .pv--layout .toolwrap { position: sticky; top: 50px; z-index: 17; height: 0; margin: 0 -10px; }
   .pv--layout .toolbar.is-closed, .pv--layout .toolbar.is-closed + .exported { display: none; }
-  .pv--layout .toolbar { flex-direction: column; align-items: stretch; margin-bottom: 4px; }
+  .pv--layout .toolbar {
+    flex-direction: column; align-items: stretch; margin: 0; padding: 6px 12px 8px; border-width: 0 0 1px; border-radius: 0 0 8px 8px;
+    background: #fff; box-shadow: 0 6px 14px rgba(0, 0, 0, .22);
+  }
+  .pv--layout .exported { margin: 4px 8px 0; box-shadow: 0 4px 12px rgba(0, 0, 0, .22); }
   .pv--layout .toolbar__group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .pv--layout .toolbar__group--out { order: -1; padding-bottom: 8px; border-bottom: 1px dashed #c6c9ce; }
   .pv--layout .toolbar__spacer { display: none; }
+}
+@media (max-width: 350px) {
+  /* 幅 320px の端末（小さい iPhone・画面の表示を「拡大」にしている iPhone）: 保存の状態を狭めて、そのぶんを、案件名・会期に回す（会期が、切れないように） */
+  .pv__sync { max-width: 72px; padding: 2px 6px; }
 }
