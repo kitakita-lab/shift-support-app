@@ -29,6 +29,13 @@ export function useMediaQuery(query: string): boolean {
  * （送る前は、帯が、まだ固定の位置まで上がっていないことがある。見出しが 2 行に折り返している、など）
  */
 export function stickyBottom(): number {
+  // スマホの幅の、案件のレイアウトの画面（Version 7.2）: アプリの見出し・帯は出さず、案件の見出し（.pv__head--layout）だけが、上に固定される。
+  // 見出しから下へ開く、案件名・会期の欄は、高さに入らない（上に重ねて出すので。開け閉めで、図の大きさ・位置の基準が、変わらない）
+  const head = document.querySelector<HTMLElement>('.pv__head--layout');
+  if (head) {
+    const cs = getComputedStyle(head);
+    if (cs.position === 'sticky') return (parseFloat(cs.top) || 0) + head.getBoundingClientRect().height;   // 端数のまま（丸めると、図の下端が、下のタブに 1px 未満だけ隠れることがある）
+  }
   const bar = document.querySelector<HTMLElement>('.spacebar');
   if (!bar) return 44;
   const top = parseFloat(getComputedStyle(bar).top);

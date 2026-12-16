@@ -583,7 +583,7 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
   .panel--map .panel__btns button { min-height: 44px; }
 }
 
-/* ── Version 6.6: 図形・テキスト・画像（フリーパーツ）、1 台ごとの寸法と文字、図に出す項目、案件名・会期 ── */
+/* ── Version 6.6: 図形・テキスト・画像（フリーパーツ）、1 台ごとの寸法と文字、図に出す項目 ── */
 /* 「＋ 図形」の行（個数・収支には入らないもの）は、色を変える */
 .quickadd__chips button.quickadd__free { background: #eef3fb; border-color: #bccdea; }
 /* スマホの幅: 「追加」の欄・拡大縮小・図の全体を、1 画面に収める。図が縦に長いときは、図の幅を狭める（幅は、画面の高さから、編集画面が決める） */
@@ -600,21 +600,10 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .checks__label { flex: 1 0 100%; font-size: 12px; color: var(--sub); }
 .checks__item { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
 .checks__item input { flex: 0 0 auto; width: 20px; height: 20px; margin: 0; }
-/* 案件名・会期を直す欄（図のすぐ下。図を、下へ押し下げない） */
-.figmeta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 8px; border-top: 1px solid var(--line); background: #fff; font-size: 13px; }
-.figmeta__now { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sub); }
-.figmeta__form { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: flex-end; }
-.figmeta__form label { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: var(--sub); }
-.figmeta__form input { height: 30px; min-width: 0; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 6px; font-size: 14px; background: #fff; }
-.figmeta__form .figmeta__name { flex: 1 1 220px; }
-.figmeta__name input { width: 100%; }
-.figmeta__form .panel__hint { flex: 1 0 100%; margin-top: 0; }
 @media (pointer: coarse), (max-width: 700px) {
   .swatches__chip { width: 40px; height: 40px; }
   .checks__item { min-height: 36px; }
   .checks__item input { width: 24px; height: 24px; }
-  .figmeta button { min-height: 40px; }
-  .figmeta__form input { height: 42px; font-size: 16px; }
 }
 
 /* ── Version 6.4（Issue #107・#109）: 図を中心にした操作と、レイアウトへの導線 ── */
@@ -835,4 +824,85 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
   .promo .panel__btns button { min-height: 44px; }
   .promobook button, .promolist__row { min-height: 56px; font-size: 14px; }
   .panel--promos > summary { min-height: 40px; }
+}
+
+/* ── Version 7.2: レイアウトの画面の見出し（案件名・会期を、その場で直す）と、スマホの幅での表示の整理 ── */
+/* 見出しの案件名は、ボタン。押すと、すぐ下に、案件名・会期の欄が開く（枠と鉛筆の印で、直せることが分かるようにする） */
+.pv__head--layout { position: relative; }
+.pv__title {
+  display: flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; padding: 3px 10px;
+  border: 1px solid #dadce0; border-radius: 6px; background: #fff; text-align: left; white-space: normal;
+}
+.pv__titletext { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
+.pv__name { min-width: 0; font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+.pv__head--layout h2 small.pv__sub { display: block; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.pv__pencil { flex: 0 0 auto; color: var(--accent); font-size: 15px; font-weight: 400; }
+/* 未入力（案件名・会期・会場）は、色で分かるようにする（レイアウトのシートでは、警告の件数のボタンを出さない） */
+.pv__title .is-missing { color: #8a5a00; background: var(--warn-bg); border-radius: 3px; box-shadow: 0 0 0 2px var(--warn-bg); }
+/* 保存の状態・「出力」の開け閉めは、スマホの幅だけ（広い画面では、アプリの見出しに出ている・ツールバーは、いつも出ている） */
+.pv__sync, .pv__tools { display: none; }
+/* 案件名・会期の欄。見出しの下に、重ねて出す（開け閉めで、図が上下に動かない・図の大きさの計算が変わらない） */
+.pv__meta {
+  position: absolute; z-index: 18; left: 0; top: calc(100% + 4px); width: min(560px, 100%);
+  display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: flex-end; padding: 10px 12px;
+  border: 1px solid #c6c9ce; border-radius: 8px; background: #fff; box-shadow: 0 4px 14px rgba(0, 0, 0, .22);
+  font-size: 13px; font-weight: 400;
+}
+.pv__meta label { display: flex; flex: 1 1 140px; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: var(--sub); }
+.pv__meta .pv__metaname { flex: 1 0 100%; }
+.pv__meta input { width: 100%; min-width: 0; height: 32px; border: 1px solid #dadce0; border-radius: 4px; padding: 2px 8px; font-size: 14px; background: #fff; color: var(--ink); }
+.pv__meta input.is-warn { background: var(--warn-bg); border-color: var(--warn-line); }
+.pv__metawarn { flex: 1 0 100%; list-style: none; margin: 0; padding: 0; color: #8a5a00; font-size: 12px; }
+.pv__metadays { flex: 1 0 100%; margin: 0; color: var(--sub); font-size: 12px; }
+.pv__metafoot { flex: 1 0 100%; display: flex; gap: 10px; align-items: center; }
+.pv__metafoot .panel__hint { flex: 1 1 0; margin: 0; }
+/* ツールバーの 2 つのまとまり（編集の設定・出力）。広い画面では、箱を、並びに関わらせない（これまでどおり、1 行に並ぶ） */
+.toolbar__group { display: contents; }
+@media (pointer: coarse), (max-width: 700px) {
+  .pv__meta input { height: 42px; font-size: 16px; }
+  .pv__metafoot button { min-height: 40px; }
+}
+@media (max-width: 700px) {
+  /* レイアウトのシートを見せている間は、アプリの見出し・置き場所の帯・上のタブを畳む（図の場所を、広く取る）。
+     案件の見出しを 1 行にして、画面の上に固定する: 「←」（案件一覧へ）・案件名（押すと直せる）・保存の状態・「出力」。
+     どちらのデータ（共有・この端末だけ）を開いているかは、見出しの下の線の色（帯と同じ色）と、保存の状態の文で分かる */
+  .app--layout .app__head, .app--layout .spacebar, .app--layout .app__tabs { display: none; }
+  .app--layout .app__main { padding-top: 0; }
+  .pv__head--layout {
+    position: sticky; top: 0; z-index: 18; flex-wrap: nowrap; gap: 6px; margin: 0 -10px 4px;
+    padding: 4px max(8px, env(safe-area-inset-right, 0px)) 4px max(8px, env(safe-area-inset-left, 0px));
+    background: #fff; border-bottom: 2px solid var(--accent);
+  }
+  .pv__head--layout.pv__head--local { border-bottom-color: var(--warn-line); }
+  .pv__head--layout .pv__back { flex: 0 0 auto; min-width: 40px; min-height: 40px; padding: 0; font-size: 17px; }
+  .pv__head--layout .pv__backtext { display: none; }
+  .pv__head--layout h2 { flex: 1 1 0; min-width: 0; }
+  /* （高さの下限は、.pv__head button の 36px より強い書き方で、40px にする） */
+  .pv__head--layout .pv__title { width: 100%; min-height: 40px; padding: 1px 8px; gap: 6px; }
+  .pv__titletext { flex: 1 1 0; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 0; }
+  .pv__name, .pv__head--layout h2 small.pv__sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+  .pv__name { font-size: 15px; line-height: 1.35; }
+  /* 2 行目（会場・会期）: 縮むのは、会場名だけ。会期（と、未入力の印）は、切らない */
+  .pv__head--layout h2 small.pv__sub { display: flex; font-size: 11px; line-height: 1.35; }
+  .pv__venue { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .pv__dot, .pv__period { flex: 0 0 auto; }
+  .pv__title .is-missing { box-shadow: none; }
+  /* 保存の状態: 長い文（「オフライン（最後に受信した内容を表示）」など）は、2 行までで切る（見出しを、1 行の高さに保つ） */
+  .pv__sync {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; flex: 0 1 auto; max-width: 96px;
+    padding: 2px 8px; border-radius: 10px; font-size: 11px; line-height: 1.25; text-align: center;
+  }
+  .pv__sync--shared { background: #e8f0fe; color: #174ea6; }
+  .pv__sync--local { background: #fff4c2; color: #7a5200; }
+  .pv__sync--error { background: #c5221f; color: #fff; }
+  /* 「出力・設定」（2 行に積む。見出しの横幅を、案件名に回すため） */
+  .pv__head--layout .pv__tools { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 40px; padding: 0 8px; font-size: 12px; font-weight: 700; line-height: 1.2; }
+  .pv__tools[aria-expanded='true'] { background: #e8f0fe; border-color: var(--accent); color: var(--accent); }
+  .pv__meta { right: 0; top: 100%; width: auto; border-width: 0 0 1px; border-radius: 0 0 8px 8px; }
+  /* ツールバー（版・用紙・PDF・画像・吸着・編集する層）は、「出力」を押すまで出さない。開いたときは、出力を先に、1 まとまりずつ並べる */
+  .pv--layout .toolbar.is-closed, .pv--layout .toolbar.is-closed + .exported { display: none; }
+  .pv--layout .toolbar { flex-direction: column; align-items: stretch; margin-bottom: 4px; }
+  .pv--layout .toolbar__group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pv--layout .toolbar__group--out { order: -1; padding-bottom: 8px; border-bottom: 1px dashed #c6c9ce; }
+  .pv--layout .toolbar__spacer { display: none; }
 }

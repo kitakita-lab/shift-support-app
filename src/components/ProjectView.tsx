@@ -1,5 +1,5 @@
 // 案件詳細。下部のシートタブ（基本情報／スタッフ配置／レイアウト／試算）で切り替える。
-import { ReactNode, useMemo, useState } from 'react';
+import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { assignmentHours, estimate, laborLine, unitMaterialCost } from '../domain/calc';
 import { issueAs } from '../domain/figure';
 import { defaultJcos, isJcos, jcosEstimate } from '../domain/jcos';
@@ -14,10 +14,10 @@ import JcosView from './JcosView';
 import LayoutEditor from './LayoutEditor';
 import NumInput from './NumInput';
 import ReportBar from './ReportBar';
-import { PHONE, useMediaQuery } from './useMedia';
+import { PHONE, stickyBottom, useMediaQuery } from './useMedia';
 
 // estimate＝内部の試算・収支。quote＝取引先に出す見積書（Version 7。内部の収支とは、別のもの）
-type Sheet = 'basic' | 'staff' | 'layout' | 'estimate' | 'quote';
+export type Sheet = 'basic' | 'staff' | 'layout' | 'estimate' | 'quote';
 const SHEETS: { id: Sheet; label: string }[] = [
   { id: 'basic', label: '基本情報' },
   { id: 'staff', label: 'スタッフ配置' },
@@ -48,10 +48,21 @@ interface Props {
   onAddVenue: (name: string) => Venue | null;
   /** この案件のレイアウトに、ほかの端末の変更が届いた回数（共有データのときだけ。LayoutEditor の foreign） */
   layoutForeign?: number;
-  /** 開いたときに、初めに見せるシート（最初の画面から、レイアウトを直に開くとき。Version 6.4）。指定しなければ、基本情報 */
-  initialSheet?: 'basic' | 'layout';
+  /**
+   * 見せているシートと、切り替え。持つのは、App の側（Version 7.2。それまでは、この部品の中）。
+   * スマホの幅のレイアウトのシートでは、アプリの見出し・帯・上のタブを畳む。畳むかどうかを、シートを描くのと同じ回の描画で決めるため
+   * （あとから合図を送ると、図を画面の上端に合わせる処理が、畳む前の位置で動いて、図が、上へ送られすぎる）。
+   * 最初の画面から、レイアウトを直に開くとき（Version 6.4）は、App が、初めから「レイアウト」にして渡す
+   */
+  sheet: Sheet;
+  onSheet: (sheet: Sheet) => void;
   /** 「見積書」のシートの中身（Version 7。見積書は、ほかの案件・見積書の入れ物のものも見るので、App.tsx が組み立てて渡す） */
   quoteSheet: ReactNode;
+  /**
+   * 保存の状態（「保存済み」「この端末に保存」など。アプリの見出しに出しているものと、同じ内容。Version 7.2）。
+   * スマホの幅のレイアウトの画面では、アプリの見出しを出さないので、案件の見出しに出す
+   */
+  sync?: { label: string; tone: 'shared' | 'local' | 'error' };
   onBack: () => void;
 }
 
@@ -68,10 +79,37 @@ function Field({ label, warn, children }: { label: string; warn?: string; childr
 }
 
 export default function ProjectView({
-  project: p, data, space, current, onChange, onSaveVenueTemplate, onSetVenueMap, onSaveVenueBg, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, initialSheet, quoteSheet, onBack,
+  project: p, data, space, current, onChange, onSaveVenueTemplate, onSetVenueMap, onSaveVenueBg, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, sheet, onSheet, quoteSheet, sync, onBack,
 }: Props) {
-  const [sheet, setSheet] = useState<Sheet>(initialSheet ?? 'basic');
   const [showWarn, setShowWarn] = useState(false);
+  // ── レイアウトのシートの見出し（Version 7.2） ──
+  // レイアウトを作ることに絞って、見出しを組み替える: 案件名を押すと、その場で、案件名・会期を直せる（基本情報と同じ項目を書き換える。二重には持たない）。
+  // 利益・警告の件数・日報の帯は、出さない（図に関わる警告は、図のそばに出る。案件名・会期の未入力は、見出しの色で分かる）
+  const onLayout = sheet === 'layout';
+  /** 見出しの下の、案件名・会期の欄を開いているか */
+  const [metaOpen, setMetaOpen] = useState(false);
+  /** スマホの幅で、「出力」の欄（版・用紙・PDF・画像・吸着・編集する層＝レイアウトのツールバー）を開いているか。広い画面では、いつも出ている */
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const headRef = useRef<HTMLDivElement>(null);
+  const goSheet = (s: Sheet) => { onSheet(s); setMetaOpen(false); setToolsOpen(false); };
+  // 案件名・会期の欄は、欄の外を押す・Esc で閉じる（図の上に重ねて出すので、図に戻るときに、閉じる手間を掛けない）
+  useEffect(() => {
+    if (!metaOpen) return undefined;
+    const outside = (e: Event) => { if (!headRef.current?.contains(e.target as Node)) setMetaOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMetaOpen(false); };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', esc); };
+  }, [metaOpen]);
+  // 「出力・設定」を開いたとき、開いた欄（ツールバー）が、見出しの裏・画面の上に出てしまうなら、見える所まで、ページを戻す
+  // （ページを下へ送ってから開いたとき。ブラウザによっては、上に入った分だけ、ページを送って、見えていたものの位置を保つ）
+  useEffect(() => {
+    if (!toolsOpen || !onLayout) return;
+    const bar = document.querySelector<HTMLElement>('.pv--layout .toolbar');
+    if (!bar) return;
+    const over = stickyBottom() + 4 - bar.getBoundingClientRect().top;
+    if (over > 0) window.scrollBy(0, -over);
+  }, [toolsOpen, onLayout]);
   const warnings = useMemo(() => projectWarnings(p, data), [p, data]);
   const est = useMemo(() => estimate(p, data), [p, data]);
   // JCOS 案件（請求と実費を分ける収支）。それ以外は、従来の汎用の試算
@@ -92,6 +130,14 @@ export default function ProjectView({
   const set = (patch: Partial<Project>) => onChange((x) => ({ ...x, ...patch }));
   const nWarn = warnings.filter((w) => w.severity === 'warn').length;
   const nInfo = warnings.length - nWarn;
+  // 見出しに出す会期。レイアウトのシートでは、未入力・誤り（終了日が開始日より前）も、ここで分かるようにする
+  const period = dates.length ? `${shortDate(dates[0])}〜${shortDate(dates[dates.length - 1])}（${dates.length}日間）` : '';
+  // スマホの幅のレイアウトの見出しでは、短く出す（曜日・日数を省く）。見出しは 1 行で、会場名が長くても、会期（と、未入力の印）が切れないようにするため。
+  // 曜日・日数は、案件名を押して開く欄で、確かめられる
+  const monthDay = (d: string) => { const [, m, day] = d.split('-'); return `${Number(m)}/${Number(day)}`; };
+  const periodShort = !dates.length ? '' : dates.length === 1 ? monthDay(dates[0]) : `${monthDay(dates[0])}〜${monthDay(dates[dates.length - 1])}`;
+  const nameWarn = wOf('project:name');
+  const periodWarn = wOf('project:endDate');
 
   // ── 会場を、その場で足す（会場タブへ行かなくてよいように） ──
   const addVenue = () => {
@@ -214,22 +260,72 @@ export default function ProjectView({
   const pcColsShown = jcosOn ? pcCols.filter((c) => ['contentId', 'plannedCount', 'maxTurns'].includes(c.key)) : pcCols;
 
   return (
-    <div className="pv">
-      <div className="pv__head">
-        <button onClick={onBack}>← 案件一覧</button>
-        <h2>{p.name || '（名称未設定）'}<small>{venue?.name ?? '会場未選択'}{dates.length ? `・${shortDate(dates[0])}〜${shortDate(dates[dates.length - 1])}（${dates.length}日間）` : ''}</small></h2>
-        <span className="pv__profit" data-testid="pv-profit" data-jcos={jcosOn ? '1' : '0'}>{jcosOn ? '粗利（管理上）' : '利益'} <b className={profit < 0 ? 'neg' : ''}>{yen(profit)}</b>{noStaff && <small className="pv__note" data-testid="pv-nostaff" title="配置した日・人数が、まだ入っていません。確定した実績ではありません">（アルバイト代 0 円で計算）</small>}</span>
-        <button className={`warnbtn${nWarn ? ' warnbtn--on' : ''}`} onClick={() => setShowWarn((v) => !v)}>
-          ⚠ 警告 {nWarn}件{nInfo > 0 ? `・参考 ${nInfo}件` : ''} {showWarn ? '▲' : '▼'}
-        </button>
+    <div className={`pv${onLayout ? ' pv--layout' : ''}`}>
+      <div className={`pv__head${onLayout ? ` pv__head--layout pv__head--${space}` : ''}`} ref={headRef}>
+        {/* 読み上げ・自動テストでの名前は、どの画面でも「← 案件一覧」。スマホの幅のレイアウトの画面では、「←」だけを見せる（見出しを 1 行に収める） */}
+        <button className="pv__back" onClick={onBack} aria-label="← 案件一覧">←<span className="pv__backtext"> 案件一覧</span></button>
+        {onLayout ? (
+          <h2>
+            {/* 案件名を押すと、その場で、案件名・会期を直せる（Version 7.2。それまでは、図の下の「✎ 案件名・会期を直す」。見つけにくかった） */}
+            <button className="pv__title" onClick={() => setMetaOpen((v) => !v)} aria-expanded={metaOpen} title="押すと、案件名・会期を直せます" data-testid="meta-toggle">
+              <span className="pv__titletext" data-testid="meta-now">
+                <span className={`pv__name${nameWarn ? ' is-missing' : ''}`}>{p.name.trim() ? p.name : '（名称未設定）'}</span>
+                <small className="pv__sub">
+                  <span className={`pv__venue${venue ? '' : ' is-missing'}`}>{venue?.name ?? '会場未選択'}</span>
+                  <span className="pv__dot">・</span>
+                  <span className={`pv__period${periodWarn ? ' is-missing' : ''}`} data-testid="meta-period">{(phone ? periodShort : period) || (!p.startDate || !p.endDate ? '会期未設定' : '会期を確認')}</span>
+                </small>
+              </span>
+              <span className="pv__pencil" aria-hidden="true">✎</span>
+            </button>
+          </h2>
+        ) : (
+          <h2>{p.name || '（名称未設定）'}<small>{venue?.name ?? '会場未選択'}{period ? `・${period}` : ''}</small></h2>
+        )}
+        {/* レイアウトのシートでは、利益を見せない（図を作ることに絞る）。要素は残す（図の操作で収支が変わらないことを、自動テストが、この値で確かめている） */}
+        <span className="pv__profit" hidden={onLayout} data-testid="pv-profit" data-jcos={jcosOn ? '1' : '0'}>{jcosOn ? '粗利（管理上）' : '利益'} <b className={profit < 0 ? 'neg' : ''}>{yen(profit)}</b>{noStaff && <small className="pv__note" data-testid="pv-nostaff" title="配置した日・人数が、まだ入っていません。確定した実績ではありません">（アルバイト代 0 円で計算）</small>}</span>
+        {onLayout ? (
+          <>
+            {/* スマホの幅だけ（広い画面では、アプリの見出しに出ている・ツールバーは、いつも出ている） */}
+            {sync && <span className={`pv__sync pv__sync--${sync.tone}`} title={sync.label} data-testid="pv-sync">{sync.label}</span>}
+            <button
+              className="pv__tools" onClick={() => setToolsOpen((v) => !v)} aria-expanded={toolsOpen} data-testid="tools-toggle"
+              aria-label={`出力・設定（PDF・画像・用紙・吸着・編集する層）を${toolsOpen ? '閉じる' : '開く'}`}
+            ><span className="pv__toolstext">出力<br />設定</span><span aria-hidden="true">{toolsOpen ? '▴' : '▾'}</span></button>
+          </>
+        ) : (
+          <button className={`warnbtn${nWarn ? ' warnbtn--on' : ''}`} onClick={() => setShowWarn((v) => !v)}>
+            ⚠ 警告 {nWarn}件{nInfo > 0 ? `・参考 ${nInfo}件` : ''} {showWarn ? '▲' : '▼'}
+          </button>
+        )}
+        {onLayout && metaOpen && (
+          <div className="pv__meta" data-testid="meta-form">
+            <label className="pv__metaname">案件名<input value={p.name} className={nameWarn ? 'is-warn' : undefined} onChange={(e) => set({ name: e.target.value })} data-testid="meta-name" /></label>
+            <label>開始日<input type="date" value={p.startDate} className={periodWarn ? 'is-warn' : undefined} onChange={(e) => set({ startDate: e.target.value })} data-testid="meta-start" /></label>
+            <label>終了日<input type="date" value={p.endDate} className={periodWarn ? 'is-warn' : undefined} onChange={(e) => set({ endDate: e.target.value })} data-testid="meta-end" /></label>
+            {/* 入れた会期の確かめ（曜日・日数）。スマホの幅の見出しには、月日だけを出しているので */}
+            {period && !periodWarn && <p className="pv__metadays" data-testid="meta-days">{period}</p>}
+            {(nameWarn || periodWarn) && (
+              <ul className="pv__metawarn" data-testid="meta-warn">
+                {nameWarn && <li>⚠ {nameWarn}</li>}
+                {periodWarn && <li>⚠ {periodWarn}</li>}
+              </ul>
+            )}
+            <div className="pv__metafoot">
+              <span className="panel__hint">「基本情報」と同じ内容です（ここで直すと、基本情報・図のタイトル・会期も、一緒に変わります）。</span>
+              <button onClick={() => setMetaOpen(false)} data-testid="meta-close">閉じる</button>
+            </div>
+          </div>
+        )}
       </div>
-      {showWarn && (
+      {showWarn && !onLayout && (
         <ul className="warnlist">
           {warnings.length === 0 && <li>警告はありません。</li>}
           {warnings.map((w: Warning, i) => <li key={i} className={`warnlist__${w.severity}`}>{w.severity === 'warn' ? '⚠' : 'ℹ'} {w.message}</li>)}
         </ul>
       )}
-      {jcosOn && <ReportBar project={p} data={data} scope={space} current={current} onChange={onChange} onAddVenueAlias={onAddVenueAlias} conflicts={j?.conflicts} />}
+      {/* 日報の帯は、レイアウトのシートでは見せない（開け閉め・入力の途中の状態を残すため、外さずに、隠す） */}
+      {jcosOn && <div hidden={onLayout}><ReportBar project={p} data={data} scope={space} current={current} onChange={onChange} onAddVenueAlias={onAddVenueAlias} conflicts={j?.conflicts} /></div>}
 
       <div className="pv__body">
         {sheet === 'basic' && (
@@ -397,8 +493,8 @@ export default function ProjectView({
             images={p.images}
             promoImages={p.promoImages}
             promoBook={book}
-            // 案件名・会期を、レイアウトの画面から直す（基本情報と同じ項目を、そのまま書き換える。二重には持たない）
-            onMeta={(patch) => set(patch)}
+            // スマホの幅では、ツールバー（版・用紙・PDF・画像・吸着・編集する層）を、見出しの「出力」で開け閉めする（Version 7.2）
+            toolsOpen={toolsOpen}
             foreign={layoutForeign}
             // 出力の記録は、その時点の最新のレイアウトに足す（出力の処理中に、ほかの端末から届いた変更を消さない）
             onIssue={(version, fp, issuedAt) => onChange((x) => ({ ...x, layout: issueAs(x.layout, version, fp, issuedAt) }))}
@@ -508,7 +604,7 @@ export default function ProjectView({
 
       <nav className="sheettabs">
         {SHEETS.map((s) => (
-          <button key={s.id} className={sheet === s.id ? 'is-on' : ''} onClick={() => setSheet(s.id)} data-sheet={s.id}>{s.label}</button>
+          <button key={s.id} className={sheet === s.id ? 'is-on' : ''} onClick={() => goSheet(s.id)} data-sheet={s.id}>{s.label}</button>
         ))}
       </nav>
     </div>
