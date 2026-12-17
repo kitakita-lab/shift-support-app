@@ -2279,4 +2279,61 @@ add('F19', '共有データでも、控えだけを「元に戻す」で戻し�
   eq(A.errors, [], 'ブラウザのエラーが無いこと');
 }, V3);
 
+add('F20', '共有データでも、会場の基本レイアウトを登録できる（Version 7.3）。会場の行に保存され、会場の雛形・会場費・メモは、変わらない。ほかの端末の「何から作るか」に、サムネイルつきで出て、そこから作った案件は、共有データに入る（案件名・コンテンツ・スタッフ配置は、空から）。ほかの端末が、会場のメモを直しても、基本レイアウトは消えない。登録し直すときは、確かめてから。登録し直しても、ほかの端末のメモ・作ってある案件は、変わらない。読み込み直しても、残る', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  const t = (page, id) => page.locator(`[data-testid="${id}"]`);
+  const venueOf = async () => (await server('v3')).venues.find((v) => v.id === p0.venueId);
+  const projectOf = async (id) => (await server('v3')).projects.find((p) => p.id === id);
+  const plain = ({ base, order, rev, updatedBy, updatedAt, ...x }) => x;      // 基本レイアウトと、管理用の項目を除いた、会場の中身
+  const v0 = await venueOf();
+  ok(v0 && !('base' in v0), '前提: 共有の会場に、基本レイアウトは無い');
+  // A: 「この配置を会場の基本レイアウトに登録」→ 会場の行に、いまの配置の写しが入る。会場の、ほかの項目は、変わらない
+  await t(a, 'base-save').click();
+  const v1 = await until(venueOf, (v) => !!v?.base, 20000);
+  eq([v1.base.layout.items.length, v1.base.layout.env.length, v1.base.layout.version], [p0.layout.items.length, p0.layout.env.length, 1], 'サーバーの会場の行の、基本レイアウト（いまの配置の写し）');
+  same(plain(v1), plain(v0), '登録しても、会場の雛形・会場費・メモは、変わらない');
+  same((await projectOf(p0.id)).layout, p0.layout, '登録しても、案件の図は、変わらない');
+  await saved(a);
+  eq(A.dialogs.filter((x) => x.includes('基本レイアウト')), [], '未登録のときは、確かめずに登録する');
+  // B: 案件の一覧 → 新しいレイアウト → 会場 → 何から作るか。A が登録した基本レイアウトが、サムネイルつきで出る
+  await b.getByRole('button', { name: '← 案件一覧' }).click();
+  await t(b, 'new-layout').click();
+  await t(b, 'new-layout-venue').first().click();
+  await t(b, 'new-layout-how').waitFor();
+  const card = t(b, 'new-layout-from-base');
+  eq([await until(() => card.isDisabled(), (x) => x === false, 20000), await card.locator('svg').count()], [false, 1], 'B の「基本レイアウトから作成」（押せる・サムネイルが出る）');
+  await card.click();
+  await b.waitForSelector('.pv svg.layout-svg');
+  const made = (await until(() => server('v3'), (s) => s.projects.length === 2, 20000)).projects.find((p) => p.id !== p0.id);
+  eq([made.name, made.venueId, made.layout.items.length, made.layout.env.length, made.contents.length, made.assignments.length],
+    ['', p0.venueId, p0.layout.items.length, p0.layout.env.length, 0, 0], 'B が作った案件（サーバー）: 図は、基本レイアウトのとおり。案件名・コンテンツ・スタッフ配置は、空から');
+  await saved(b);
+  // B: 会場のメモを直す → サーバーの基本レイアウトは、消えない
+  await b.getByRole('button', { name: '← 案件一覧' }).click();
+  await tab(b, '会場');
+  await b.locator('[data-c="memo"]').first().fill('搬入口は裏');
+  await b.locator('[data-c="memo"]').first().blur();
+  const v2 = await until(venueOf, (v) => v?.memo === '搬入口は裏', 20000);
+  same(v2.base, v1.base, 'ほかの端末が、会場のメモを直しても、基本レイアウトは、そのまま');
+  await saved(b);
+  // A: バナーを足して、登録し直す（確かめる窓に、OK で答える）。B のメモ・B が作った案件は、変わらない
+  await addBanner(a);
+  await until(() => projectOf(p0.id), (p) => countOf(p, 'pt-banner') === countOf(p0, 'pt-banner') + 1, 20000);
+  await until(() => a.locator('[data-testid="base-hint"]').innerText(), (x) => x.includes('登録済みです'), 20000);
+  await t(a, 'base-save').click();
+  const v3 = await until(venueOf, (v) => v?.base?.layout.items.length === p0.layout.items.length + 1, 20000);
+  ok(A.dialogs.some((x) => x.includes('基本レイアウトが登録済みです') && x.includes('置き換えますか')), `登録し直す前に、確かめる（窓: ${JSON.stringify(A.dialogs)}）`);
+  eq([v3.memo, v3.base.layout.items.length], ['搬入口は裏', p0.layout.items.length + 1], 'A が登録し直したあと: B が直したメモは、消えない・基本レイアウトは、いまの配置');
+  same((await projectOf(made.id)).layout, made.layout, '基本レイアウトを登録し直しても、作ってある案件の図は、変わらない');
+  await saved(a);
+  // A: 読み込み直しても、残る（会場の一覧に「登録済み」）
+  const a2 = await reopen(A);
+  await tab(a2, '会場');
+  const rowText = await until(() => a2.locator('.grid tbody tr').first().innerText(), (x) => x.includes('登録済み'), 20000);
+  ok(rowText.includes(`登録済み（パーツ ${p0.layout.items.length + 1}）`), `読み込み直したあとの、会場の一覧: ${rowText.replace(/\s+/g, ' ')}`);
+  same((await venueOf()).base, v3.base, '読み込み直しても、サーバーの基本レイアウトは、そのまま（送り直さない）');
+  eq([...(await notices(a2)), ...(await notices(b))].filter((x) => x.includes('反映していません') || x.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
 await runFile('Version 3 で追加した確認項目', stopLegacyApp);
