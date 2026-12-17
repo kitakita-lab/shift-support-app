@@ -673,6 +673,16 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .lsrc__badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; vertical-align: 1px; }
 .lsrc__sub { color: var(--sub); font-size: 12px; }
 .lsrc__past { margin: 4px 0 8px; }
+@media (max-width: 700px) {
+  /* スマホの幅では、小さい図を左・説明を右に並べる（選択肢の全部が、ほぼ 1 画面に収まるように。縦に並べると、図 3 枚で、3 画面ぶんになる） */
+  .lsrc { grid-template-columns: 1fr; gap: 8px; }
+  .lsrc__card { display: grid; grid-template-columns: 132px minmax(0, 1fr); column-gap: 10px; row-gap: 2px; align-content: center; }
+  .lsrc__card > .lcard__thumb { grid-row: 1 / span 2; align-self: center; }
+  .lsrc__card > .lsrc__name { align-self: end; }
+  .lsrc__card > .lsrc__sub { align-self: start; }
+  /* 図の無いカード（基本レイアウトが未登録）は、1 列 */
+  .lsrc__card:disabled { grid-template-columns: 1fr; }
+}
 /* 会場の基本レイアウト（会場の画面）: 小さい図と、登録の状態 */
 .vbase { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; max-width: 900px; margin-bottom: 6px; }
 .vbase__thumb { flex: 0 0 240px; max-width: 100%; }
