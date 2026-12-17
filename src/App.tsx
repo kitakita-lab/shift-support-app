@@ -3,7 +3,7 @@ import AuthButton from './components/AuthButton';
 import Grid, { Col } from './components/Grid';
 import LayoutSvg from './components/LayoutSvg';
 import { ContentMaster, PartMaster, StaffMaster, VenueMaster } from './components/Masters';
-import ProjectView from './components/ProjectView';
+import ProjectView, { Sheet } from './components/ProjectView';
 import QuoteView from './components/QuoteView';
 import ReportImport, { forgetReportImports } from './components/ReportImport';
 import { MembersPanel, NoticeList, ReportTable, SharedPhasePanel, SpaceBar } from './components/Shared';
@@ -78,8 +78,9 @@ export default function App() {
   const { user, signOut } = useAuth();
   const [tab, setTab] = useState<Tab>('projects');
   const [openId, setOpenId] = useState<string | null>(null);
-  // 案件を開いたときに、初めに見せるシート（最初の画面から、レイアウトを直に開く。Version 6.4・Issue #109）
-  const [openSheet, setOpenSheet] = useState<'basic' | 'layout'>('basic');
+  // 開いている案件で、見せているシート。案件を開くたびに、決め直す（最初の画面から、レイアウトを直に開く。Version 6.4・Issue #109。ふつうは、基本情報から）。
+  // シートの切り替えも、ここで持つ（Version 7.2）: レイアウトのシートを見せているかを、同じ回の描画で、画面の全体（下の layoutOpen）に効かせるため
+  const [openSheet, setOpenSheet] = useState<Sheet>('basic');
   const openProject = (id: string, sheet: 'basic' | 'layout' = 'basic') => { setOpenSheet(sheet); setOpenId(id); };
   // 「新しいレイアウトを作る」の、会場を選ぶ欄を開いているか
   const [picking, setPicking] = useState(false);
@@ -275,10 +276,18 @@ export default function App() {
     : onShared ? sharedLabel()
     : `この端末に保存${shared.unsent > 0 ? `／共有: 未送信 ${shared.unsent} 件` : ''}`;
   const syncTone = onShared && (shared.phase === 'error' || shared.phase === 'unregistered') ? 'error' : onShared ? 'shared' : 'local';
+  // スマホの幅のレイアウトの画面の見出し（Version 7.2）に出す、短い文。場所が狭い（全角 7 文字 × 2 行まで）ので、長い文は、要点だけにする
+  // （そのままだと、「オフライン（最後に受信した内容を表示）」は途中で切れ、「この端末に保存／共有: 未送信 N 件」は、件数が切れる）
+  const syncShort = onShared && shared.phase === 'ready' && !shared.online && shared.unsent === 0 ? 'オフライン'
+    : !onShared && isFirebaseConfigured && user && shared.unsent > 0 ? `端末に保存／未送信 ${shared.unsent} 件`
+    : syncLabel;
   const metaReport = (shared.report ?? (shared.meta?.report as MigrationReport | undefined)) || null;
+  // 案件のレイアウトのシートを見せているか（Version 7.2）。スマホの幅では、その間、アプリの見出し・置き場所の帯・上のタブを畳んで、図の場所を広く取る
+  // （畳むのは、スタイルの側。app.css の .app--layout。戻るのは、案件の見出しの「←」と、下のシートタブ）
+  const layoutOpen = usable && tab === 'projects' && !!open && openSheet === 'layout';
 
   return (
-    <div className="app">
+    <div className={`app${layoutOpen ? ' app--layout' : ''}`}>
       <header className="app__head">
         <h1>KitaKita Lab ワークショップ運営プランナー</h1>
         <span className={`sync sync--${syncTone}`}>{syncLabel}</span>
@@ -300,9 +309,10 @@ export default function App() {
         {usable && <>
         {tab === 'projects' && open && (
           <ProjectView
-            key={open.id} initialSheet={openSheet}
+            key={open.id} sheet={openSheet} onSheet={setOpenSheet}
             project={open} data={data} onBack={() => setOpenId(null)}
             space={space} current={() => store.getProject(open.id)}
+            sync={{ label: syncLabel, short: syncShort, tone: syncTone }}
             onChange={(fn) => store.updateProject(open.id, fn)}
             layoutForeign={space === 'shared' ? shared.foreign[`projects/${open.id}`] ?? 0 : 0}
             // 会場のもの（区画・動線を除く周辺環境）だけを、雛形に写す（domain/layout.ts の templateOf）

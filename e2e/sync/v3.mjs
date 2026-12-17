@@ -1466,6 +1466,49 @@ add('E19', '矢印を押したままにして、続けて動かしている途�
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
 
+add('E20', 'スマホで、レイアウトの画面の見出しから案件名・会期を直すと、共有データに保存され、開いたままの PC の見出し・図のタイトルにも出る（図の中身は、変わらない）。PC の基本情報で直すと、スマホの見出し・開いたままの欄にも出る。開き直しても、残る', async ({ device: mk }) => {
+  const { a, b, p0 } = await pcAndPhone(mk);
+  const tid = (page, id) => page.locator(`[data-testid="${id}"]`);
+  const nameOn = async (page) => (await tid(page, 'meta-now').locator('.pv__name').innerText()).trim();
+  const figTexts = (page) => page.locator('svg.layout-svg text').allTextContents();
+  // スマホ: アプリの見出し・帯は出ていないが、どちらのデータか（共有）・保存の状態は、案件の見出しで分かる
+  eq([await b.locator('.app__head').isVisible(), await b.locator('.pv__head--layout.pv__head--shared').count()], [false, 1], 'スマホのレイアウトの画面: アプリの見出しは出さない・共有データの印（見出しの線の色）');
+  eq(await until(() => tid(b, 'pv-sync').innerText(), (t) => t === '保存済み', 8000), '保存済み', 'スマホの見出しの、保存の状態');
+  // スマホ: 見出しの案件名を押して、案件名・終了日を直す
+  await tid(b, 'meta-toggle').click();
+  await tid(b, 'meta-form').waitFor();
+  await tid(b, 'meta-name').fill('ikyu 共有の回');
+  await tid(b, 'meta-end').fill('2026-11-19');
+  const p1 = await until(firstProject, (p) => p.name === 'ikyu 共有の回' && p.endDate === '2026-11-19', 8000);
+  eq([p1.name, p1.startDate, p1.endDate], ['ikyu 共有の回', p0.startDate, '2026-11-19'], 'サーバーの案件（案件名・会期）');
+  same(p1.layout.items, p0.layout.items, 'サーバーの図（備品）は、変わらない');
+  same(p1.layout.env, p0.layout.env, 'サーバーの図（周辺環境）は、変わらない');
+  eq(await until(() => tid(b, 'pv-sync').innerText(), (t) => t === '保存済み', 8000), '保存済み', '保存したあとの、スマホの見出しの保存の状態');
+  // PC: 開いたままのレイアウトの画面の、見出し・図のタイトルに出る
+  eq(await until(() => nameOn(a), (t) => t === 'ikyu 共有の回', 8000), 'ikyu 共有の回', 'PC の見出しの案件名');
+  eq((await tid(a, 'meta-period').innerText()).trim(), '11/13(金)〜11/19(木)（7日間）', 'PC の見出しの会期');
+  ok((await until(() => figTexts(a), (ts) => ts.some((x) => x.includes('ikyu 共有の回')), 8000)).some((x) => x.includes('ikyu 共有の回')), 'PC の図のタイトルに、直した案件名が出ない');
+  // PC: 基本情報で直す → スマホの見出しと、開いたままの欄に出る
+  await sheet(a, '基本情報');
+  await a.locator('table.kv tr', { hasText: '案件名' }).locator('input').fill('ikyu PC の回');
+  await until(firstProject, (p) => p.name === 'ikyu PC の回', 8000);
+  eq(await until(() => nameOn(b), (t) => t === 'ikyu PC の回', 8000), 'ikyu PC の回', 'スマホの見出しの案件名（PC の基本情報で直したもの）');
+  eq([await tid(b, 'meta-name').inputValue(), await tid(b, 'meta-end').inputValue()], ['ikyu PC の回', '2026-11-19'], 'スマホの、開いたままの欄の値');
+  await tid(b, 'meta-close').click();
+  // スマホが圏外のとき: 見出しの保存の状態は、短い文（場所が狭いので。全文は、アプリの見出しと同じものを、title に持つ）。圏内に戻ると、「保存済み」に戻る
+  await b.context().setOffline(true);
+  eq(await until(() => tid(b, 'pv-sync').innerText(), (t) => t === 'オフライン', 8000), 'オフライン', '圏外のときの、スマホの見出しの保存の状態（短い文）');
+  eq(await tid(b, 'pv-sync').getAttribute('title'), 'オフライン（最後に受信した内容を表示）', '全文（アプリの見出しに出す文と、同じ）');
+  await b.context().setOffline(false);
+  eq(await until(() => tid(b, 'pv-sync').innerText(), (t) => t === '保存済み', 20000), '保存済み', '圏内に戻ったあとの、保存の状態');
+  // スマホを開き直しても、残る（一覧のカード）
+  await b.reload();
+  await b.locator('[data-testid="project-card"]', { hasText: 'ikyu PC の回' }).first().waitFor({ timeout: 20000 });
+  const p2 = await firstProject();
+  eq([p2.name, p2.startDate, p2.endDate], ['ikyu PC の回', p0.startDate, '2026-11-19'], '開き直したあとの、サーバーの案件');
+  eq([...(await notices(a)), ...(await notices(b))].filter((t) => t.includes('反映していません') || t.includes('保存できません')), [], 'どちらの端末にも、保存できなかった知らせは出ない');
+}, V3);
+
 // ── F … 図の保存は、確かめてから書く（保存の時点で、共有側の図が、編集を始めたときのままかを、サーバーの側で確かめる） ─────────
 // E は、ほかの端末の変更が「届いたあと」の操作を扱う。F は、届く前に送ってしまう場合（2 台が、ほぼ同時に保存した・通信が遅い・
 // 圏外やサーバーにつながらない状態から戻った）を扱う。どの場合も、古い図をもとにした保存で、ほかの端末の図の変更を、知らせずに

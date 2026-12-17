@@ -66,6 +66,27 @@ async function openProject(page, what = '11/13') {
 }
 async function setup(page) { await loadSample(page); await openProject(page); }
 const back = (page) => page.getByRole('button', { name: '← 案件一覧' }).click();
+// ── スマホの幅の、案件のレイアウトの画面（Version 7.2） ──
+// ツールバー（版・用紙・PDF・画像・吸着・編集する層）は、案件の見出しの「出力・設定」で開く（閉じている間は、図の上の場所を取らない）。
+// 広い画面・会場の雛形の編集では、いつも出ている（「出力・設定」のボタンは、見えない・無い）＝そのときは、下の補助は、何もせずに、中身だけを行う
+const toolsToggle = (page) => page.locator('[data-testid="tools-toggle"]');
+const toolsState = async (page) => { const t = toolsToggle(page); return (await t.count()) > 0 && (await t.isVisible()) ? await t.getAttribute('aria-expanded') : null; };
+const openTools = async (page) => { if ((await toolsState(page)) === 'false') await toolsToggle(page).click(); };
+const closeTools = async (page) => { if ((await toolsState(page)) === 'true') await toolsToggle(page).click(); };
+/** ツールバーの中のものを押す間だけ、開く。済んだら、閉じた状態に戻す（図の位置・大きさを、変えないため）。初めから開いていれば、そのまま */
+async function withTools(page, fn) {
+  const shut = (await toolsState(page)) === 'false';
+  if (shut) await toolsToggle(page).click();
+  try { return await fn(); } finally { if (shut) await closeTools(page); }
+}
+/** 編集する層（「パーツ配置」「周辺環境（雛形）」）を、切り替える */
+const layerTo = (page, name) => withTools(page, () => page.getByRole('button', { name }).click());
+/**
+ * 画面の上に固定されているものの、下端（ここより下が、見える範囲）。
+ * アプリの見出し・置き場所の帯。スマホの幅の、案件のレイアウトの画面では、それらを出さず、案件の見出しだけが、固定される（Version 7.2）
+ */
+const fixedBottom = (page) => page.evaluate(() => Math.max(0, ...[...document.querySelectorAll('.app__head, .spacebar, .pv__head--layout')]
+  .filter((x) => ['sticky', 'fixed'].includes(getComputedStyle(x).position)).map((x) => x.getBoundingClientRect().bottom)));
 /** 収支の計算方法を「JCOS案件」にするだけ（アルバイトは、どの日にも配置していない＝0 人のまま） */
 const toJcosBare = (page) => page.locator('[data-testid="calc-mode"] button', { hasText: 'JCOS案件' }).click();
 /**
@@ -199,7 +220,17 @@ add('P3', 'タッチ端末では、入力欄の文字が 16px 以上（iPhone �
   await tab(page, '案件');
   await openProject(page);
   for (const s of ['基本情報', 'スタッフ配置', 'レイアウト']) { await sheet(page, s); await check(`シート:${s}`); }
-  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  // レイアウトの見出しから開く、案件名・会期の欄と、「出力・設定」の中の欄（Version 7.2。開いている間だけ、画面にある）
+  await page.locator('[data-testid="meta-toggle"]').click();
+  await page.locator('[data-testid="meta-form"]').waitFor();
+  eq(await page.locator('[data-testid="meta-form"] input').count(), 3, '前提: 案件名・開始日・終了日の欄がある');
+  await check('レイアウト（案件名・会期の欄）');
+  await page.locator('[data-testid="meta-close"]').click();
+  await openTools(page);
+  ok(await page.locator('[data-testid="paper-select"]').isVisible(), '前提: 「出力・設定」を開くと、用紙の欄が出る');
+  await check('レイアウト（出力・設定）');
+  await closeTools(page);
+  await layerTo(page, '周辺環境（雛形）');
   await check('レイアウト（周辺環境）');
   await sheet(page, '基本情報');
   await toJcos(page);
@@ -569,7 +600,12 @@ add('U1', '図を操作している位置から、すぐに元に戻せる（上
   const fab = page.locator('[data-testid="undo-fab"] button');
   await page.evaluate(() => window.scrollTo(0, 0));
   await sleep(250);
-  eq(await page.locator('[data-testid="undo-fab"]').count(), 0, '上部のツールバーが見えている間は、出さない');
+  // スマホの幅では、ツールバー（「元に戻す」を含む）は、見出しの「出力・設定」を開くまで出ていない（Version 7.2）＝ページの先頭でも、右下の「元に戻す」が出ている
+  eq([await page.locator('[data-testid="toolbar"]').isVisible(), await page.locator('[data-testid="undo-fab"]').count()], [false, 1], 'ツールバーを閉じている間は、ページの先頭でも、右下に出す');
+  await openTools(page);
+  await until(() => page.locator('[data-testid="undo-fab"]').count(), (c) => c === 0);
+  eq([await page.locator('[data-testid="toolbar"]').isVisible(), await page.locator('[data-testid="undo-fab"]').count()], [true, 0], '上部のツールバーが見えている間は、出さない（ツールバーの「元に戻す」と、二重にしない）');
+  await closeTools(page);
   const label = page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ });
   await label.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await fab.waitFor();
@@ -654,6 +690,9 @@ add('F1', 'JSON バックアップを保存できる。保存用の URL は、3 
 add('F2', '配置図の PDF を保存できる。保存用の URL は、3 秒たっても破棄されていない', async ({ page }) => {
   await setup(page);
   await sheet(page, 'レイアウト');
+  // スマホの幅では、PDF・画像のボタンは、見出しの「出力・設定」の中（Version 7.2）
+  ok(!(await page.getByRole('button', { name: /PDF ダウンロード/ }).isVisible()), '前提: スマホの幅では、開くまで、PDF のボタンは出ていない');
+  await openTools(page);
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /PDF ダウンロード/ }).click()]);
   eq(dl.suggestedFilename(), 'ikyu_ラソラ札幌_20261113_イベント配置図_V1.pdf', '保存名');
   const bytes = await saved(dl);
@@ -783,12 +822,12 @@ const bgPoint = (page) => page.evaluate(() => {
 /**
  * 図の中の、画面上の点を探す。kind: 'other' ＝背景の四角でも、動かせるものでもない所（タイトル・未確認事項の枠など）／'movable' ＝動かせるもの（パーツ・周辺環境）の上
  */
-const figurePoint = (page, kind) => page.evaluate((k) => {
+const figurePoint = (page, kind, n = 24) => page.evaluate(([k, n]) => {
   const svg = document.querySelector('svg.layout-svg');
   const r = svg.getBoundingClientRect();
   const top = Math.max(r.top, 120), bottom = Math.min(r.bottom, window.innerHeight - 100);
-  for (let j = 1; j < 24; j++) for (let i = 2; i < 23; i++) {
-    const x = r.left + (r.width * i) / 24, y = top + ((bottom - top) * j) / 24;
+  for (let j = 1; j < n; j++) for (let i = 2; i < n - 1; i++) {
+    const x = r.left + (r.width * i) / n, y = top + ((bottom - top) * j) / n;
     const el = document.elementFromPoint(x, y);
     if (!el || el === svg || !svg.contains(el)) continue;
     const bg = el.tagName === 'rect' && el.parentNode === svg && el.getAttribute('fill') === '#faf9f6';
@@ -796,7 +835,7 @@ const figurePoint = (page, kind) => page.evaluate((k) => {
     if (k === 'other' ? !bg && !movable : movable) return { x, y };
   }
   return null;
-}, kind);
+}, [kind, n]);
 const undoDisabled = (page) => page.getByRole('button', { name: /元に戻す/ }).first().isDisabled();
 /** 指の操作（1 本でなぞる・2 本で広げる／狭める）を、ブラウザのタッチの入力として送る */
 async function touches(page) {
@@ -872,12 +911,12 @@ add('Z1', '図を拡大・縮小できる（＋／−／全体）。拡大して
   await tapOn(page, zoomIn(page));
   eq(await until(() => zoomPct(page), (t) => t === '225%'), '225%', '2 回押したあとの倍率');
   // 拡大中に出力しても、図の全体が画像になる（全体表示で出力したものと、同じ大きさ。画像にする SVG の範囲も、全体）
-  const pngSize = async () => {
+  const pngSize = () => withTools(page, async () => {
     const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-testid="export-png"]').click()]);
     const b = await saved(dl);
     await page.waitForFunction(() => !document.querySelector('.toolbar button.primary')?.disabled);
     return [b.readUInt32BE(16), b.readUInt32BE(20)];
-  };
+  });
   /** アプリが、画像にするために作った SVG（最後のもの）の viewBox */
   const exportedBox = async () => {
     const t = await until(() => page.evaluate(() => window.__svgs.at(-1)), (x) => !!x);
@@ -1068,14 +1107,13 @@ add('Z5', 'グループ（L 字）を選ぶと、まとめて回転・複製で�
 add('Z6', '周辺環境（区画）を選ぶと、図のそばの欄で、名称・補足・色・大きさを変えられ、複製できる（下の表まで行かなくてよい）', async ({ page }) => {
   await setup(page);
   await sheet(page, 'レイアウト');
-  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await layerTo(page, '周辺環境（雛形）');
   await page.locator('[data-testid="add-zone"]').click();
   const zoneLabel = page.locator('svg.layout-svg text', { hasText: /^区画名$/ });
   await zoneLabel.waitFor();
   // 図の上で、区画の端（ほかのものが重なっていない所）を押して選ぶ。
   // Version 6.4 から、「周辺環境（雛形）」の層でも、備品が重なった所を押すと、備品のほうが選ばれて、「パーツ配置」に切り替わる（R1）。
   // 「パーツ配置」の間は、区画は、押しても選ばれないので、備品に当たったら、層を戻してから、次の所を試す
-  const envLayer = page.getByRole('button', { name: '周辺環境（雛形）' });
   const zoneBox = () => page.evaluate(() => {
     const r = [...document.querySelectorAll('svg.layout-svg rect')].find((x) => x.getAttribute('fill-opacity') === '0.62' || x.getAttribute('stroke-dasharray') === '14 8');
     const b = (r ?? document.querySelector('svg.layout-svg')).getBoundingClientRect();
@@ -1086,7 +1124,7 @@ add('Z6', '周辺環境（区画）を選ぶと、図のそばの欄で、名称
   const panel = selPanel(page);
   let picked = false;
   for (const [fx, fy] of [[0.5, 0.5], [0.12, 0.12], [0.88, 0.12], [0.12, 0.88], [0.88, 0.88], [0.5, 0.1], [0.5, 0.9]]) {
-    if ((await layerOn(page)) !== '周辺環境（雛形）') await envLayer.click();
+    if ((await layerOn(page)) !== '周辺環境（雛形）') await layerTo(page, '周辺環境（雛形）');
     await center(zoneLabel);
     const zb = await zoneBox();
     await page.touchscreen.tap(zb.x + zb.w * fx, zb.y + zb.h * fy);
@@ -1185,7 +1223,7 @@ add('Z9', '区画を動かすと、中のパーツも一緒に動く（寸法が
   await selPanel(page).locator('[data-testid="nudge"]').waitFor();
   const p0 = await posOf(page);
   // 区画を足し、表で、商談席 1 を囲む位置・大きさにする
-  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await layerTo(page, '周辺環境（雛形）');
   await page.locator('[data-testid="add-zone"]').click();
   const row = page.locator('.editor__envgrid tbody tr', { has: page.locator('.grid__ro', { hasText: '区画（コンテンツ）' }) });
   const setCell = async (c, v) => { const el = row.locator(`[data-c="${c}"]`); await center(el); await el.fill(String(v)); await el.press('Enter'); };
@@ -1221,7 +1259,7 @@ add('Z9', '区画を動かすと、中のパーツも一緒に動く（寸法が
   await tapOn(page, panel.getByRole('button', { name: '右へ動かす' }));
   eq((await until(size, (z) => z[0] === z1[0] + 5))[0], z1[0] + 5, '区画だけを動かしたあとの位置');
   // 商談席 1 は、一緒に動かした分（ボタンで右 10・下 5 ＋ 指でなぞった分）だけ動いている
-  await page.getByRole('button', { name: 'パーツ配置' }).click();
+  await layerTo(page, 'パーツ配置');
   await tapOn(page, label);
   eq(await until(() => posOf(page), (p) => !!p), [p0[0] + 10 + dragged, p0[1] + 5, p0[2], p0[3]], '商談席 1 の位置（区画と一緒に動いた分だけ）');
   // 元に戻す（区画だけの移動 → 指での移動 → ボタンでの移動 3 回）と、商談席は元の位置に戻る
@@ -1253,7 +1291,8 @@ add('Z10', '図の、背景の四角ではない所（タイトル・未確認�
   await t.pinch({ x: box.x + box.width / 2, y: p.y }, 30, 60);          // その高さを中心に、2 倍に
   const pct = Number((await until(() => zoomPct(page), (x) => x !== '100%')).replace('%', ''));
   ok(near(pct, 200, 15), `前提: 2 本の指で、約 200% に拡大（${pct}%）`);
-  p = await figurePoint(page, 'other');
+  // 拡大した図では、細かい目で探す（会期の 1 行は、高さ 12px ほど。24 等分＝約 15px おきの目だと、行が、目の間に落ちることがある）
+  p = await figurePoint(page, 'other', 96);
   ok(p, '前提: 拡大した図の中に、背景でも、動かせるものでもない所が見えている');
   const a = await vbOf(page);
   y0 = await scrollYOf(page);
@@ -1324,7 +1363,7 @@ add('Z12', 'パーツを動かしている途中で 2 本目の指を置くと�
 add('Z13', '周辺環境の層で、指でなぞっても、選んでいないもの（通路・会場区画など）は動かず、ページが送られる。触れて選んでからなぞると、動く。「選択を外す」で、外せる', async ({ page }) => {
   await setup(page);
   await sheet(page, 'レイアウト');
-  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await layerTo(page, '周辺環境（雛形）');
   await showFigure(page);
   const t = await touches(page);
   const panel = selPanel(page);
@@ -1361,16 +1400,18 @@ add('Z13', '周辺環境の層で、指でなぞっても、選んでいない�
 add('Z14', '何も変わらない操作（図面の端にあるものを、さらに外へ動かす）では、版が進まない（出力済みの図は、出力済みのまま）。動いたときだけ、次の版になる', async ({ page }) => {
   await setup(page);
   await sheet(page, 'レイアウト');
-  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await layerTo(page, '周辺環境（雛形）');
   await page.locator('[data-testid="add-zone"]').click();
   const row = page.locator('.editor__envgrid tbody tr', { has: page.locator('.grid__ro', { hasText: '区画（コンテンツ）' }) });
   const setCell = async (c, v) => { const el = row.locator(`[data-c="${c}"]`); await center(el); await el.fill(String(v)); await el.press('Enter'); };
   await setCell('x', 0);
   await setCell('y', 0);
   // 出力して、「出力済み」にする
-  const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-testid="export-png"]').click()]);
-  await saved(dl);
-  await page.waitForFunction(() => !document.querySelector('.toolbar button.primary')?.disabled);
+  await withTools(page, async () => {
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.locator('[data-testid="export-png"]').click()]);
+    await saved(dl);
+    await page.waitForFunction(() => !document.querySelector('.toolbar button.primary')?.disabled);
+  });
   const state = async () => { const el = page.locator('[data-testid="version-state"]'); return [await el.getAttribute('data-status'), (await el.innerText()).replace(/\s+/g, ' ')]; };
   const s0 = await state();
   eq(s0[0], 'issued', '出力したあとの版の状態');
@@ -1526,7 +1567,7 @@ add('Z17', '区画を、ボタンで少しずつ動かしていっても、通�
   const c0 = await until(() => posOf(page), (p) => p && (p[0] !== p0[0] || p[1] !== p0[1]));
   ok(c0[0] > p0[0] + p0[2] && c0[1] === p0[1], `前提: 複製は、右隣にある（元 ${p0} ／ 複製 ${c0}）`);
   // 区画: 商談席 1 を囲み、右の辺は、複製の中心の 15cm 手前（複製は、区画の外）
-  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await layerTo(page, '周辺環境（雛形）');
   await page.locator('[data-testid="add-zone"]').click();
   const row = page.locator('.editor__envgrid tbody tr', { has: page.locator('.grid__ro', { hasText: '区画（コンテンツ）' }) });
   const setCell = async (k, v) => { const el = row.locator(`[data-c="${k}"]`); await center(el); await el.fill(String(v)); await el.press('Enter'); };
@@ -1549,7 +1590,7 @@ add('Z17', '区画を、ボタンで少しずつ動かしていっても、通�
   }
   eq((await size())[0], zx + 30, '6 回押したあとの、区画の位置');
   eq(await inside(), n1, '動かしている間の「一緒に動かすもの」の数（増えない）');
-  await page.getByRole('button', { name: 'パーツ配置' }).click();
+  await layerTo(page, 'パーツ配置');
   await tapOn(page, page.locator('svg.layout-svg tspan', { hasText: new RegExp(`^商談席${n0 + 1}$`) }));
   eq(await until(() => posOf(page), (p) => !!p), c0, '複製（区画の外にあった）の位置（動かない）');
   await tapOn(page, label);
@@ -1864,11 +1905,12 @@ add('Q5', 'スマホの幅では、図が、追加の表より上にある。「
   // 周辺環境の層でも、同じ並び（図 → 選択中 → 追加の欄）。「追加」の欄から足しても、図は動かない
   // 図の欄（「追加」・拡大縮小・図）の上端を、画面上部の固定の見出しのすぐ下に合わせると、図の全体まで、1 画面に収まる（下のタブに隠れない）
   await page.locator('.editor__canvas').evaluate((el) => {
-    const head = Math.max(...[...document.querySelectorAll('.app__head, .spacebar')].map((x) => x.getBoundingClientRect().bottom));
+    const head = Math.max(0, ...[...document.querySelectorAll('.app__head, .spacebar, .pv__head--layout')].filter((x) => ['sticky', 'fixed'].includes(getComputedStyle(x).position)).map((x) => x.getBoundingClientRect().bottom));
     window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - head - 2);
   });
   await sleep(250);
-  const headBottom = await page.evaluate(() => Math.max(...[...document.querySelectorAll('.app__head, .spacebar')].map((x) => x.getBoundingClientRect().bottom)));
+  const headBottom = await fixedBottom(page);
+  ok(headBottom > 40, `前提: 画面の上に、固定の見出しがある（下端 ${Math.round(headBottom)}）`);
   const tabsTop = (await page.locator('.sheettabs').boundingBox()).y;
   const chip = await page.locator('[data-testid="quick-env-zone"]').boundingBox(), zoom = await page.locator('[data-testid="zoombar"]').boundingBox(), figNow = await figure(page).boundingBox();
   ok(chip.y >= headBottom - 0.5, `「追加」の欄が、固定の見出しに隠れています（${Math.round(chip.y)} ／ 見出しの下端 ${Math.round(headBottom)}）`);
@@ -1978,7 +2020,7 @@ add('Q9', 'PC（マウス）でも、「追加」の欄から足せて、数値�
   // これまでの操作: 表の「＋ 通路」・層の切り替え・パーツの表の「＋」
   await page.getByRole('button', { name: '＋ 通路' }).click();
   eq((await until(() => openLayout(page), (l) => l.env.length === l0.env.length + 2)).env.length, l0.env.length + 2, '表の「＋ 通路」で足したあとの数');
-  await page.getByRole('button', { name: 'パーツ配置' }).click();
+  await layerTo(page, 'パーツ配置');
   await page.getByRole('button', { name: '椅子（制作席）を増やす' }).click();
   eq(await until(() => countOf(page, 'pt-chair'), (c) => c === l0.items.filter((i) => i.partTypeId === 'pt-chair').length + 1), l0.items.filter((i) => i.partTypeId === 'pt-chair').length + 1, '表の「＋」で足したあとの、椅子の数');
   eq(await selPanel(page).locator('[data-testid="nudge"]').count(), 0, '表の「＋」で足したものは、これまでどおり、選ばれない（続けて押す間に、欄の高さが変わらないように）');
@@ -2086,8 +2128,10 @@ add('Q12', 'スマホの幅で、パーツの表の「−」を押して、選�
   // 図に触れた時点で、覚えた位置は捨てる。捨てないと、欄が伸びた分だけ、ページが送られて、図が、指の下から動く）
   const plus = page.getByRole('button', { name: 'テーブル 150×60を増やす' });        // 表の 1 行目（図に、いちばん近い行）
   const label = page.locator('svg.layout-svg tspan', { hasText: /^ikyuアクセサリー$/ });   // 図の下のほうにあるパーツ
-  // 図の上のパーツと、表の「＋」が、同じ画面に入る位置にする（パーツを、固定の見出しのすぐ下に）
-  await label.evaluate((el) => window.scrollBy(0, el.getBoundingClientRect().top - 190));
+  // 図の上のパーツと、表の「＋」が、同じ画面に入る位置にする（パーツを、固定の見出しのすぐ下に。見出しの下端から 110px。
+  // Version 7.2 から、スマホの幅のレイアウトの画面では、固定されるのは、案件の見出しだけ＝下端は、80px ではなく、50px ほど）
+  const under = (await fixedBottom(page)) + 110;
+  await label.evaluate((el, y) => window.scrollBy(0, el.getBoundingClientRect().top - y), under);
   await sleep(250);
   const pb = await plus.boundingBox(), lb = await label.boundingBox();
   /** その位置を押したときに、当たるもの（図の上の、動かせるものなら「図のパーツ」。ボタンなら、その名前） */
@@ -2238,7 +2282,7 @@ add('R1', '層を切り替えずに、図の上の備品も、周辺環境（店
   const zone = await until(async () => (await openLayout(page)).env.find((e) => e.kind === 'zone'));
   ok(zone, '前提: 区画を足した');
   const withZone = await envOf();
-  await page.getByRole('button', { name: 'パーツ配置' }).click();                    // 選択が外れて、「パーツ配置」の層
+  await layerTo(page, 'パーツ配置');                    // 選択が外れて、「パーツ配置」の層
   await showFigure(page);
   const inZone = await freeCmIn(page, zone);
   ok(inZone, '前提: 区画の中に、何も置いていない所がある（「パーツ配置」の間、区画は、何もない所と同じに当たる）');
@@ -2261,12 +2305,12 @@ add('R1', '層を切り替えずに、図の上の備品も、周辺環境（店
   await typeNum(page, 'x', String(px));
   await typeNum(page, 'y', String(py));
   eq(await until(() => envBox(page), (b) => b[0] === px && b[1] === py), [px, py, 60, 60], '前提: 柱を、商談席 1 の真ん中に重ねた');
-  await page.getByRole('button', { name: 'パーツ配置' }).click();                    // 選択が外れて、「パーツ配置」の層
+  await layerTo(page, 'パーツ配置');                    // 選択が外れて、「パーツ配置」の層
   await showFigure(page);
   await tapCm(page, px + 30, py + 30);
   await selPanel(page).locator('[data-testid="nudge"]').waitFor();
   eq(await posOf(page), seat, '「パーツ配置」では、柱の下の備品が選ばれる');
-  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await layerTo(page, '周辺環境（雛形）');
   await showFigure(page);
   await tapCm(page, px + 30, py + 30);
   await selPanel(page).locator('[data-testid="env-size"]').waitFor();
@@ -2422,7 +2466,10 @@ add('R4', '最初の画面から、レイアウトを、直に開ける・作れ
   const fb = await figure(page).boundingBox(), vh = page.viewportSize().height;
   ok(fb.y > 0 && fb.y < vh * 0.5, `レイアウトを開いた直後に、図が、画面の上半分から始まっていない（図の上端 ${Math.round(fb.y)}）`);
   // 図の欄（「追加」の欄から）は、上に固定している見出し・帯の、すぐ下から始まる（隠れない・離れすぎない）
-  const headBottom = await page.evaluate(() => Math.max(...[...document.querySelectorAll('.app__head, .spacebar')].map((x) => x.getBoundingClientRect().bottom)));
+  // （Version 7.2 から、スマホの幅のレイアウトの画面では、アプリの見出し・置き場所の帯・上のタブを出さず、案件の見出しだけが、上に固定される）
+  eq(await page.evaluate(() => ['.app__head', '.spacebar', '.app__tabs'].map((q) => getComputedStyle(document.querySelector(q)).display)), ['none', 'none', 'none'], 'レイアウトの画面では、アプリの見出し・置き場所の帯・上のタブを、出さない');
+  const headBottom = await fixedBottom(page);
+  ok(headBottom > 40 && headBottom < 70, `案件の見出しは、1 行に収まっている（下端 ${Math.round(headBottom)}）`);
   const canvasTop = await page.locator('.editor__canvas').evaluate((el) => el.getBoundingClientRect().top);
   ok(canvasTop >= headBottom - 0.5 && canvasTop <= headBottom + 12, `図の欄の上端（${Math.round(canvasTop)}）が、固定の帯の下端（${Math.round(headBottom)}）のすぐ下になっていない`);
   ok(await onScreen(page, page.locator('[data-testid="quickadd"]')), '図のそばの「追加」の欄も、画面の中にある');
@@ -2463,6 +2510,13 @@ add('R4', '最初の画面から、レイアウトを、直に開ける・作れ
   const d2 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 2);
   const blank = d2.projects.find((x) => !d1.projects.some((y) => y.id === x.id));
   eq([blank.venueId, blank.layout.env.length, await sheetOn(page)], ['', 0, 'レイアウト'], '白紙のレイアウト: 会場なし・周辺環境なし・レイアウトのシート');
+  // 会場が無いことは、見出しの色で分かる。案件名を押して開く欄に、会場を選ぶ場所の案内が出る（この欄では、会場は変えない。Version 7.2）
+  eq(await page.locator('.pv__venue.is-missing').count(), 1, '見出しの「会場未選択」の印');
+  await tid(page, 'meta-toggle').click();
+  const venueHint = await tid(page, 'meta-venue-hint').innerText();
+  ok(venueHint.includes('会場が未選択です。') && venueHint.includes('「基本情報」'), `会場が未選択のときの案内: ${venueHint}`);
+  await tid(page, 'meta-close').click();
+  await tid(page, 'meta-form').waitFor({ state: 'detached' });
   // 「基本情報」を、下まで送ってから、下のタブで「レイアウト」に切り替えても、図が、画面の上から始まる
   // （送った位置が、そのまま残ると、図は、画面の上に隠れる。合わせる処理を、「図が、いまの位置より下にあるときだけ」にすると、図の上端が −429px になって、不合格になる）
   await back(page);
@@ -2533,7 +2587,7 @@ add('R6', 'PC（マウス）でも、「パーツ配置」の間は、会場区�
   await selPanel(page).locator('[data-testid="env-size"]').waitFor();
   eq([await envBox(page), await layerOn(page)], [[booth.x, booth.y, booth.w, booth.h], '周辺環境（雛形）'], '「会場区画を選ぶ」を押したあと');
   // 「周辺環境」の層で、何も選んでいないときに、マウスで、備品を押して、そのまま動かす
-  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();              // 選択が外れる（層は、「周辺環境」のまま）
+  await layerTo(page, '周辺環境（雛形）');              // 選択が外れる（層は、「周辺環境」のまま）
   await showFigure(page);
   const lb = await page.locator('svg.layout-svg tspan', { hasText: /^商談席1$/ }).boundingBox();
   const from = { x: lb.x + lb.width / 2, y: lb.y + lb.height / 2 };
@@ -2599,20 +2653,20 @@ const pixelsOf = (page, buf, type, pts) => page.evaluate(async ({ b64, type, pts
 const fullBox = (page) => page.evaluate(() => { const s = document.querySelector('svg.layout-svg'); const f = s.getAttribute('data-fullbox'); if (f) return f.split(/\s+/).map(Number); const v = s.viewBox.baseVal; return [v.x, v.y, v.width, v.height]; });
 /** 図面上の点（cm）→ 出力した画像の上の点（px）。pad は、画像の余白（図の幅に対する割合。PNG は 0.02・PDF の中の画像は 0） */
 const toImage = (vb, imgW, pad) => { const m = Math.round((imgW * pad) / (1 + 2 * pad)), s = (imgW - 2 * m) / vb[2]; return (X, Y) => [m + (X - vb[0]) * s, m + (Y - vb[1]) * s]; };
-async function exportPng(page) {
+const exportPng = (page) => withTools(page, async () => {
   const [dl] = await Promise.all([page.waitForEvent('download'), tid(page, 'export-png').click()]);
   const buf = await saved(dl);
   await page.waitForFunction(() => !document.querySelector('.toolbar button.primary')?.disabled);
   await sleep(200);
   return buf;
-}
-async function exportPdf(page) {
+});
+const exportPdf = (page) => withTools(page, async () => {
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /PDF ダウンロード/ }).click()]);
   const buf = await saved(dl);
   await page.waitForFunction(() => !document.querySelector('.toolbar button.primary')?.disabled);
   await sleep(200);
   return buf;
-}
+});
 /** PDF の中の、図の画像（JPEG） */
 const jpegOfPdf = (pdf) => { const s = pdf.indexOf('stream\n', pdf.indexOf('/DCTDecode')) + 7; return pdf.subarray(s, pdf.indexOf('\nendstream', s)); };
 const colorGap = (p, q) => Math.max(...p.map((v, k) => Math.abs(v - q[k])));
@@ -2960,32 +3014,85 @@ add('V5', '画像を、独立したパーツとして置ける（縮めて、案
   eq((await proj()).images[el.img], im, '再読み込みしたあとの、画像のデータ');
 }, phone);
 
-add('V6', 'レイアウトの画面から、案件名・会期を直せる（基本情報と同じデータ。二重に持たない）。直すと、図のタイトル・会期・基本情報が、一緒に変わる。基本情報で直しても、レイアウトの画面に出る', async ({ page }) => {
+add('V6', 'レイアウトの画面の見出しの案件名を押して、その場で、案件名・会期を直せる（鉛筆の印。基本情報と同じデータ。二重に持たない）。直すと、図のタイトル・会期・基本情報が、一緒に変わる。未入力・誤りは、見出しの色と、欄の注意で分かる。基本情報で直しても、レイアウトの画面に出る', async ({ page }) => {
   await setup(page);
   await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  await sleep(300);
   const pid = (await appData(page)).projects.find((x) => x.name === 'ikyu').id;
   const proj = async () => (await appData(page)).projects.find((x) => x.id === pid);
   const p0 = await proj();
-  ok((await tid(page, 'meta-now').innerText()).includes('ikyu'), '図のそばに、いまの案件名が出ていない');
-  // 開く: 案件名・開始日・終了日の欄が出る（文字は 16px 以上。iPhone が、入力時に画面を拡大しない）
-  await tapOn(page, tid(page, 'meta-toggle'));
-  await tid(page, 'meta-form').waitFor();
+  const toggle = tid(page, 'meta-toggle'), now = tid(page, 'meta-now'), form = tid(page, 'meta-form'), period = tid(page, 'meta-period');
+  const nameNow = async () => (await now.locator('.pv__name').innerText()).trim();
+  const missing = (loc) => loc.evaluate((el) => el.classList.contains('is-missing'));
+  /** いまの位置のまま、指で押す（見出しは、上に固定されている。画面の中央へ送ってから押す tapOn は、使わない） */
+  const tapHere = async (loc) => { const b = await loc.boundingBox(); await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2); };
+  // 見出しの案件名は、ページを送らなくても、画面の上端にある。指で押せる大きさで、鉛筆の印が付いている（直せることが、見て分かる）
+  const tb = await toggle.boundingBox();
+  ok(tb.y >= 0 && tb.y + tb.height <= 60 && tb.height >= 40, `案件名のボタンが、画面の上端の見出しに無い・小さい（上端 ${Math.round(tb.y)}・高さ ${Math.round(tb.height)}）`);
+  ok(await toggle.locator('.pv__pencil').isVisible(), '案件名に、鉛筆の印が無い');
+  eq([await nameNow(), (await period.innerText()).trim(), await toggle.getAttribute('aria-expanded')], ['ikyu', '11/13〜11/17', 'false'], '見出しの案件名・会期（スマホの幅では、月日だけ）・開け閉めの印');
+  eq([await missing(now.locator('.pv__name')), await missing(period)], [false, false], '入力が済んでいる間は、色を付けない');
+  eq(await page.locator('[data-testid="figmeta"]').count(), 0, '図の下の「案件名・会期を直す」（Version 6.6）は、もう無い（直す場所は、見出しの 1 か所）');
+  // 開く: 案件名・開始日・終了日の欄が、見出しのすぐ下に出る。図は、動かない（欄は、図の上に重ねて出す）
+  const fig0 = await figure(page).boundingBox();
+  await tapHere(toggle);
+  await form.waitFor();
+  eq(await toggle.getAttribute('aria-expanded'), 'true', '開いたときの印');
+  const hb = await page.locator('.pv__head').boundingBox(), fb = await form.boundingBox();
+  ok(Math.abs(fb.y - (hb.y + hb.height)) <= 6, `欄が、見出しのすぐ下に出ていない（欄の上端 ${Math.round(fb.y)} ／ 見出しの下端 ${Math.round(hb.y + hb.height)}）`);
+  ok(near((await figure(page).boundingBox()).y, fig0.y, 0.5), '欄を開いたら、図が動いた');
   for (const id of ['meta-name', 'meta-start', 'meta-end']) {
+    // 文字は 16px 以上（iPhone が、入力時に画面を拡大しない）。キーボードが出ても隠れない高さにある（iPhone のキーボードは、画面の下の半分ほどを覆う。欄は、上から 300px までに収める）
     const fs = await tid(page, id).evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
     ok(fs >= 16, `入力欄（${id}）の文字が、16px より小さい（${fs}px）`);
+    const b = await tid(page, id).boundingBox();
+    ok(b.y >= hb.y + hb.height - 6 && b.y + b.height <= 300 && b.height >= 40, `入力欄（${id}）が、画面の上のほうに無い・小さい（${Math.round(b.y)}〜${Math.round(b.y + b.height)}）`);
   }
   eq([await tid(page, 'meta-name').inputValue(), await tid(page, 'meta-start').inputValue(), await tid(page, 'meta-end').inputValue()], [p0.name, p0.startDate, p0.endDate], '欄の値は、基本情報と同じ');
-  // 案件名を直す → 案件のデータ・図のタイトルが変わる
+  eq([await tid(page, 'meta-days').innerText(), await tid(page, 'meta-warn').count()], ['11/13(金)〜11/17(火)（5日間）', 0], '欄の中の、会期の確かめ（曜日・日数）。入力が済んでいる間は、注意を出さない');
+  // 案件名を直す → 案件のデータ・図のタイトル・見出しが変わる
   await tid(page, 'meta-name').fill('ikyu 秋の回');
   eq((await until(proj, (p) => p.name === 'ikyu 秋の回')).name, 'ikyu 秋の回', '案件名（案件のデータ）');
   ok((await figureTexts(page)).some((x) => x.includes('ikyu 秋の回')), '図のタイトルが、変わらない');
-  // 終了日を直す → 案件のデータ・図の会期が変わる
+  eq(await nameNow(), 'ikyu 秋の回', '見出しの案件名');
+  // 終了日を直す → 案件のデータ・図の会期・見出しが変わる
   await tid(page, 'meta-end').fill('2026-11-18');
   const p1 = await until(proj, (p) => p.endDate === '2026-11-18');
   eq([p1.startDate, p1.endDate], [p0.startDate, '2026-11-18'], '会期（案件のデータ）');
   ok((await figureTexts(page)).some((x) => x.includes('会期') && x.includes('11/18')), `図の会期が、変わらない（${(await figureTexts(page)).filter((x) => x.includes('会期')).join(' / ')}）`);
+  eq([(await period.innerText()).trim(), await tid(page, 'meta-days').innerText()], ['11/13〜11/18', '11/13(金)〜11/18(水)（6日間）'], '見出しの会期・欄の中の確かめ');
   ok(same(p1.layout.items, p0.layout.items) && same(p1.layout.env, p0.layout.env), '案件名・会期を直して、図の中身が変わってしまった');
   eq(Object.keys(p1).filter((k) => !(k in p0)).filter((k) => k !== 'updatedAt'), [], '案件に、別の項目を増やさない（基本情報と同じ項目を、書き換える）');
+  // 未入力・誤りは、見出しの色と、欄の注意で分かる（レイアウトの画面には、警告の件数のボタンを出さないので）
+  await tid(page, 'meta-name').fill('');
+  await until(proj, (p) => p.name === '');
+  eq([await nameNow(), await missing(now.locator('.pv__name')), (await tid(page, 'meta-warn').innerText()).trim(), await tid(page, 'meta-name').evaluate((el) => el.classList.contains('is-warn'))],
+    ['（名称未設定）', true, '⚠ 案件名が未入力です。', true], '案件名を空にしたとき（見出し・色・注意・欄の色）');
+  await tid(page, 'meta-name').fill('ikyu 秋の回');
+  await tid(page, 'meta-end').fill('2026-11-10');
+  await until(proj, (p) => p.endDate === '2026-11-10');
+  eq([(await period.innerText()).trim(), await missing(period), (await tid(page, 'meta-warn').innerText()).trim(), await tid(page, 'meta-days').count()],
+    ['会期を確認', true, '⚠ 終了日が開始日より前になっています。', 0], '終了日を、開始日より前にしたとき');
+  await tid(page, 'meta-end').fill('');
+  await until(proj, (p) => p.endDate === '');
+  eq([(await period.innerText()).trim(), await missing(period), (await tid(page, 'meta-warn').innerText()).trim()], ['会期未設定', true, '⚠ 期間（開始日・終了日）が未入力です。'], '終了日を空にしたとき');
+  await tid(page, 'meta-end').fill('2026-11-18');
+  await until(proj, (p) => p.endDate === '2026-11-18');
+  eq([await nameNow(), (await period.innerText()).trim(), await missing(now.locator('.pv__name')), await missing(period), await tid(page, 'meta-warn').count()], ['ikyu 秋の回', '11/13〜11/18', false, false, 0], '入れ直したあと');
+  // 閉じる: 「閉じる」のボタン・欄の外（図）に触れる・案件名を、もう一度押す
+  await tapHere(tid(page, 'meta-close'));
+  await form.waitFor({ state: 'detached' });
+  await tapHere(toggle);
+  await form.waitFor();
+  const fg = await figure(page).boundingBox();
+  await page.touchscreen.tap(fg.x + fg.width * 0.3, fg.y + fg.height - 12);          // 欄の下に見えている、図の下の端
+  await form.waitFor({ state: 'detached' });
+  await tapHere(toggle);
+  await form.waitFor();
+  await tapHere(toggle);
+  await form.waitFor({ state: 'detached' });
+  eq(await toggle.getAttribute('aria-expanded'), 'false', '閉じたときの印');
   // 基本情報にも、同じ値が出る
   await sheet(page, '基本情報');
   eq([await kv(page, '案件名').inputValue(), await kv(page, '終了日').inputValue()], ['ikyu 秋の回', '2026-11-18'], '基本情報の案件名・終了日');
@@ -2993,9 +3100,156 @@ add('V6', 'レイアウトの画面から、案件名・会期を直せる（基
   await kv(page, '案件名').fill('ikyu 冬の回');
   await until(proj, (p) => p.name === 'ikyu 冬の回');
   await sheet(page, 'レイアウト');
-  ok((await tid(page, 'meta-now').innerText()).includes('ikyu 冬の回'), '基本情報で直した案件名が、レイアウトの画面に出ない');
+  eq(await nameNow(), 'ikyu 冬の回', '基本情報で直した案件名が、レイアウトの画面の見出しに出る');
   ok((await figureTexts(page)).some((x) => x.includes('ikyu 冬の回')), '基本情報で直した案件名が、図のタイトルに出ない');
 }, phone);
+
+add('X1', 'スマホの幅のレイアウトの画面は、図を作ることに絞った表示（Version 7.2）。アプリの見出し・置き場所の帯・上のタブ・利益・警告の件数・ツールバーを出さず、ページを送らなくても、図の全体が見える。見出しは 1 行で、上に固定（←・案件名・保存の状態・「出力・設定」）。「出力・設定」で、PDF・画像・用紙・吸着・編集する層が出る。ほかのシート・一覧に移ると、元の表示に戻る', async ({ page }) => {
+  await setup(page);
+  const shown = (q) => page.locator(q).first().isVisible();
+  const chrome = async () => [await shown('.app__head'), await shown('.spacebar'), await shown('.app__tabs'), await shown('.pv__profit'), await page.locator('.warnbtn').count()];
+  const tapHere = async (loc) => { const b = await loc.boundingBox(); await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2); };
+  const headBox = () => page.locator('.pv__head').boundingBox();
+  eq(await chrome(), [true, true, true, true, 1], '基本情報のシート: アプリの見出し・帯・上のタブ・利益・警告の件数が出ている');
+  const profit0 = await headProfit(page);
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  await sleep(300);
+  eq(await chrome(), [false, false, false, false, 0], 'レイアウトのシート: どれも出さない');
+  eq([await headProfit(page), await page.locator('.warnlist').count()], [profit0, 0], '利益は、隠しているだけ（値は、同じ）。警告の一覧も、出さない');
+  // 見出しは 1 行で、画面の上端。ページを送らなくても、「追加」の欄・拡大縮小・図の全体が、1 画面に入っている。図は、画面の幅いっぱい
+  const vw = page.viewportSize().width;
+  const head = await headBox(), tabsTop = (await page.locator('.sheettabs').boundingBox()).y;
+  eq(await scrollYOf(page), 0, 'レイアウトを開いたときに、ページを送らない（送らなくても、図が見える）');
+  ok(Math.round(head.y) === 0 && head.height <= 56, `見出しが、1 行で、画面の上端に無い（上端 ${head.y}・高さ ${head.height}）`);
+  for (const id of ['meta-toggle', 'pv-sync', 'tools-toggle']) ok(await onScreen(page, tid(page, id)), `見出しの「${id}」が、画面の中に無い`);
+  const bk = page.getByRole('button', { name: '← 案件一覧' });
+  eq((await bk.innerText()).trim(), '←', 'スマホの幅の見出しでは、「←」だけを見せる（読み上げの名前は、「← 案件一覧」のまま）');
+  const bkb = await bk.boundingBox(), tgb = await tid(page, 'tools-toggle').boundingBox();
+  ok(bkb.width >= 40 && bkb.height >= 40 && tgb.height >= 40 && tgb.width >= 40, '見出しのボタンが、指で押すには小さい');
+  eq(await overflowX(page), 0, 'ページの横のはみ出し');
+  const fb = await figure(page).boundingBox();
+  ok(fb.y >= head.y + head.height && fb.y + fb.height <= tabsTop + 0.5, `図の全体が、見出しと下のタブの間に入っていない（図 ${Math.round(fb.y)}〜${Math.round(fb.y + fb.height)} ／ 見出しの下端 ${Math.round(head.y + head.height)}・タブの上端 ${Math.round(tabsTop)}）`);
+  ok(fb.width >= vw - 30, `図が、画面の幅いっぱいに出ていない（幅 ${Math.round(fb.width)}）`);
+  ok((await onScreen(page, tid(page, 'quickadd'))) && (await onScreen(page, tid(page, 'zoombar'))), '「追加」の欄・拡大縮小が、画面の中に無い');
+  // 保存の状態は、アプリの見出しのものと、同じ文。どちらのデータ（共有・この端末だけ）かは、見出しの下の線の色でも分かる
+  eq(await tid(page, 'pv-sync').innerText(), await page.locator('.app__head .sync').evaluate((el) => el.textContent), '保存の状態（アプリの見出しと、同じ文）');
+  eq(await page.locator('.pv__head--layout.pv__head--local').count(), 1, 'この端末だけのデータの印（見出しの線の色）');
+  // 「出力・設定」: 初めは閉じている。開いた欄（ツールバー）は、見出しのすぐ下に、図の上に重ねて出る（図を、押し下げない。ページも、送らない）。PDF・画像（出力）が、先に並ぶ
+  const bar = tid(page, 'toolbar'), tools = tid(page, 'tools-toggle'), fab = tid(page, 'undo-fab');
+  const figY = async () => (await figure(page).boundingBox()).y;
+  const underHead = async (when) => {
+    const bb = await bar.boundingBox(), hb = await headBox();
+    ok(bb.y >= hb.y + hb.height - 0.5 && bb.y <= hb.y + hb.height + 12, `開いた欄が、見出しのすぐ下に見えていない（${when}。欄の上端 ${Math.round(bb.y)} ／ 見出しの下端 ${Math.round(hb.y + hb.height)}）`);
+  };
+  eq([await bar.isVisible(), await tools.getAttribute('aria-expanded'), await fab.count()], [false, 'false', 1], '初めは、閉じている（「元に戻す」は、右下に出ている）');
+  const fy0 = await figY();
+  await tapHere(tools);
+  await bar.waitFor();
+  await sleep(300);
+  await underHead('ページの先頭');
+  ok(near(await figY(), fy0, 0.5) && (await scrollYOf(page)) === 0, `「出力・設定」を開いたら、図が動いた・ページが送られた（図の上端 ${Math.round(fy0)} → ${Math.round(await figY())}・送り ${await scrollYOf(page)}）`);
+  const pdf = page.getByRole('button', { name: /PDF ダウンロード/ });
+  for (const [label, loc] of [['PDF', pdf], ['画像', tid(page, 'export-png')], ['用紙', tid(page, 'paper-select')], ['版', tid(page, 'version-state')], ['吸着', bar.locator('label', { hasText: '吸着' }).locator('select')], ['編集する層', bar.locator('.seg')], ['元に戻す', bar.getByRole('button', { name: /元に戻す/ })]]) {
+    ok(await onScreen(page, loc), `「出力・設定」を開いても、${label} が、画面の中に無い`);
+  }
+  ok((await pdf.boundingBox()).y < (await bar.locator('.seg').boundingBox()).y, '出力（PDF・画像）が、先に並んでいない');
+  await until(() => fab.count(), (c) => c === 0);
+  eq([await tools.getAttribute('aria-expanded'), await fab.count()], ['true', 0], '開いたときの印。「元に戻す」は、ツールバーの中のものだけ（右下のものは、出さない）');
+  // 開いたまま、案件名を押す → 「出力・設定」は閉じて、案件名・会期の欄が出る（2 つを、同時には開かない＝案件名の欄が、出力のボタンを隠さない）。逆も、同じ。図は、動かない
+  await tapHere(tid(page, 'meta-toggle'));
+  await tid(page, 'meta-form').waitFor();
+  eq([await bar.isVisible(), await tools.getAttribute('aria-expanded')], [false, 'false'], '案件名の欄を開いたら、「出力・設定」は閉じる');
+  await tapHere(tools);
+  await bar.waitFor();
+  eq([await tid(page, 'meta-form').count(), await onScreen(page, tid(page, 'export-png')), await tid(page, 'meta-toggle').getAttribute('aria-expanded')], [0, true, 'false'], '「出力・設定」を開いたら、案件名の欄は閉じる（出力のボタンが、隠れない）');
+  ok(near(await figY(), fy0, 0.5), `欄を入れ替えたら、図が動いた（${Math.round(fy0)} → ${Math.round(await figY())}）`);
+  // 図（欄の外）を押すと、閉じる
+  const fb2 = await figure(page).boundingBox();
+  await page.touchscreen.tap(fb2.x + fb2.width / 2, fb2.y + fb2.height - 6);
+  await until(() => bar.isVisible(), (v) => !v);
+  eq([await bar.isVisible(), await tools.getAttribute('aria-expanded'), await fab.count()], [false, 'false', 1], '図（欄の外）を押すと、閉じる（「元に戻す」は、右下に戻る）');
+  // ページを下へ送ってから開いても、ページは送られず、開いた欄は、見出しのすぐ下に出る（見ていた所が、動かない）。閉じても、動かない
+  // （iPhone の Safari は、上に物が入っても、見ていた位置を保たない。図を押し下げる作りにすると、送ったあとの開け閉めで、図が跳ぶ）
+  await page.evaluate(() => window.scrollTo(0, 400));
+  await sleep(200);
+  eq([Math.round((await headBox()).y), await shown('.app__head')], [0, false], 'ページを送っても、見出しは、画面の上端に残る');
+  const canvasTop = () => page.locator('.editor__canvas').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+  const c0 = await canvasTop();
+  await tapHere(tools);
+  await bar.waitFor();
+  await sleep(300);
+  await underHead('ページを 400px 送ったあと');
+  eq([await scrollYOf(page), await canvasTop()], [400, c0], '送ったあとに開いても、ページ・図の欄は、動かない');
+  ok((await onScreen(page, pdf)) && (await onScreen(page, tid(page, 'export-png'))), '送ったあとに開いても、PDF・画像のボタンが、画面の中にある');
+  await tapHere(tools);
+  await until(() => bar.isVisible(), (v) => !v);
+  eq([await scrollYOf(page), await canvasTop(), await tools.getAttribute('aria-expanded')], [400, c0, 'false'], 'もう一度押すと、閉じる（ページ・図の欄は、動かない）');
+  // ほかのシートへ移ると、元の表示に戻る。レイアウトに戻ると、また、絞った表示になる（「出力・設定」は、閉じている）
+  await tapHere(tools);
+  await bar.waitFor();
+  await sheet(page, '基本情報');
+  eq(await chrome(), [true, true, true, true, 1], '基本情報のシートに移ったとき');
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq([...(await chrome()), await bar.isVisible()], [false, false, false, false, 0, false], 'レイアウトのシートに戻ったとき（「出力・設定」は、閉じている）');
+  // 「←」で、案件の一覧に戻る（アプリの見出し・帯・上のタブが、戻る）
+  await bk.click();
+  await page.waitForSelector('[data-testid="project-cards"]');
+  eq([await shown('.app__head'), await shown('.spacebar'), await shown('.app__tabs')], [true, true, true], '一覧に戻ったとき');
+}, phone);
+
+add('X2', 'PC の幅のレイアウトの画面: アプリの見出し・上のタブ・ツールバーは、これまでどおり出ている（「出力・設定」のボタンは、出ない）。利益・警告の件数・日報の帯は、出さない（ほかのシートでは、出る）。案件名を押して、案件名・会期を直せる。Esc・欄の外を押す・案件名をもう一度押すと、閉じる', async ({ page }) => {
+  await setup(page);
+  const shown = (q) => page.locator(q).first().isVisible();
+  await toJcos(page);                                                                   // 日報の帯が出る案件（JCOS 案件）にする
+  const side = async () => [await shown('.pv__profit'), await page.locator('.warnbtn').count(), await shown('[data-testid="report-bar"]'), await page.locator('[data-testid="report-bar"]').count()];
+  eq(await side(), [true, 1, true, 1], '基本情報のシート: 粗利・警告の件数・日報の帯が出ている');
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq([await shown('.app__head'), await shown('.spacebar'), await shown('.app__tabs'), await shown('[data-testid="toolbar"]'), await shown('[data-testid="tools-toggle"]'), await shown('[data-testid="pv-sync"]')],
+    [true, true, true, true, false, false], 'レイアウトのシート（PC の幅）: アプリの見出し・帯・上のタブ・ツールバーは、出ている。「出力・設定」・保存の状態（見出しの中）は、出さない');
+  eq(await side(), [false, 0, false, 1], 'レイアウトのシート: 利益・警告の件数・日報の帯は、出さない（日報の帯は、隠すだけ。外さない）');
+  for (const [label, loc] of [['PDF', page.getByRole('button', { name: /PDF ダウンロード/ })], ['画像', tid(page, 'export-png')], ['用紙', tid(page, 'paper-select')], ['編集する層', page.locator('.toolbar .seg')]]) ok(await loc.isVisible(), `PC の幅では、${label} は、いつも出ている`);
+  eq((await page.getByRole('button', { name: '← 案件一覧' }).innerText()).trim(), '← 案件一覧', '「← 案件一覧」は、これまでどおり');
+  // 案件名を押す → 欄が、見出しのすぐ下に出る（図は、動かない）
+  const toggle = tid(page, 'meta-toggle'), form = tid(page, 'meta-form');
+  ok(await toggle.locator('.pv__pencil').isVisible(), '案件名に、鉛筆の印が無い');
+  eq((await tid(page, 'meta-period').innerText()).trim(), '11/13(金)〜11/17(火)（5日間）', '見出しの会期（広い画面では、曜日・日数も出す）');
+  // PC の幅では、案件の見出しは、固定しない。先の操作でページを送っていると、押すときに、見出しの見える所まで戻る。図の位置は、ページの中の位置で比べる
+  const figDocY = () => figure(page).evaluate((el) => el.getBoundingClientRect().top + window.scrollY);
+  const fig0 = await figDocY();
+  await toggle.click();
+  await form.waitFor();
+  const hb = await page.locator('.pv__head').boundingBox(), fbx = await form.boundingBox();
+  ok(fbx.y >= hb.y + hb.height - 1 && fbx.y <= hb.y + hb.height + 10, `欄が、見出しのすぐ下に出ていない（欄の上端 ${Math.round(fbx.y)} ／ 見出しの下端 ${Math.round(hb.y + hb.height)}）`);
+  ok(near(await figDocY(), fig0, 0.5), `欄を開いたら、図が、ページの中で動いた（${Math.round(fig0)} → ${Math.round(await figDocY())}）`);
+  const pid = (await appData(page)).projects.find((x) => x.name === 'ikyu').id;
+  const proj = async () => (await appData(page)).projects.find((x) => x.id === pid);
+  await tid(page, 'meta-name').fill('ikyu PC');
+  await tid(page, 'meta-start').fill('2026-11-14');
+  const p1 = await until(proj, (p) => p.name === 'ikyu PC' && p.startDate === '2026-11-14');
+  eq([p1.name, p1.startDate, p1.endDate], ['ikyu PC', '2026-11-14', '2026-11-17'], '案件のデータ');
+  eq([(await tid(page, 'meta-now').locator('.pv__name').innerText()).trim(), (await tid(page, 'meta-period').innerText()).trim()], ['ikyu PC', '11/14(土)〜11/17(火)（4日間）'], '見出しの案件名・会期');
+  ok((await figureTexts(page)).some((x) => x.includes('ikyu PC')), '図のタイトルが、変わらない');
+  // 閉じる: Esc・欄の外を押す・案件名を、もう一度押す。日本語の変換を取り消す Esc（変換中のキー）では、閉じない
+  await page.evaluate(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true })));
+  await sleep(150);
+  eq(await form.count(), 1, '変換中の Esc では、欄を閉じない');
+  await page.keyboard.press('Escape');
+  await form.waitFor({ state: 'detached' });
+  await toggle.click();
+  await form.waitFor();
+  await page.locator('[data-testid="zoombar"]').click({ position: { x: 3, y: 3 } });
+  await form.waitFor({ state: 'detached' });
+  await toggle.click();
+  await form.waitFor();
+  await toggle.click();
+  await form.waitFor({ state: 'detached' });
+  // ほかのシートでは、これまでどおり、利益・警告の件数・日報の帯が出る
+  await sheet(page, '試算');
+  eq(await side(), [true, 1, true, 1], '試算のシート: 粗利・警告の件数・日報の帯が出る');
+});
 
 add('V7', '出力の項目（タイトル・会期・制作表記・作成日・版数・凡例・未確認事項）を、出す・出さないで選べる。出さない項目のぶんの余白は取らず、図面が大きくなる。PDF は、A4 縦・横を選べる（用紙の向きだけを変えても、版数は上がらない）', async ({ page }) => {
   await setup(page);
@@ -4648,7 +4902,7 @@ add('W4', '微調整の矢印（下の帯）を、押したままにすると、
 add('W5', 'PC（マウス）でも、周辺環境の大きさの「＋」・微調整の矢印を、押したままにすると、続けて変わる（数値の欄も、一緒に変わる）。離したときに、1 回だけ保存する。Ctrl+Z の 1 回で戻る。押したまま、ボタンの外へ出ると、そこで止まる。押している途中の、キーでの操作は、受けない。キーボードで押したときは、1 回分', async ({ page }) => {
   await setup(page);
   await sheet(page, 'レイアウト');
-  await page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+  await layerTo(page, '周辺環境（雛形）');
   const shop = (await openLayout(page)).env.find((e) => e.kind === 'shop');
   const q = await screenOf(page, shop.x + shop.w / 2, shop.y + shop.h / 2);
   await page.mouse.click(q.x, q.y);

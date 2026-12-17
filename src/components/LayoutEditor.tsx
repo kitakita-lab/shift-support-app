@@ -163,6 +163,11 @@ const AXIS_RATIO = 0.25;
 const COMPACT = '(max-width: 900px)';
 /** スマホの幅で、図を 1 画面に収めるために狭めるときの、いちばん狭い幅（図の欄の幅に対する割合） */
 const FIG_MIN_SHARE = 0.6;
+/**
+ * 図の欄（「追加」の欄・拡大縮小・図）を、画面の上に固定した見出しの下に合わせるときの、見出しとのすき間（px）。
+ * 図の高さを 1 画面に収めるときも、同じ値で数える（Version 7.2。別々の値で数えると、図の下端が、下のタブに 1px 隠れる）
+ */
+const FIG_TOP_GAP = 4;
 /** 指で触れる端末か（大きさを変えるつまみの、触れる範囲を広げる） */
 const COARSE = '(pointer: coarse)';
 /** マウスの左ボタン・指・ペン（右クリックなどでは、図の操作を始めない。離した合図が届かずに、操作が残るのを避ける） */
@@ -286,8 +291,12 @@ interface Props {
   onNeedVenue?: () => void;
   /** レイアウトに置いた画像（フリーパーツの「画像」）。案件に持つ（project モード。番号 → 画像） */
   images?: Record<string, PartImage>;
-  /** 案件名・会期を、この画面から直す（project モード。基本情報と同じデータを、同じ更新で書く） */
-  onMeta?: (patch: { name?: string; startDate?: string; endDate?: string }) => void;
+  /**
+   * ツールバー（版・用紙・PDF・画像・吸着・編集する層）を、開け閉めするときに渡す（Version 7.2。project モードの、スマホの幅）。true＝開いている・false＝閉じている。
+   * 案件の見出しの「出力・設定」で開け閉めする。開いたツールバーは、見出しのすぐ下に、図の上に重ねて出す（図を、押し下げない）。
+   * 広い画面・雛形の編集では、渡さない（未指定＝これまでどおり、図の上に、いつも出す）
+   */
+  toolsOpen?: boolean;
   /** 販促物のプレビュー画像（Version 7.1）。案件に持つ（project モード。番号 → 画像） */
   promoImages?: Record<string, PartImage>;
   /** これまでに使った販促物（Version 7.1。project モード。すべての案件の図の控えから集めたもの。新しいものから）。選ぶと、このパーツの控えに写す */
@@ -299,7 +308,7 @@ type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id:
 
 export default function LayoutEditor({
   mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', venueAliases, startDate = '', endDate = '', warnings = [],
-  onReloadTemplate, onSaveAsTemplate, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, onMeta,
+  onReloadTemplate, onSaveAsTemplate, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, toolsOpen,
   promoImages, promoBook,
 }: Props) {
   const [layer, setLayer] = useState<'parts' | 'env'>(mode === 'template' ? 'env' : 'parts');
@@ -327,6 +336,16 @@ export default function LayoutEditor({
     io.observe(el);
     return () => io.disconnect();
   }, []);
+  // スマホの幅の、案件のレイアウトの画面: 開いたツールバーを、案件の見出しのすぐ下に重ねる位置（見出しの下端。Version 7.2）。
+  // 開いたときに測る（文字を大きくしている端末では、見出しが高くなる。決め打ちにすると、ツールバーの上の端が、見出しの裏に入る）
+  const [toolsTop, setToolsTop] = useState<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!toolsOpen) return undefined;
+    const fit = () => setToolsTop(stickyBottom());
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [toolsOpen]);
   const drag = useRef<{
     /** 押している指（ポインタ）。ほかの指・ボタンの動きでは、動かさない */
     id: number;
@@ -392,8 +411,6 @@ export default function LayoutEditor({
   useEffect(() => { if (!adjusting) setCalib(null); }, [adjusting]);
   const [importing, setImporting] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
-  /** 図の下の、案件名・会期の欄を開いているか（Version 6.6） */
-  const [metaOpen, setMetaOpen] = useState(false);
   // 図の全体の枠と、いま見えている範囲。拡大していなければ、見えている範囲＝全体
   const full = useMemo(() => figureBox(model), [model]);
   const vb = useMemo(() => viewBoxOf(full, view), [full, view]);
@@ -427,7 +444,7 @@ export default function LayoutEditor({
         const above = svg.getBoundingClientRect().top - el.getBoundingClientRect().top;      // 図の上にあるもの（「追加」の欄・拡大縮小）の高さ
         const tabs = document.querySelector('.sheettabs')?.getBoundingClientRect();
         const below = tabs && tabs.top > window.innerHeight / 2 ? window.innerHeight - tabs.top : 0;   // 画面の下に固定されたタブ
-        const room = window.innerHeight - stickyBottom() - 2 - above - below - 1;
+        const room = window.innerHeight - stickyBottom() - FIG_TOP_GAP - above - below;      // 図の欄の上端を、見出しの下（FIG_TOP_GAP）に合わせたときに、図の下端が、下のタブの上端までに収まる高さ
         const w = Math.floor(Math.max(el.clientWidth * FIG_MIN_SHARE, room * figRatio));
         if (w < el.clientWidth) next = w;
       }
@@ -444,7 +461,7 @@ export default function LayoutEditor({
     if (mode !== 'project' || typeof window.matchMedia !== 'function' || !window.matchMedia(PHONE).matches) return;
     const el = canvasRef.current;
     if (!el) return;
-    window.scrollTo(window.scrollX, Math.max(0, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 4));
+    window.scrollTo(window.scrollX, Math.max(0, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - FIG_TOP_GAP));
     // 開いたときに、1 回だけ
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1234,7 +1251,7 @@ export default function LayoutEditor({
     const seen = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, top);
     if (r.height > 0 && seen >= r.height / 2) return;
     tapAnchor.current = null;                                // 押した所を指の下に保つ処理（noteTap）とは、取り合わない
-    window.scrollTo(window.scrollX, Math.max(0, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 4));
+    window.scrollTo(window.scrollX, Math.max(0, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - FIG_TOP_GAP));
   };
   /** 写真・画像を選んだ: 保存できる大きさの画像にして、会場図として取り込む。図面の中に、いっぱいに置き、位置を直せる状態にする */
   const importMap = async (ev: ChangeEvent<HTMLInputElement>) => {
@@ -1568,7 +1585,7 @@ export default function LayoutEditor({
     setSel({ type: 'item', ids: dragSet(layout, itemId), primary: itemId });
     setPromoOpen({ id: itemId, open: true });
     const el = canvasRef.current;
-    if (compact && el) window.scrollTo(window.scrollX, Math.max(0, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 4));
+    if (compact && el) window.scrollTo(window.scrollX, Math.max(0, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - FIG_TOP_GAP));
   };
 
   // ── 図のそばの「追加」の欄（Version 6.3・Issue #107） ──
@@ -2237,22 +2254,28 @@ export default function LayoutEditor({
 
   return (
     <div className={`editor${selBar || bgBar || offerBar ? ' editor--bar' : ''}`} tabIndex={0} onKeyDown={onKey}>
-      <div className="toolbar" ref={barRef}>
-        {mode === 'project' && (
-          <div className="seg">
-            <button className={layer === 'parts' ? 'is-on' : ''} onClick={() => { setLayer('parts'); setSel(null); }}>パーツ配置</button>
-            <button className={layer === 'env' ? 'is-on' : ''} onClick={() => { setLayer('env'); setSel(null); }}>周辺環境（雛形）</button>
-          </div>
-        )}
-        <label className="toolbar__item">吸着
-          <select value={grid} onChange={(e) => setGrid(Number(e.target.value))}>
-            <option value={0}>なし</option><option value={5}>5cm</option><option value={10}>10cm</option><option value={50}>50cm</option>
-          </select>
-        </label>
-        <button onClick={undo} disabled={history.current.length === 0} title="Ctrl+Z">↩ 元に戻す</button>
+      {/* スマホの幅の、案件のレイアウトの画面では、閉じておける（案件の見出しの「出力・設定」で開け閉めする。Version 7.2）。
+          開いたときは、見出しのすぐ下に、図の上に重ねて出す（.toolwrap＝高さ 0 の入れ物を、見出しの下に固定して、中身を下へはみ出させる。図を、押し下げない）。
+          2 つのまとまり（編集の設定・出力）は、広い画面では、これまでどおり 1 行に並ぶ（まとまりの箱は、並びに関わらない）。スマホの幅では、出力を先に、1 まとまりずつ並べる */}
+      <div className="toolwrap" style={toolsOpen && toolsTop !== undefined ? { top: toolsTop } : undefined}>
+      <div className={`toolbar${toolsOpen === false ? ' is-closed' : ''}`} ref={barRef} data-testid="toolbar">
+        <div className="toolbar__group">
+          {mode === 'project' && (
+            <div className="seg">
+              <button className={layer === 'parts' ? 'is-on' : ''} onClick={() => { setLayer('parts'); setSel(null); }}>パーツ配置</button>
+              <button className={layer === 'env' ? 'is-on' : ''} onClick={() => { setLayer('env'); setSel(null); }}>周辺環境（雛形）</button>
+            </div>
+          )}
+          <label className="toolbar__item">吸着
+            <select value={grid} onChange={(e) => setGrid(Number(e.target.value))}>
+              <option value={0}>なし</option><option value={5}>5cm</option><option value={10}>10cm</option><option value={50}>50cm</option>
+            </select>
+          </label>
+          <button onClick={undo} disabled={history.current.length === 0} title="Ctrl+Z">↩ 元に戻す</button>
+        </div>
         <span className="toolbar__spacer" />
         {mode === 'project' && (
-          <>
+          <div className="toolbar__group toolbar__group--out">
             <span className="toolbar__ver" data-testid="version-state" data-status={state.status}>
               現在の版 <b>V{state.version}</b>{versionNote()}
             </span>
@@ -2263,7 +2286,7 @@ export default function LayoutEditor({
             </label>
             <button className="primary" onClick={exportPdf} disabled={busy}>{busy ? '出力中…' : `PDF ダウンロード（V${state.version}）`}</button>
             <button onClick={() => exportFigure('png')} disabled={busy} data-testid="export-png">画像（PNG）</button>
-          </>
+          </div>
         )}
       </div>
       {exported && (
@@ -2272,6 +2295,7 @@ export default function LayoutEditor({
           {exported.shareable && <button onClick={share} data-testid="export-share">共有…（写真・ファイルに保存、送信）</button>}
         </div>
       )}
+      </div>
 
       <div className="editor__body">
         <aside className="editor__side">
@@ -2474,21 +2498,6 @@ export default function LayoutEditor({
             badges={promoBadges} badgeR={svgWidth > 0 ? (vb.w / svgWidth) * 11 : undefined}
           />
           {mode === 'project' && <input ref={promoFileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={addPromoImage} data-testid="promo-input" />}
-          {/* 案件名・会期を、この画面から直す（Version 6.6）。基本情報と同じデータ。図のすぐ下に置く（図を、下へ押し下げない） */}
-          {mode === 'project' && onMeta && (
-            <div className="figmeta" data-testid="figmeta">
-              <button onClick={() => setMetaOpen((v) => !v)} aria-expanded={metaOpen} data-testid="meta-toggle">{metaOpen ? '✎ 案件名・会期を閉じる' : '✎ 案件名・会期を直す'}</button>
-              {!metaOpen && <span className="figmeta__now" data-testid="meta-now">{projectName || '（案件名なし）'}{model.period ? `｜${model.period}` : startDate ? `｜${startDate}${endDate && endDate !== startDate ? `〜${endDate}` : ''}` : ''}</span>}
-              {metaOpen && (
-                <div className="figmeta__form" data-testid="meta-form">
-                  <label className="figmeta__name">案件名<input value={projectName} onChange={(e) => onMeta({ name: e.target.value })} data-testid="meta-name" /></label>
-                  <label>開始日<input type="date" value={startDate} onChange={(e) => onMeta({ startDate: e.target.value })} data-testid="meta-start" /></label>
-                  <label>終了日<input type="date" value={endDate} onChange={(e) => onMeta({ endDate: e.target.value })} data-testid="meta-end" /></label>
-                  <div className="panel__hint">「基本情報」と同じ内容です（ここで直すと、基本情報・図のタイトル・会期も、一緒に変わります）。</div>
-                </div>
-              )}
-            </div>
-          )}
           {/* スマホの幅では、拡大の説明を、図の下に出す（図の上の欄を 1 行にして、「追加」の欄・拡大縮小・図が、1 画面に収まるように。Issue #107） */}
           <div className="zoomhint" data-testid="zoom-hint-below">{zoomHint}</div>
         </div>
@@ -2509,7 +2518,8 @@ export default function LayoutEditor({
       {bgBar}
       {offerBar}
 
-      {!barVisible && (
+      {/* ツールバーを閉じている間（スマホの幅の、案件のレイアウトの画面）は、いつも出す（「元に戻す」は、ここだけになる。見えているかの判定を、待たない） */}
+      {(toolsOpen === false || !barVisible) && (
         <div className="undofab" data-testid="undo-fab">
           <button onClick={undo} disabled={busy || history.current.length === 0} aria-label="元に戻す（直前の配置の変更を取り消す）">↩ 元に戻す</button>
         </div>

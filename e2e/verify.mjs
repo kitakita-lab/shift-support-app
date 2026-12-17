@@ -805,7 +805,15 @@ async function newLayout(page, name = '冬の案件') {
   await sheet(page, 'レイアウト');
   await page.waitForSelector('svg.layout-svg');
 }
-const envLayer = (page) => page.getByRole('button', { name: '周辺環境（雛形）' }).click();
+// スマホの幅の、案件のレイアウトの画面では、ツールバー（版・用紙・PDF・画像・吸着・編集する層）は、案件の見出しの「出力・設定」で開く（Version 7.2）。
+// 広い画面では、いつも出ている（「出力・設定」のボタンは、見えない）＝そのときは、中身だけを行う。済んだら、閉じた状態に戻す（図の位置を、変えないため）
+async function withTools(page, fn) {
+  const t = page.locator('[data-testid="tools-toggle"]');
+  const shut = (await t.count()) > 0 && (await t.isVisible()) && (await t.getAttribute('aria-expanded')) === 'false';
+  if (shut) await t.click();
+  try { return await fn(); } finally { if (shut && (await t.getAttribute('aria-expanded')) === 'true') await t.click(); }
+}
+const envLayer = (page) => withTools(page, () => page.getByRole('button', { name: '周辺環境（雛形）' }).click());
 /** 案件一覧から、名前で案件を開く（タブを切り替えると一覧に戻るので、開き直すときに使う） */
 async function openProject(page, name) {
   await tab(page, '案件');
@@ -1238,7 +1246,9 @@ add('F12', 'スマホ幅でも、区画の追加・体裁の設定・画像の�
   ok((await figTexts(page)).includes('区画名'), '区画が図に無い');
   await page.locator('[data-testid="finish-dimension"]').selectOption('confirmed');
   eq(await page.locator('[data-testid="figure-scale"]').count(), 1, 'スケールバー');
-  const png = await download(page, () => page.locator('[data-testid="export-png"]').click());
+  // スマホの幅では、画像・PDF のボタンは、見出しの「出力・設定」の中（Version 7.2。開くまで、出ていない）
+  ok(!(await page.locator('[data-testid="export-png"]').isVisible()), '前提: スマホの幅では、「出力・設定」を開くまで、画像のボタンは出ていない');
+  const png = await withTools(page, () => download(page, () => page.locator('[data-testid="export-png"]').click()));
   ok(png.name.endsWith('.png') && png.bytes.length > 20_000, `画像: ${png.name} ${png.bytes.length}`);
   const over = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   ok(over <= 1, `画面が横にはみ出しています（${over}px）`);
