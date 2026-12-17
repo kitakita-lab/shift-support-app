@@ -3,6 +3,7 @@ import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { assignmentHours, estimate, laborLine, unitMaterialCost } from '../domain/calc';
 import { issueAs } from '../domain/figure';
 import { defaultJcos, isJcos, jcosEstimate } from '../domain/jcos';
+import { baseLabel } from '../domain/base';
 import { applyTemplate } from '../domain/layout';
 import { promoBook } from '../domain/promo';
 import { shownStatus } from '../domain/report';
@@ -36,6 +37,8 @@ interface Props {
   current: () => Project | undefined;
   onChange: (fn: (p: Project) => Project) => void;
   onSaveVenueTemplate: (venueId: string, project: Project) => void;
+  /** いまの配置を、会場の基本レイアウトとして登録する（Version 7.3。登録済みのときの確認は、受け取った側が行う） */
+  onSaveVenueBase: (venueId: string, project: Project) => void;
   /** 会場図（背景の画像）を、会場の行に入れる・置き換える・消す（null）。Version 6.5 */
   onSetVenueMap: (venueId: string, map: VenueMap | null) => void;
   /** 会場図の置き方を、会場の雛形に保存する（次にこの会場で作る図に、同じ置き方で敷かれる） */
@@ -79,7 +82,7 @@ function Field({ label, warn, children }: { label: string; warn?: string; childr
 }
 
 export default function ProjectView({
-  project: p, data, space, current, onChange, onSaveVenueTemplate, onSetVenueMap, onSaveVenueBg, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, sheet, onSheet, quoteSheet, sync, onBack,
+  project: p, data, space, current, onChange, onSaveVenueTemplate, onSaveVenueBase, onSetVenueMap, onSaveVenueBg, onAddPartTypes, onAddVenueAlias, onAddVenue, layoutForeign, sheet, onSheet, quoteSheet, sync, onBack,
 }: Props) {
   const [showWarn, setShowWarn] = useState(false);
   // ── レイアウトのシートの見出し（Version 7.2） ──
@@ -510,6 +513,9 @@ export default function ProjectView({
             onSaveAsTemplate={venue ? () => {
               if (window.confirm(`この周辺環境を会場「${venue.name}」の雛形として保存します。今後この会場で作る案件の初期状態になります（区画・動線・パーツは、雛形には入りません。会場図の置き方は、入ります）。よろしいですか？`)) onSaveVenueTemplate(venue.id, p);
             } : undefined}
+            // 会場の基本レイアウト（Version 7.3）: いまの配置を、会場の行に、写しとして登録する。会場の無い案件では、登録できない
+            onSaveAsBase={venue ? () => onSaveVenueBase(venue.id, p) : undefined}
+            baseNote={venue?.base ? baseLabel(venue.base) : undefined}
             // 会場図（背景の画像）は、会場の行にある（1 会場に 1 枚）。会場の無い案件では、取り込めない（会場を登録してもらう）
             map={venue?.map}
             onSetMap={venue ? (m) => onSetVenueMap(venue.id, m) : undefined}

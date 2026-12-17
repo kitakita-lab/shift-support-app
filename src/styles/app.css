@@ -663,6 +663,20 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .lcard__thumb .layout-svg { width: 100%; height: 100%; pointer-events: none; }
 .lcard__name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lcard__sub { color: var(--sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 新しいレイアウトを、何から作るか（Version 7.3）: 基本レイアウト・前回のレイアウト・周辺環境だけ、を、小さい図つきのカードで並べる */
+.home__pick--how { max-width: 900px; }
+.lsrc { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin: 6px 0 8px; }
+.lsrc__card { min-height: 56px; }
+.lsrc__card--main { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.lsrc__card:disabled { background: #f6f6f4; color: var(--sub); cursor: default; }
+.lsrc__name { font-weight: 700; }
+.lsrc__badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+.lsrc__sub { color: var(--sub); font-size: 12px; }
+.lsrc__past { margin: 4px 0 8px; }
+/* 会場の基本レイアウト（会場の画面）: 小さい図と、登録の状態 */
+.vbase { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; max-width: 900px; margin-bottom: 6px; }
+.vbase__thumb { flex: 0 0 240px; max-width: 100%; }
+.vbase__body { flex: 1 1 240px; min-width: 0; }
 
 /* 会場の一覧（スマホの幅ではカード）: 会場名と、「レイアウトを作る」「雛形を編集」を、1 枚に */
 .vlist { display: flex; flex-direction: column; gap: 8px; }

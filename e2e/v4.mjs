@@ -2490,6 +2490,10 @@ add('R4', '最初の画面から、レイアウトを、直に開ける・作れ
   await pick.waitFor();
   eq(await pick.locator('[data-testid="new-layout-venue"]').allInnerTexts(), d0.venues.map((v) => v.name), '選べる会場（会場マスタのとおり）');
   await pick.locator('[data-testid="new-layout-venue"]').first().click();
+  // （Version 7.3）会場を選ぶと、何から作るかを選ぶ欄が出る。「会場の周辺環境だけで作成」が、これまでの作り方（雛形から）
+  await page.locator('[data-testid="new-layout-how"]').waitFor();
+  eq(await page.locator('[data-testid="new-layout-pick"]').count(), 0, '会場を選んだあとは、会場を選ぶ欄は、閉じる（何から作るかの欄に替わる）');
+  await page.locator('[data-testid="new-layout-from-template"]').click();
   await page.waitForSelector('.pv svg.layout-svg');
   eq(await sheetOn(page), 'レイアウト', '新しいレイアウトを作ったときに開くシート');
   const d1 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 1);
@@ -2558,9 +2562,15 @@ add('R5', '会場の一覧（スマホの幅）は、カードで並ぶ。会場
   // たたんである表を開くと、これまでの表（会場費・削除など）が使える
   await page.locator('[data-testid="venue-table"] summary').click();
   ok(await page.locator('[data-testid="venue-table"] .grid tbody tr').first().isVisible(), '表を開いても、会場の行が出ない');
-  // 「レイアウトを作る」: その会場の、新しい案件が作られ、レイアウトのシートが開く
+  // 「レイアウトを作る」: 何から作るかを選ぶ欄（Version 7.3）が、画面の中に出る。選ぶと、その会場の、新しい案件が作られ、レイアウトのシートが開く
   await card.locator('[data-testid="venue-new-layout"]').evaluate((b) => b.scrollIntoView({ block: 'center' }));
   await card.locator('[data-testid="venue-new-layout"]').click();
+  const how = page.locator('[data-testid="new-layout-how"]');
+  await how.waitFor();
+  await sleep(300);
+  ok((await how.locator('.panel__title').innerText()).includes(d0.venues[0].name), `何から作るかの欄に、押した会場の名前が出る: ${await how.locator('.panel__title').innerText()}`);
+  ok(await onScreen(page, how.locator('.panel__title')), '「レイアウトを作る」を押したあと、何から作るかの欄が、画面の中に入っていない');
+  await how.locator('[data-testid="new-layout-from-template"]').click();
   await page.waitForSelector('.pv svg.layout-svg');
   eq(await sheetOn(page), 'レイアウト', '「レイアウトを作る」で開くシート');
   const d1 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 1);
@@ -3694,6 +3704,7 @@ add('B4', '会場図は、会場に保存されて、くり返し使える: 同�
   await back(page);
   await tid(page, 'new-layout').click();
   await tid(page, 'new-layout-venue').first().click();
+  await tid(page, 'new-layout-from-template').click();   // 何から作るか（Version 7.3）: 会場の周辺環境だけ＝雛形から
   await page.waitForSelector('.pv svg.layout-svg');
   const d2 = await appData(page);
   const made = d2.projects.find((p) => !d1.projects.some((o) => o.id === p.id));
@@ -3811,6 +3822,7 @@ add('B6', '会場の画像を置き換えると、同じ会場の、ほかのレ
   await back(page);
   await tid(page, 'new-layout').click();
   await tid(page, 'new-layout-venue').first().click();
+  await tid(page, 'new-layout-from-template').click();   // 何から作るか（Version 7.3）: 会場の周辺環境だけ＝雛形から
   await page.waitForSelector('.pv svg.layout-svg');
   const made = (await appData(page)).projects.find((p) => !d1.projects.some((o) => o.id === p.id));
   eq([made.layout.bg, await tid(page, 'figure-bg-note').count()], [first, 0], '新しいレイアウトにも、縮尺を合わせた置き方で、敷かれる（同じ画像なので、印は生きている）');

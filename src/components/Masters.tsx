@@ -1,5 +1,6 @@
 // マスタ画面（スタッフ／会場／コンテンツ／パーツ）。すべて表計算風グリッドで直接編集する。
 import { ReactNode, useEffect, useRef, useState } from 'react';
+import { baseLabel, fitBase } from '../domain/base';
 import { unitMaterialCost } from '../domain/calc';
 import { withMap } from '../domain/figure';
 import { FACT_BASES, FACT_BASIS_LABEL, mergeFacts } from '../domain/layoutFile';
@@ -10,6 +11,7 @@ import { genId, yen } from '../domain/util';
 import { AppData, Composite, CompositeMember, Content, FactBasis, Material, PartType, Staff, Venue, VenueFact } from '../types';
 import Grid, { Col, n0 } from './Grid';
 import LayoutEditor from './LayoutEditor';
+import LayoutThumb from './LayoutThumb';
 import { PHONE, stickyBottom, useMediaQuery } from './useMedia';
 
 interface Props {
@@ -101,6 +103,8 @@ export function VenueMaster({ data, setMaster, foreign, onCreateLayout }: Props)
     { key: 'feePerDay', title: '会場費 日額(円)', width: 120, type: 'number', get: (v) => v.feePerDay, set: (v, x) => ({ ...v, feePerDay: n0(x) }) },
     { key: 'feeRatePct', title: '売上歩合(%)', width: 100, type: 'number', get: (v) => v.feeRatePct, set: (v, x) => ({ ...v, feeRatePct: n0(x) }) },
     { key: 'env', title: '雛形の要素数', width: 100, type: 'readonly', align: 'right', get: (v) => v.template.env.length },
+    // 基本レイアウト（Version 7.3）: 登録してあるか（登録・更新は、案件のレイアウトの編集画面から。解除は、「雛形を編集」で開く欄から）
+    { key: 'base', title: '基本レイアウト', width: 120, type: 'readonly', get: (v) => (v.base ? `登録済み（パーツ ${v.base.layout.items.length}）` : '—') },
     {
       // 日報の同期で、会場名の書き方が違う回答を、この会場のものとして扱うための別名（明示的な対応づけ。あいまい一致はしない）
       key: 'reportNames', title: '日報での会場名（別名。複数は「｜」で区切る）', width: 300,
@@ -138,7 +142,7 @@ export function VenueMaster({ data, setMaster, foreign, onCreateLayout }: Props)
                 onChange={(e) => setVenue(v.id, (x) => ({ ...x, name: e.target.value }))}
               />
               {nameWarn(v) && <div className="vcard__warn">⚠ {nameWarn(v)}</div>}
-              <div className="vcard__sub">雛形の要素 {v.template.env.length} 個{used(v.id) > 0 ? `・案件 ${used(v.id)} 件` : ''}</div>
+              <div className="vcard__sub" data-testid="venue-card-sub">雛形の要素 {v.template.env.length} 個{v.base ? `・基本レイアウト 登録済み（パーツ ${v.base.layout.items.length} 個）` : ''}{used(v.id) > 0 ? `・案件 ${used(v.id)} 件` : ''}</div>
               <div className="vcard__btns">
                 {onCreateLayout && <button className="primary" onClick={() => onCreateLayout(v)} data-testid="venue-new-layout">レイアウトを作る</button>}
                 <button onClick={() => setEditing(editing === v.id ? null : v.id)} data-testid="venue-edit-template">{editing === v.id ? '雛形を閉じる' : '雛形を編集'}</button>
@@ -165,7 +169,33 @@ export function VenueMaster({ data, setMaster, foreign, onCreateLayout }: Props)
       </VenueTable>
       {venue && (
         <>
-          <h3 ref={headRef}>雛形の編集：{venue.name || '（名称未設定）'}<small>ここでの変更は、今後この会場で新しく作る案件に反映されます（既存案件は変わりません）</small></h3>
+          {/* 基本レイアウト（Version 7.3）: 会場に登録した、いつもの配置。ここでは、見ることと、登録の解除だけ（登録・更新は、案件のレイアウトの編集画面から） */}
+          <h3 ref={headRef}>基本レイアウト：{venue.name || '（名称未設定）'}<small>この会場でレイアウトを作るときに、「基本レイアウトから作成」で使う、いつもの配置です</small></h3>
+          <div className="vbase" data-testid="venue-base">
+            {venue.base ? (
+              <>
+                <span className="lcard__thumb vbase__thumb" aria-hidden="true">
+                  <LayoutThumb layout={venue.base.layout} images={venue.base.images} partTypes={data.partTypes} venue={venue} hatchId="kkl-hatch-venue-base" />
+                </span>
+                <div className="vbase__body">
+                  <div data-testid="venue-base-state">登録済み（{baseLabel(venue.base)}）</div>
+                  <div className="panel__hint">更新するときは、案件のレイアウトの編集画面で、「この配置を会場の基本レイアウトに登録」を押します。登録・解除をしても、これまでに作った案件は、変わりません。</div>
+                  <div className="panel__btns">
+                    <button
+                      data-testid="venue-base-remove"
+                      onClick={() => {
+                        if (!window.confirm(`会場「${venue.name.trim() || '（名称未設定の会場）'}」の基本レイアウトの登録を、解除します。\nこれまでに作った案件・会場の雛形（周辺環境）は、変わりません。\n\nよろしいですか？`)) return;
+                        setVenue(venue.id, (v) => { const { base: _base, ...rest } = v; return rest; });
+                      }}
+                    >登録を解除</button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="panel__hint" data-testid="venue-base-state">まだ登録されていません。案件のレイアウトの編集画面で、「この配置を会場の基本レイアウトに登録」を押すと、その配置（周辺環境・区画・動線・パーツ）が、ここに登録されます。</div>
+            )}
+          </div>
+          <h3>雛形の編集：{venue.name || '（名称未設定）'}<small>ここでの変更は、今後この会場で新しく作る案件に反映されます（既存案件は変わりません）</small></h3>
           {/* key を会場ごとに変える: 「元に戻す」の履歴を会場をまたいで持ち越さない（別の会場の雛形で上書きしてしまうため） */}
           <LayoutEditor
             key={venue.id}
@@ -173,10 +203,23 @@ export function VenueMaster({ data, setMaster, foreign, onCreateLayout }: Props)
             // 雛形と、雛形のファイルにあった会場情報・会場図の画像は、1 回の更新で入れる（別々に更新すると、「この端末だけのデータ」では、
             // 後の更新が、前の更新＝取り込んだ雛形を消してしまう）。会場情報は、いまの行に足す（消さない）。
             // 会場図（背景の画像。Version 6.5）は、項目があるときだけ、入れる・置き換える・消す（null）
-            onChange={(template, extra) => setVenue(venue.id, (v) => {
-              const next: Venue = { ...v, template, ...(extra?.addFacts ? { facts: mergeFacts(v.facts ?? [], extra.addFacts) } : {}) };
-              return extra?.map !== undefined ? withMap(next, extra.map) : next;
-            })}
+            // 基本レイアウト（Version 7.3）: 配置のあるファイルを読み込んだとき（未登録のときだけ、届く）。会場の行に、同じ 1 回の更新で入れる。
+            // 大きすぎて入らないとき（会場図が、とても大きい）は、基本レイアウトだけを見送って、知らせる（雛形・会場情報は、入れる）
+            onChange={(template, extra) => {
+              let skipped = false;
+              const incoming = extra?.base;
+              if (incoming && incoming.newParts.length > 0) setMaster('partTypes', [...data.partTypes, ...incoming.newParts]);
+              setVenue(venue.id, (v) => {
+                const withFacts: Venue = { ...v, template, ...(extra?.addFacts ? { facts: mergeFacts(v.facts ?? [], extra.addFacts) } : {}) };
+                const next = extra?.map !== undefined ? withMap(withFacts, extra.map) : withFacts;
+                if (!incoming || next.base) return next;
+                const fit = fitBase(next, incoming.base);
+                if (!fit.base) { skipped = true; return next; }
+                return { ...next, base: fit.base };
+              });
+              if (skipped) alert('会場図（背景の画像）が大きいため、ファイルの配置を、基本レイアウトに登録できませんでした（雛形・会場情報は、読み込みました）。案件のレイアウトにファイルを読み込んでから、「この配置を会場の基本レイアウトに登録」をお試しください。');
+            }}
+            baseNote={venue.base ? baseLabel(venue.base) : undefined}
             map={venue.map}
             facts={venue.facts ?? []}
             foreign={foreign?.[`venues/${venue.id}`] ?? 0}
