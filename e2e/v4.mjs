@@ -5018,6 +5018,256 @@ add('W5', 'PC（マウス）でも、周辺環境の大きさの「＋」・微�
   eq((await me())?.x, now5.x, '戻した図の位置は、長押しの前のまま（長押しの分は、どこにも残っていない）');
 });
 
+// ── 会場の基本レイアウト・何から作るか（Version 7.3） ────────────────────────
+// 会場ごとに「いつもの配置」を 1 件登録して、新しいレイアウトを、そこから始める。写しは、いつも別のもの（案件 ⇄ 基本レイアウトは、互いに変えない）
+const newProjectOf = (after, before) => after.projects.find((p) => !before.projects.some((o) => o.id === p.id));
+const venueWithoutBase = (v) => { const { base: _base, ...rest } = v; return rest; };
+/** 会場を選んで、「何から作るか」の欄を開く（最初の画面から） */
+async function openHow(page, nth = 0) {
+  await tid(page, 'new-layout').click();
+  await tid(page, 'new-layout-venue').nth(nth).click();
+  await tid(page, 'new-layout-how').waitFor();
+  return tid(page, 'new-layout-how');
+}
+
+add('K1', '会場の基本レイアウト（スマホの幅）: 案件のレイアウトの「この配置を会場の基本レイアウトに登録」で、いまの配置の写しが、会場に入る（販促物の控えは、入らない。会場の雛形・会場情報・案件は、変わらない）。新しいレイアウトの「何から作るか」に、サムネイルつきで出て、選ぶと、その配置から始まる新しい案件ができる（案件名・会期・コンテンツ・スタッフ配置は、引き継がない）。作った案件を変えても、基本レイアウト・元の案件は、変わらない', async ({ page, dialogs }) => {
+  await loadSample(page);
+  // 前提: 元の案件のパーツに、販促物の控えを 1 件、入れておく（基本レイアウトにも、新しい案件にも、入らないことを見る）
+  await page.evaluate(() => {
+    const d = JSON.parse(localStorage.getItem('kkl_workshop_v1'));
+    d.projects.find((p) => p.name === 'ikyu').layout.items[0].promo = { name: '冬の告知 POP', ver: 'V2' };
+    localStorage.setItem('kkl_workshop_v1', JSON.stringify(d));
+  });
+  await page.reload();
+  await page.waitForSelector('text=案件一覧');
+  await openProject(page);
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d0 = await appData(page);
+  const src = d0.projects.find((p) => p.name === 'ikyu');
+  eq(src.layout.items[0].promo?.name, '冬の告知 POP', '前提: 元の案件に、販促物の控えがある');
+  ok((await tid(page, 'base-hint').innerText()).includes('まだ登録されていません'), `登録の前の案内: ${await tid(page, 'base-hint').innerText()}`);
+  ok((await tid(page, 'base-save').boundingBox()).height >= 40, '「この配置を会場の基本レイアウトに登録」が、指で押すには小さすぎます');
+  // (1) 登録する（未登録のときは、確かめずに登録する）
+  const n0 = dialogs.log.length;
+  await tapOn(page, tid(page, 'base-save'));
+  const d1 = await until(() => appData(page), (d) => !!d.venues[0].base);
+  const base = d1.venues[0].base;
+  ok(!!base, '登録しても、会場に、基本レイアウトが入らない');
+  eq(dialogs.log.slice(n0).filter((d) => d.type === 'confirm').length, 0, '未登録のときは、確かめずに登録する');
+  eq([base.layout.items.length, base.layout.env.length, base.layout.groups.length, base.layout.version], [src.layout.items.length, src.layout.env.length, src.layout.groups.length, 1], '基本レイアウトの中身（いまの配置の写し。版は V1 から）');
+  ok(base.layout.items.every((i) => !('promo' in i)), '基本レイアウトに、販促物の控えが入っている');
+  ok(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(base.savedAt), `登録した日時: ${base.savedAt}`);
+  eq(JSON.stringify(venueWithoutBase(d1.venues[0])), JSON.stringify(d0.venues[0]), '会場の、ほかの項目（雛形・会場情報・会場費・別名・メモ）は、変わらない');
+  eq(JSON.stringify(d1.projects), JSON.stringify(d0.projects), '登録しても、案件は、変わらない');
+  ok((await until(() => tid(page, 'base-hint').innerText(), (t) => t.includes('登録済みです'))).includes(`パーツ ${src.layout.items.length} 個`), `登録したあとの案内: ${await tid(page, 'base-hint').innerText()}`);
+  // (2) 新しいレイアウト → 会場を選ぶ → 何から作るか
+  await back(page);
+  const how = await openHow(page);
+  await sleep(300);
+  eq(await overflowX(page), 0, '何から作るかの欄は、横にはみ出さない');
+  const fromBase = tid(page, 'new-layout-from-base');
+  eq([await fromBase.isDisabled(), await fromBase.locator('svg').count()], [false, 1], '「基本レイアウトから作成」: 押せる・サムネイルが出る');
+  ok((await fromBase.innerText()).includes('おすすめ') && (await fromBase.innerText()).includes(`パーツ ${src.layout.items.length} 個`), `「基本レイアウトから作成」の表示: ${(await fromBase.innerText()).replace(/\s+/g, ' ')}`);
+  eq(await how.locator('.lsrc__card').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid'))), ['new-layout-from-base', 'new-layout-from-last', 'new-layout-from-template'], '選択肢の並び（基本レイアウト → 前回 → 会場の周辺環境だけ）');
+  eq([await tid(page, 'new-layout-from-last').locator('svg').count(), await tid(page, 'new-layout-from-template').locator('svg').count()], [1, 1], '前回・周辺環境だけにも、サムネイルが出る');
+  eq([await tid(page, 'new-layout-from-past').innerText(), await tid(page, 'new-layout-empty').innerText()], ['過去のレイアウトから選ぶ（2 件）', '白紙から作成'], '過去から選ぶ・白紙');
+  for (const id of ['new-layout-from-base', 'new-layout-from-last', 'new-layout-from-template', 'new-layout-from-past', 'new-layout-empty', 'new-layout-back']) {
+    ok((await tid(page, id).boundingBox()).height >= 40, `選択肢（${id}）が、指で押すには小さすぎます`);
+  }
+  ok((await tid(page, 'new-layout-how-hint').innerText()).includes('引き継ぎません'), '引き継がないものの案内が出る');
+  // (3) 基本レイアウトから作成
+  await center(fromBase);
+  await fromBase.click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq(await sheetOn(page), 'レイアウト', '基本レイアウトから作ったときに開くシート');
+  const d2 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 1);
+  const made = newProjectOf(d2, d1);
+  eq([made.name, made.startDate, made.endDate, made.memo, made.status, made.venueId, made.contents.length, made.assignments.length, made.otherCosts.length],
+    ['', '', '', '', '計画中', d0.venues[0].id, 0, 0, 0], '新しい案件: 案件名・会期・メモ・コンテンツ・スタッフ配置・その他費用は、空から。会場は、選んだ会場');
+  eq(['quotes', 'jcos', 'reportSync', 'actualsManual', 'promoImages'].filter((k) => k in made), [], '新しい案件に、見積書・JCOS の条件・日報の実績・販促物の画像は、無い');
+  eq(JSON.stringify(made.layout.items), JSON.stringify(base.layout.items), '新しい案件のパーツは、基本レイアウトのとおり');
+  eq([made.layout.env.length, made.layout.version, made.layout.issued.length], [base.layout.env.length, 1, 0], '新しい案件の周辺環境・版');
+  ok(made.layout.items.every((i) => !('promo' in i)), '新しい案件に、販促物の控えが入っている');
+  eq(await page.locator('svg.layout-svg [data-item-id]').count().catch(() => -1) >= 0, true, '図が出ている');
+  // (4) 作った案件を変えても、基本レイアウト・元の案件は、変わらない
+  await tapOn(page, tid(page, 'quick-part-pt-table'));
+  const d3 = await until(() => appData(page), (d) => d.projects.find((p) => p.id === made.id)?.layout.items.length === base.layout.items.length + 1);
+  eq(d3.projects.find((p) => p.id === made.id).layout.items.length, base.layout.items.length + 1, '作った案件に、テーブルを足せる');
+  eq(JSON.stringify(d3.venues[0].base), JSON.stringify(base), '作った案件を変えても、基本レイアウトは、変わらない');
+  eq(JSON.stringify(d3.projects.find((p) => p.id === src.id)), JSON.stringify(src), '元の案件（販促物の控えを含む）も、変わらない');
+}, phone);
+
+add('K2', '基本レイアウトが登録済みのときは、置き換える前に、確かめる（キャンセルで、変わらない）。置き換えても、作ってある案件は、変わらない。会場の画面に、基本レイアウト（サムネイル・登録の状態）が出て、解除できる（解除しても、案件・雛形は、変わらない）。未登録に戻ると、「基本レイアウトから作成」は、押せない', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const d0 = await appData(page);
+  await tid(page, 'base-save').click();
+  const d1 = await until(() => appData(page), (d) => !!d.venues[0].base);
+  const base1 = d1.venues[0].base;
+  // 基本レイアウトから、案件を 1 件作る（あとで、置き換えても変わらないことを見る）
+  await back(page);
+  await openHow(page);
+  await tid(page, 'new-layout-from-base').click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d2 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 1);
+  const made = newProjectOf(d2, d1);
+  // 作った案件で、テーブルを 1 台足してから、登録し直す
+  await tid(page, 'quick-part-pt-table').click();
+  const d3 = await until(() => appData(page), (d) => d.projects.find((p) => p.id === made.id)?.layout.items.length === base1.layout.items.length + 1);
+  ok((await tid(page, 'base-hint').innerText()).includes('登録済みです'), `登録済みの案内: ${await tid(page, 'base-hint').innerText()}`);
+  // キャンセル: 変わらない
+  dialogs.confirm = false;
+  let n = dialogs.log.length;
+  await tid(page, 'base-save').click();
+  await until(() => dialogs.log.length > n);
+  await sleep(300);
+  const asked = dialogs.log.slice(n).find((d) => d.type === 'confirm')?.message ?? '';
+  ok(asked.includes('基本レイアウトが登録済みです') && asked.includes('置き換えますか') && asked.includes(`パーツ ${base1.layout.items.length + 1} 個`), `置き換える前の確認: ${asked}`);
+  eq(JSON.stringify((await appData(page)).venues[0].base), JSON.stringify(base1), 'キャンセルすると、基本レイアウトは、変わらない');
+  // OK: 置き換わる。作ってある案件（元の案件・作った案件）は、変わらない
+  dialogs.confirm = true;
+  await tid(page, 'base-save').click();
+  const d4 = await until(() => appData(page), (d) => d.venues[0].base.layout.items.length === base1.layout.items.length + 1);
+  eq(d4.venues[0].base.layout.items.length, base1.layout.items.length + 1, 'OK で、いまの配置に置き換わる');
+  eq(JSON.stringify(d4.projects), JSON.stringify(d3.projects), '基本レイアウトを置き換えても、作ってある案件は、変わらない');
+  eq(JSON.stringify(venueWithoutBase(d4.venues[0])), JSON.stringify(d0.venues[0]), '会場の、ほかの項目は、変わらない');
+  // 会場の画面: 一覧に「登録済み」、編集の欄に、サムネイルと登録の状態
+  await back(page);
+  await tab(page, '会場');
+  const row = page.locator('.grid tbody tr').first();   // 1 行目＝サンプルの会場（会場名は、入力欄の中なので、文字では探さない）
+  ok((await row.innerText()).includes(`登録済み（パーツ ${base1.layout.items.length + 1}）`), `会場の一覧の「基本レイアウト」の列: ${(await row.innerText()).replace(/\s+/g, ' ')}`);
+  await row.getByRole('button', { name: '雛形を編集' }).click();
+  await tid(page, 'venue-base').waitFor();
+  eq([await tid(page, 'venue-base').locator('svg').count(), (await tid(page, 'venue-base-state').innerText()).startsWith('登録済み（')], [1, true], '会場の編集の欄: 基本レイアウトのサムネイルと、登録の状態');
+  // 解除: 確かめてから、消す。案件・雛形・会場情報は、変わらない
+  n = dialogs.log.length;
+  await tid(page, 'venue-base-remove').click();
+  const d5 = await until(() => appData(page), (d) => !d.venues[0].base);
+  ok(dialogs.log.slice(n).some((d) => d.type === 'confirm' && d.message.includes('登録を、解除します')), '解除の前に、確かめる');
+  eq(['base' in d5.venues[0], JSON.stringify(d5.venues[0]), JSON.stringify(d5.projects)], [false, JSON.stringify(d0.venues[0]), JSON.stringify(d4.projects)], '解除したあと: 会場は、登録の前と同じ・案件は、変わらない');
+  ok((await tid(page, 'venue-base-state').innerText()).includes('まだ登録されていません'), '解除したあとの、会場の編集の欄');
+  // 未登録に戻ると、「基本レイアウトから作成」は、押せない（登録のしかたを、添える）。ほかの選択肢は、使える
+  await row.locator('[data-testid="venue-row-new-layout"]').click();
+  await tid(page, 'new-layout-how').waitFor();
+  eq([await tid(page, 'new-layout-from-base').isDisabled(), await tid(page, 'new-layout-from-base').locator('svg').count()], [true, 0], '未登録のとき: 「基本レイアウトから作成」は、押せない（サムネイルも無い）');
+  ok((await tid(page, 'new-layout-from-base').innerText()).includes('まだ登録されていません'), '未登録のときの案内');
+  eq(await tid(page, 'new-layout-from-last').isDisabled(), false, '前回のレイアウトからは、作れる');
+});
+
+add('K3', '何から作るか（スマホの幅）: 「前回」は、会期の初日がいちばん新しい案件。「過去のレイアウトから選ぶ」で、この会場のレイアウトが、サムネイルつきで並び、選んだ図の写しで、新しい案件ができる（元の案件は、変わらない）。「白紙から作成」は、選んだ会場の、何も置いていない図。「会場を選び直す」で、会場の一覧に戻る。選べるものの無い会場（登録したばかり）は、聞かずに作る', async ({ page, dialogs }) => {
+  await loadSample(page);
+  const d0 = await appData(page);
+  const demo = d0.projects.find((p) => p.name === 'ikyu（デモ）'), ikyu = d0.projects.find((p) => p.name === 'ikyu');
+  ok(demo.startDate > ikyu.startDate, '前提: 「ikyu（デモ）」のほうが、会期が新しい');
+  await openHow(page);
+  ok((await tid(page, 'new-layout-from-last').innerText()).includes('ikyu（デモ）'), `「前回のレイアウトから作成」に出る案件: ${(await tid(page, 'new-layout-from-last').innerText()).replace(/\s+/g, ' ')}`);
+  // 過去のレイアウトから選ぶ: 新しい順に、サムネイルつきで並ぶ。もう一度押すと、閉じる
+  eq(await tid(page, 'new-layout-past-list').count(), 0, '初めは、過去のレイアウトの一覧は、閉じている');
+  await tapOn(page, tid(page, 'new-layout-from-past'));
+  await tid(page, 'new-layout-past-list').waitFor();
+  eq(await tid(page, 'new-layout-past').locator('.lcard__name').allInnerTexts(), ['ikyu（デモ）', 'ikyu'], '過去のレイアウト（会期の新しい順）');
+  eq(await tid(page, 'new-layout-past').evaluateAll((els) => els.map((e) => e.querySelectorAll('svg').length)), [1, 1], '過去のレイアウトの、サムネイル');
+  eq(await overflowX(page), 0, '過去のレイアウトの一覧は、横にはみ出さない');
+  // 2 件目（ikyu）を選ぶ: 図の写しで、新しい案件ができる
+  await center(tid(page, 'new-layout-past').nth(1));
+  await tid(page, 'new-layout-past').nth(1).click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d1 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 1);
+  const made = newProjectOf(d1, d0);
+  eq([made.name, made.startDate, made.venueId, made.contents.length, made.layout.version], ['', '', ikyu.venueId, 0, 1], '過去のレイアウトから作った案件（案件名・会期・コンテンツは、空から）');
+  eq([JSON.stringify(made.layout.items), JSON.stringify(made.layout.env)], [JSON.stringify(ikyu.layout.items), JSON.stringify(ikyu.layout.env)], '図（パーツ・周辺環境）は、選んだ案件のとおり');
+  eq(JSON.stringify(d1.projects.filter((p) => p.id !== made.id)), JSON.stringify(d0.projects), '元の案件は、変わらない');
+  await back(page);
+  // 白紙から作成: 選んだ会場の、何も置いていない図（会場費は、会場の既定値）
+  await openHow(page);
+  await tapOn(page, tid(page, 'new-layout-empty'));
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d2 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 2);
+  const blank = newProjectOf(d2, d1);
+  eq([blank.venueId, blank.layout.env.length, blank.layout.items.length, blank.venueFeePerDay], [d0.venues[0].id, 0, 0, d0.venues[0].feePerDay], '白紙から作った案件: 会場は、選んだ会場・図は、空・会場費は、会場の既定値');
+  eq(await page.locator('.pv__venue.is-missing').count(), 0, '会場は、選ばれている（「会場未選択」の印は、出ない）');
+  await back(page);
+  // 会場を選び直す
+  await openHow(page);
+  await tapOn(page, tid(page, 'new-layout-back'));
+  await tid(page, 'new-layout-pick').waitFor();
+  eq(await tid(page, 'new-layout-how').count(), 0, '「会場を選び直す」で、会場の一覧に戻る');
+  // 選べるものの無い会場（新しく登録した会場）: 聞かずに、そのまま作る
+  dialogs.prompt = '架空ホール';
+  await tapOn(page, tid(page, 'new-layout-newvenue'));
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d3 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 3);
+  const fresh = newProjectOf(d3, d2), hall = d3.venues.find((v) => v.name === '架空ホール');
+  eq([fresh.venueId, fresh.layout.items.length, await tid(page, 'new-layout-how').count()], [hall.id, 0, 0], '新しい会場では、聞かずに、その会場の案件ができる');
+}, phone);
+
+add('K4', '会場のファイル 1 つ（配置のあるレイアウトのファイル）を、会場の「雛形を読み込む」で読むと、周辺環境は雛形に、会場情報は会場情報に、配置は基本レイアウトに、まとめて入る（パーツマスタに無いパーツは、単価 0 円で足す。案件・ほかの会場は、変わらない）。基本レイアウトが登録済みの会場では、基本レイアウトは、置き換えない', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const d0 = await appData(page);
+  const [dl] = await Promise.all([page.waitForEvent('download'), tid(page, 'file-export').click()]);
+  const file = JSON.parse((await saved(dl)).toString('utf8'));
+  // 会場の一式のファイル（架空）: 会場情報と、パーツマスタに無いパーツ（花台）を足す
+  file.name = '架空モール';
+  file.facts = [{ label: '面積', value: '約 20㎡', basis: 'official', source: '架空の公式サイト', checkedAt: '2026-12-17' }];
+  file.parts.push({ key: 'kx', shortName: '花台', category: 'display', widthCm: 123, depthCm: 45, numbered: false });
+  file.layout.items.push({ part: 'kx', x: 100, y: 100, rot: 0 });
+  file.layout.env.push({ kind: 'zone', x: 200, y: 200, w: 300, h: 200, label: '制作エリア' });
+  const buffer = Buffer.from(JSON.stringify(file));
+  const FREE = ['rect', 'round', 'ellipse', 'triangle', 'line', 'arrow', 'label', 'image'];
+  const isEvent = (e) => e.kind === 'zone' || e.kind === 'flow' || (FREE.includes(e.kind) && (e.kind === 'image' || e.venue !== true));
+  const venueEnv = file.layout.env.filter((e) => !isEvent(e)).length, eventEnv = file.layout.env.length - venueEnv;
+  ok(venueEnv > 0 && eventEnv > 0, `前提: ファイルに、会場のもの（${venueEnv}）と、案件ごとのもの（${eventEnv}）の両方がある`);
+  await back(page);
+  await tab(page, '会場');
+  // 新しい会場（架空）を足して、「雛形を編集」→ ファイルを読み込む
+  await tid(page, 'venue-add').click();
+  const card = tid(page, 'venue-card').last();
+  await card.locator('.vcard__name').fill('架空モール');
+  await card.locator('[data-testid="venue-edit-template"]').click();
+  await tid(page, 'file-input').waitFor({ state: 'attached' });
+  ok((await tid(page, 'venue-base-state').innerText()).includes('まだ登録されていません'), '前提: 足した会場には、基本レイアウトが無い');
+  let n = dialogs.log.length;
+  await tid(page, 'file-input').setInputFiles({ name: 'venue.json', mimeType: 'application/json', buffer });
+  const mall = () => appData(page).then((d) => d.venues.find((v) => v.name === '架空モール'));
+  const v1 = await until(mall, (v) => !!v?.base, 8000);
+  const asked = dialogs.log.slice(n).find((d) => d.type === 'confirm')?.message ?? '';
+  ok(asked.includes('「基本レイアウト」として登録します') && asked.includes(`パーツ ${file.layout.items.length} 個`) && asked.includes('パーツマスタに無いパーツ 1 種類') && asked.includes('会場情報 1 件'), `読み込む前の確認: ${asked}`);
+  eq([v1.template.env.length, v1.template.items.length], [venueEnv, 0], '雛形には、会場のものだけが入る');
+  eq([v1.base.layout.env.length, v1.base.layout.items.length, v1.base.layout.version], [file.layout.env.length, file.layout.items.length, 1], '基本レイアウトには、ファイルの配置が、そのまま入る');
+  eq(v1.facts.map((f) => [f.label, f.value, f.basis, f.source, f.checkedAt]), [['面積', '約 20㎡', 'official', '架空の公式サイト', '2026-12-17']], '会場情報（根拠・出典・確認日つき）');
+  const d1 = await appData(page);
+  const added = d1.partTypes.filter((t) => !d0.partTypes.some((o) => o.id === t.id));
+  eq(added.map((t) => [t.shortName, t.category, t.widthCm, t.depthCm, t.unitCost]), [['花台', 'display', 123, 45, 0]], 'パーツマスタに無いパーツは、単価 0 円で足す');
+  eq(v1.base.layout.items.filter((i) => i.partTypeId === added[0].id).length, 1, '基本レイアウトの「花台」は、足したパーツを指す');
+  ok(v1.base.layout.items.every((i) => d1.partTypes.some((t) => t.id === i.partTypeId)), '基本レイアウトのパーツは、すべて、パーツマスタにある');
+  eq([JSON.stringify(d1.projects), JSON.stringify(d1.venues[0])], [JSON.stringify(d0.projects), JSON.stringify(d0.venues[0])], '案件・ほかの会場は、変わらない');
+  ok((await until(() => tid(page, 'venue-base-state').innerText(), (t) => t.startsWith('登録済み（'))).includes(`パーツ ${file.layout.items.length} 個`), '会場の編集の欄に、登録の状態が出る');
+  eq(await tid(page, 'venue-base').locator('svg').count(), 1, '会場の編集の欄に、基本レイアウトのサムネイルが出る');
+  ok((await card.locator('[data-testid="venue-card-sub"]').innerText()).includes('基本レイアウト 登録済み'), '会場のカードにも、登録済みと出る');
+  // 同じファイルを、もう一度読み込む（登録済み）: 基本レイアウトは、置き換えない。会場情報・パーツは、増えない
+  n = dialogs.log.length;
+  await tid(page, 'file-input').setInputFiles({ name: 'venue.json', mimeType: 'application/json', buffer });
+  await until(() => dialogs.log.length > n, (x) => x, 8000);
+  await sleep(600);
+  const asked2 = dialogs.log.slice(n).find((d) => d.type === 'confirm')?.message ?? '';
+  ok(asked2.includes('登録済み') && asked2.includes('そのままにします') && !asked2.includes('として登録します'), `登録済みのときの確認: ${asked2}`);
+  const d2 = await appData(page), v2 = d2.venues.find((v) => v.name === '架空モール');
+  eq([JSON.stringify(v2.base), v2.facts.length, d2.partTypes.length], [JSON.stringify(v1.base), 1, d1.partTypes.length], '登録済みのとき: 基本レイアウトは、そのまま・会場情報とパーツは、増えない');
+  // この会場で、基本レイアウトから作る: ファイルの配置から始まる（足したパーツも、図に出る）
+  await card.locator('[data-testid="venue-new-layout"]').evaluate((b) => b.scrollIntoView({ block: 'center' }));
+  await card.locator('[data-testid="venue-new-layout"]').click();
+  await tid(page, 'new-layout-how').waitFor();
+  await center(tid(page, 'new-layout-from-base'));
+  await tid(page, 'new-layout-from-base').click();
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d3 = await until(() => appData(page), (d) => d.projects.length === d0.projects.length + 1);
+  const made = newProjectOf(d3, d2);
+  eq([made.venueId, made.layout.items.length, made.layout.env.length], [v1.id, file.layout.items.length, file.layout.env.length], '基本レイアウトから作った案件: 会場・パーツ・周辺環境');
+  ok((await figureTexts(page)).some((t) => t.includes('花台')), '図に、足したパーツ（花台）が出る');
+}, phone);
+
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
   if (process.env.BASE_URL) return { base: process.env.BASE_URL, stop: () => {} };

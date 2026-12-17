@@ -677,6 +677,8 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .vbase { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; max-width: 900px; margin-bottom: 6px; }
 .vbase__thumb { flex: 0 0 240px; max-width: 100%; }
 .vbase__body { flex: 1 1 240px; min-width: 0; }
+/* 「この配置を会場の基本レイアウトに登録」は、開催のたびに使う操作なので、指で押しやすい高さにする（スマホの幅では、ほかのボタンは 36px） */
+.panel__btns--base button { min-height: 44px; font-weight: 700; }
 
 /* 会場の一覧（スマホの幅ではカード）: 会場名と、「レイアウトを作る」「雛形を編集」を、1 枚に */
 .vlist { display: flex; flex-direction: column; gap: 8px; }

@@ -2478,7 +2478,7 @@ export default function LayoutEditor({
               <>
                 {/* 会場の基本レイアウト（Version 7.3）: この図を、次にこの会場で作る図の「いつもの配置」として、会場に登録する */}
                 <div className="panel__title" style={{ marginTop: 10 }}>会場の基本レイアウト</div>
-                <div className="panel__btns">
+                <div className="panel__btns panel__btns--base">
                   <button onClick={onSaveAsBase} disabled={!onSaveAsBase} data-testid="base-save">この配置を会場の基本レイアウトに登録</button>
                 </div>
                 <div className="panel__hint" data-testid="base-hint">
