@@ -112,6 +112,8 @@ const SHAPE_KINDS = new Set<EnvKind>(['rect', 'round', 'ellipse', 'triangle']);
 const QUICK_LABEL = Object.fromEntries([...VENUE_KINDS, ...EVENT_KINDS].map((k) => [k.kind, k.label])) as Record<EnvKind, string>;
 /** 読み込めるレイアウトファイルの大きさ（これより大きいものは、読む前に断る。ふつうのファイルは数十 KB。会場図の画像が入ると、数百 KB） */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+/** 会場図が、登録済みの基本レイアウトと合わせて、会場 1 件の大きさを超えるときの知らせ（取り込まない。何も変えない） */
+const MAP_TOO_BIG = '会場図（背景の画像）が大きく、この会場に登録済みの基本レイアウトと合わせると、保存できる大きさを超えるため、取り込めません（何も変えていません）。\n\n会場図を、小さい画像にするか、「会場」の画面で、基本レイアウトの登録を解除してから（あとで、登録し直せます）、もう一度お試しください。';
 /** 会場図の大きさを、ボタン 1 回で変える倍率・濃さを変える幅 */
 const BG_ZOOM = 1.1;
 const BG_FADE = 0.1;
@@ -299,6 +301,11 @@ interface Props {
    * project モードで未指定なら、会場図を取り込めない（会場の無い案件。画像の置き場所が無い）。
    */
   onSetMap?: (map: VenueMap | null) => void;
+  /**
+   * この会場図を、会場の行に入れられるか（会場 1 件の大きさに収まるか。基本レイアウトと、同じ行に入るため。domain/base.ts の mapFits）。
+   * 収まらないときは、取り込む前に知らせて、何も変えない。未指定なら、確かめない
+   */
+  mapFits?: (map: VenueMap) => boolean;
   /** 会場の雛形の、図面サイズと、会場図の置き方（project モード）。この図の置き方を、雛形にも保存できるか・保存してあるかを見るのに使う */
   venueTemplate?: Pick<Layout, 'width' | 'height' | 'bg'>;
   /** この図での会場図の置き方を、会場の雛形にも保存する（project モード。次にこの会場で作る図に、同じ置き方で敷かれる） */
@@ -324,7 +331,7 @@ type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id:
 
 export default function LayoutEditor({
   mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', venueAliases, startDate = '', endDate = '', warnings = [],
-  onReloadTemplate, onSaveAsTemplate, onSaveAsBase, baseNote, baseHold, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, toolsOpen,
+  onReloadTemplate, onSaveAsTemplate, onSaveAsBase, baseNote, baseHold, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, mapFits, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, toolsOpen,
   promoImages, promoBook,
 }: Props) {
   const [layer, setLayer] = useState<'parts' | 'env'>(mode === 'template' ? 'env' : 'parts');
@@ -494,8 +501,8 @@ export default function LayoutEditor({
   // 古い描画の関数は、その時点の一覧（会場・パーツマスタ）から次の一覧を作るので、待つ間に届いた変更（共有データ）を、古い一覧で上書きしてしまう
   // 「＋ 新しいアイテム」の登録の欄（Version 7.4）を、開いているか
   const [itemForm, setItemForm] = useState(false);
-  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages, baseNote, baseHold });
-  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages, baseNote, baseHold };
+  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, mapFits, images, promoImages, baseNote, baseHold });
+  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, mapFits, images, promoImages, baseNote, baseHold };
 
   // ── レイアウトに置いた画像（フリーパーツの「画像」。Version 6.6） ──
   // 画像は、案件に持つ（図とは別の項目）。案件に残すのは、図で使っているものだけ（画像のパーツを消したら、画像も外す）。
@@ -1192,6 +1199,7 @@ export default function LayoutEditor({
     const fileMap = mapFromFile(res.file);
     const takeMap = !!fileMap && (mode === 'template' || !!now.onSetMap);
     const newMap = takeMap && fileMap.id !== now.map?.id ? fileMap : null;
+    if (newMap && now.mapFits && !now.mapFits(newMap)) { alert(`ファイルの${MAP_TOO_BIG}`); return; }
     const mapNote = !fileMap ? ''
       : !takeMap ? '\n\nファイルの会場図（背景の画像）は、取り込みません（この案件に、会場が選ばれていないため。会場図は、会場ごとに保存します）。'
       : !newMap ? ''
@@ -1294,6 +1302,7 @@ export default function LayoutEditor({
     // ここから下は、画像を読み終えた時点の最新の内容に対して行う（読む間に届いた変更を、消さない）
     const now = live.current;
     if (now.busy || !(mode === 'template' || now.onSetMap)) return;
+    if (now.mapFits && !now.mapFits(m)) { alert(MAP_TOO_BIG); return; }
     const cur = now.layout;
     if (now.map && now.map.id !== m.id
       && !window.confirm(`${venueLabel}の会場図を、選んだ画像に置き換えます。\nこの会場の、ほかのレイアウトの背景も、この画像になります（位置・大きさは、それぞれのレイアウトで、合わせ直してください）。置き換えた画像は「元に戻す」では戻りません。\n\nよろしいですか？`)) return;
