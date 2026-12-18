@@ -3,7 +3,7 @@ import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { assignmentHours, estimate, laborLine, unitMaterialCost } from '../domain/calc';
 import { issueAs } from '../domain/figure';
 import { defaultJcos, isJcos, jcosEstimate } from '../domain/jcos';
-import { baseLabel } from '../domain/base';
+import { baseLabel, mapFits } from '../domain/base';
 import { applyTemplate } from '../domain/layout';
 import { promoBook } from '../domain/promo';
 import { shownStatus } from '../domain/report';
@@ -519,6 +519,7 @@ export default function ProjectView({
             // 会場図（背景の画像）は、会場の行にある（1 会場に 1 枚）。会場の無い案件では、取り込めない（会場を登録してもらう）
             map={venue?.map}
             onSetMap={venue ? (m) => onSetVenueMap(venue.id, m) : undefined}
+            mapFits={venue ? (m) => mapFits(venue, m) : undefined}
             venueTemplate={venue?.template}
             onSaveBgToTemplate={venue ? (bg) => onSaveVenueBg(venue.id, bg) : undefined}
             onNeedVenue={venue ? undefined : addVenue}

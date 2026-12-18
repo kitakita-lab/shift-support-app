@@ -1,6 +1,6 @@
 // マスタ画面（スタッフ／会場／コンテンツ／パーツ）。すべて表計算風グリッドで直接編集する。
 import { ReactNode, useEffect, useRef, useState } from 'react';
-import { baseLabel, fitBase } from '../domain/base';
+import { baseLabel, fitBase, mapFits } from '../domain/base';
 import { unitMaterialCost } from '../domain/calc';
 import { withMap } from '../domain/figure';
 import { FACT_BASES, FACT_BASIS_LABEL, mergeFacts } from '../domain/layoutFile';
@@ -232,6 +232,8 @@ export function VenueMaster({ data, setMaster, foreign, onCreateLayout, baseHold
             baseNote={venue.base ? baseLabel(venue.base) : undefined}
             baseHold={baseHold}
             map={venue.map}
+            // 会場図は、基本レイアウトと同じ行に入る。合わせて、会場 1 件の大きさを超えるものは、取り込む前に断る
+            mapFits={(m) => mapFits(venue, m)}
             facts={venue.facts ?? []}
             foreign={foreign?.[`venues/${venue.id}`] ?? 0}
           />

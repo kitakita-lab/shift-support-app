@@ -9,7 +9,7 @@
 //   - 新しい案件に写すのは、図に出るもの（周辺環境・区画・動線・パーツ・注記・体裁・会場図の置き方・用紙の向き）と、図に置いた画像だけ。
 //     案件名・会期・コンテンツ・費用・スタッフ配置・メモ・見積書・日報の実績・販促物の控えは、写さない（開催ごとに決めるもの）
 //   - 会場の行の、ほかの項目（雛形・会場情報・会場図・会場費・メモ・別名）には、触れない
-import { Layout, PartImage, Project, Venue, VenueBase } from '../types';
+import { Layout, PartImage, Project, Venue, VenueBase, VenueMap } from '../types';
 import { hydrateImages } from './figure';
 import { emptyLayout, hydrateLayout, isEventEl, mergeNotes, usedImages, venueEnv, withFinish } from './layout';
 import { LayoutImportPlan, applyLayoutImport } from './layoutFile';
@@ -98,6 +98,17 @@ export function fitBase(venue: Venue, base: VenueBase): FitResult {
   const { images, ...plain } = base;
   if (images && bytes(plain) <= room) return { base: plain, dropped: true };
   return { base: null, dropped: false };
+}
+
+/**
+ * 会場図（背景の画像）を入れても、会場 1 件の大きさに収まるか。基本レイアウトと、同じドキュメントに入るので、合わせて確かめる。
+ * 基本レイアウトの無い会場は、確かめない（これまでどおり。会場図だけなら、取り込める大きさの上限のままで、収まる）。
+ * 収まらないのは、このアプリで取り込んだ画像（小さくしてある）ではなく、ファイルから入る、大きな会場図のとき
+ */
+export function mapFits(venue: Venue, map: VenueMap): boolean {
+  if (!venue.base) return true;
+  const { map: _old, ...rest } = venue;
+  return bytes({ ...rest, map }) <= VENUE_DOC_MAX;
 }
 
 /** レイアウトの写しから、新しい案件を作る。会場費は、会場の既定値。ほかの項目は、新しい案件と同じ（空から） */

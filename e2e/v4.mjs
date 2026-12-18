@@ -5284,6 +5284,51 @@ add('K4', '会場のファイル 1 つ（配置のあるレイアウトのファ
   eq((await appData(page)).partTypes.length, d1.partTypes.length, '「キャンセル」なら、パーツは消えない');
 }, phone);
 
+add('K5', '基本レイアウト（図に置いた画像が多い）のある会場に、合わせると保存できない大きさの会場図（ファイル）は、取り込む前に断る（案件のレイアウトでも、会場の雛形の編集でも。何も変えない）。このアプリで取り込む会場図（小さくしてある）は、入る', async ({ page, dialogs }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  const pid = (await appData(page)).projects.find((x) => x.name === 'ikyu').id;
+  const proj = async () => (await appData(page)).projects.find((x) => x.id === pid);
+  // 図に、画像を 9 枚置いて、基本レイアウトに登録する（基本レイアウトに、画像も入る）
+  const IMAGES = 9;
+  for (let k = 0; k < IMAGES; k++) {
+    await tid(page, 'image-input').setInputFiles({ name: `photo${k}.jpg`, mimeType: 'image/jpeg', buffer: await noiseJpeg(page, 10 + k) });
+    await until(proj, (x) => Object.keys(x.images ?? {}).length === k + 1, 10000);
+  }
+  await tid(page, 'base-save').click();
+  const d1 = await until(() => appData(page), (d) => !!d.venues[0].base);
+  const size = sizeOfImages(d1.venues[0].base.images);
+  ok(size > 250000 && size <= 400000, `前提: 基本レイアウトに入った画像の大きさ（${size} 字。大きな会場図と合わせると、会場 1 件の上限〔90 万バイト〕を超える）`);
+  ok(!d1.venues[0].map, '前提: 会場図は、まだ無い');
+  // 会場図の入ったレイアウトのファイル（架空。画像は、読み込める上限いっぱいの大きさ。このアプリで取り込む会場図は、30 万字まで）
+  const [dl] = await Promise.all([page.waitForEvent('download'), tid(page, 'file-export').click()]);
+  const file = JSON.parse((await saved(dl)).toString('utf8'));
+  const withMap = (src) => Buffer.from(JSON.stringify({ ...file, version: Math.max(file.version, 2), map: { src, w: 1200, h: 900 } }));
+  const huge = withMap(`data:image/jpeg;base64,${'A'.repeat(699900)}`);
+  const refused = async (where) => {
+    const n = dialogs.log.length;
+    await tid(page, 'file-input').setInputFiles({ name: 'layout.json', mimeType: 'application/json', buffer: huge });
+    const told = await until(() => dialogs.log[n], (d) => !!d, 10000);
+    await sleep(500);
+    eq([told.type, dialogs.log.length - n], ['alert', 1], `${where}: 知らせを 1 回だけ出す（読み込むかどうかは、聞かない）`);
+    ok(told.message.includes('会場図（背景の画像）が大きく') && told.message.includes('基本レイアウトと合わせると、保存できる大きさを超える') && told.message.includes('何も変えていません'), `${where}: 断ったときの知らせ: ${told.message.replace(/\n/g, ' ')}`);
+    eq(JSON.stringify(await appData(page)), JSON.stringify(d1), `${where}: 断ったときは、何も変えない`);
+  };
+  await refused('案件のレイアウト');
+  // 会場の雛形の編集でも、同じ
+  await back(page);
+  await tab(page, '会場');
+  await page.getByRole('button', { name: '雛形を編集' }).click();
+  await tid(page, 'file-input').waitFor({ state: 'attached' });
+  await refused('会場の雛形の編集');
+  // このアプリで取り込む会場図（小さくしてある）は、基本レイアウトがあっても、入る（基本レイアウトは、変わらない）
+  await tid(page, 'map-input').setInputFiles({ name: 'floor.png', mimeType: 'image/png', buffer: await checkerPng(page) });
+  const d2 = await until(() => appData(page), (d) => !!d.venues[0].map, 10000);
+  eq(JSON.stringify(d2.venues[0].base), JSON.stringify(d1.venues[0].base), '会場図を入れても、基本レイアウトは、変わらない');
+  const bytes = new TextEncoder().encode(JSON.stringify(d2.venues[0])).length;
+  ok(bytes < 900000, `会場図と基本レイアウトを合わせた、会場 1 件の大きさ（${bytes} バイト）`);
+});
+
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
   if (process.env.BASE_URL) return { base: process.env.BASE_URL, stop: () => {} };

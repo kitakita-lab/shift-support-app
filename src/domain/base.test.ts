@@ -6,7 +6,7 @@ import { hydrateData, hydrateItem } from '../store/localData';
 import { changedFields, sameContent } from '../store/sharedLogic';
 import { EnvElement, PartImage, Project, Venue, VenueBase } from '../types';
 import {
-  VENUE_DOC_MAX, baseFromPlan, baseLabel, baseOf, copyLayout, fitBase, hasArrangement, hasSources, hasSurroundings, hydrateBase, pastLayouts, projectFromBase, projectFromLayout,
+  VENUE_DOC_MAX, baseFromPlan, baseLabel, baseOf, copyLayout, fitBase, hasArrangement, hasSources, hasSurroundings, hydrateBase, mapFits, pastLayouts, projectFromBase, projectFromLayout,
   stampNow,
 } from './base';
 import { imageId } from './figure';
@@ -343,5 +343,27 @@ describe('会場 1 件の大きさに収める（fitBase）', () => {
     const first = baseOf(withImage(project, big(190_000)), '2026-12-17 14:05');
     const v: Venue = { ...venue, map, base: first };
     expect(fitBase(v, baseOf(withImage(project, big(190_000)), '2026-12-18 09:00')).dropped).toBe(false);
+  });
+  it('会場図の入れ替え（mapFits）: 基本レイアウトと合わせて、上限を超える会場図は、収まらない。基本レイアウトの無い会場は、確かめない', () => {
+    const { venue, project } = fixture();
+    const mapOf = (id: string, chars: number) => ({ id, src: `data:image/jpeg;base64,${'B'.repeat(chars)}`, w: 100, h: 100 });
+    const small = mapOf('s', 300_000), huge = mapOf('h', 690_000);
+    expect(mapFits(venue, huge)).toBe(true);
+    // 画像の無い基本レイアウトなら、大きな会場図も入る
+    expect(mapFits({ ...venue, base: baseOf(project, '2026-12-17 14:05') }, huge)).toBe(true);
+    // 画像を多く置いた基本レイアウト（合計 38 万字）: このアプリで取り込んだ会場図（30 万字まで）は入る。ファイルの大きな会場図は、入らない
+    const a = big(190_000), b = png('C'.repeat(190_000));
+    const two: Project = {
+      ...project,
+      layout: { ...project.layout, env: [...project.layout.env, imageEl(imageId(a.src)), imageEl(imageId(b.src))] },
+      images: { [imageId(a.src)]: a, [imageId(b.src)]: b },
+    };
+    const heavy: Venue = { ...venue, base: baseOf(two, '2026-12-17 14:05') };
+    expect(Object.keys(heavy.base?.images ?? {})).toHaveLength(2);
+    expect(mapFits(heavy, small)).toBe(true);
+    expect(mapFits(heavy, huge)).toBe(false);
+    expect(JSON.stringify({ ...heavy, map: huge }).length).toBeGreaterThan(1_048_576);
+    // いまの会場図の大きさは、数えない（置き換えるので）
+    expect(mapFits({ ...heavy, map: huge }, small)).toBe(true);
   });
 });
