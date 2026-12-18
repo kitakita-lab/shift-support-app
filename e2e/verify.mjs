@@ -1114,7 +1114,7 @@ add('F9', '壊れたファイル・別の種類のファイルは読み込まな
   await tryFile(JSON.stringify(unknown), '周辺環境 1 件目の種別');
 });
 
-add('F10', '会場の雛形をファイルで受け渡す: 既存の会場の行に読み込み、会場名・会場費・別名は変わらない。区画・パーツは雛形に入らない', async ({ page, dialogs }) => {
+add('F10', '会場の雛形をファイルで受け渡す: 既存の会場の行に読み込み、会場名・会場費・別名は変わらない。区画・パーツは雛形に入らない（未登録の会場では、基本レイアウトに入る。Version 7.3）', async ({ page, dialogs }) => {
   await setup(page);
   // 案件のレイアウト（区画つき）を書き出す
   await sheet(page, 'レイアウト');
@@ -1132,7 +1132,9 @@ add('F10', '会場の雛形をファイルで受け渡す: 既存の会場の行
   await page.locator('[data-testid="file-input"]').setInputFiles({ name: layoutFile.name, mimeType: 'application/json', buffer: layoutFile.bytes });
   await until(() => rows.nth(1).locator('td').nth(4).innerText(), (x) => x === '17');
   eq(await rows.nth(1).locator('td').nth(4).innerText(), '17', '雛形の要素数（区画を除く 17 個）');
-  ok(dialogs.some((d) => d.includes('会場「北街モール（中央広場）」の雛形として読み込みます') && d.includes('区画・動線・パーツ・案件ごとの図形（43 個）は、雛形には入れません') && d.includes('会場名・会場費・別名は変わりません')), `確認の文: ${dialogs.slice(-1)}`);
+  ok(dialogs.some((d) => d.includes('会場「北街モール（中央広場）」の雛形として読み込みます') && d.includes('ファイルにある配置（区画・動線・図形 1 個・パーツ 42 個）は、雛形には入れず、この会場の「基本レイアウト」として登録します') && d.includes('会場名・会場費・別名は変わりません')), `確認の文: ${dialogs.slice(-1)}`);
+  // 配置（区画・パーツ）は、雛形には入らず、この会場の基本レイアウトに入る（Version 7.3。未登録の会場のとき）
+  eq(await rows.nth(1).locator('td').nth(5).innerText(), '登録済み（パーツ 42）', '会場の一覧の「基本レイアウト」（ファイルの配置が、登録される）');
   // ファイルの会場名（ラソラ札幌）が、読み込み先の会場と違うことを、先頭で知らせる
   ok(dialogs.some((d) => d.startsWith('⚠ ファイルの会場名は「ラソラ札幌」で、読み込み先の会場「北街モール（中央広場）」と違います')), `会場名が違うときの知らせ: ${dialogs.slice(-1)}`);
   eq([await rows.nth(1).locator('[data-c="name"]').inputValue(), await rows.nth(1).locator('[data-c="feePerDay"]').inputValue(), await rows.nth(1).locator('[data-c="reportNames"]').inputValue()],

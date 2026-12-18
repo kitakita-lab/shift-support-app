@@ -59,7 +59,8 @@ import { MAX_ZOOM, View, fitTo, panBy, pinch, viewBoxOf, zoomBy, zoomPercent } f
 import { canShareFile, downloadBlob, readTextFile, shareFile } from '../export/download';
 import { fileToImage, fileToMap, fileToThumb } from '../export/image';
 import { downloadSvgAsPdf, downloadSvgAsPng } from '../export/pdf';
-import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, LayoutBg, PaperDir, PartImage, PartType, PlacedItem, Tone, VenueFact, VenueMap, Warning } from '../types';
+import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, LayoutBg, PaperDir, PartImage, PartType, PlacedItem, Tone, VenueBase, VenueFact, VenueMap, Warning } from '../types';
+import { baseFromPlan } from '../domain/base';
 import Grid, { Col, n0 } from './Grid';
 import LayoutSvg, { BG_HANDLE, figureBox, figureScale, freeAutoText, itemAutoText } from './LayoutSvg';
 import NumInput from './NumInput';
@@ -110,6 +111,8 @@ const SHAPE_KINDS = new Set<EnvKind>(['rect', 'round', 'ellipse', 'triangle']);
 const QUICK_LABEL = Object.fromEntries([...VENUE_KINDS, ...EVENT_KINDS].map((k) => [k.kind, k.label])) as Record<EnvKind, string>;
 /** 読み込めるレイアウトファイルの大きさ（これより大きいものは、読む前に断る。ふつうのファイルは数十 KB。会場図の画像が入ると、数百 KB） */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+/** 会場図が、登録済みの基本レイアウトと合わせて、会場 1 件の大きさを超えるときの知らせ（取り込まない。何も変えない） */
+const MAP_TOO_BIG = '会場図（背景の画像）が大きく、この会場に登録済みの基本レイアウトと合わせると、保存できる大きさを超えるため、取り込めません（何も変えていません）。\n\n会場図を、小さい画像にするか、「会場」の画面で、基本レイアウトの登録を解除してから（あとで、登録し直せます）、もう一度お試しください。';
 /** 会場図の大きさを、ボタン 1 回で変える倍率・濃さを変える幅 */
 const BG_ZOOM = 1.1;
 const BG_FADE = 0.1;
@@ -123,6 +126,11 @@ export interface LayoutChangeExtra {
    * 項目が無ければ、会場図は、そのまま
    */
   map?: VenueMap | null;
+  /**
+   * 会場の基本レイアウト（template モード。Version 7.3）。配置のあるレイアウトのファイルを、会場に読み込んだとき（基本レイアウトが未登録のときだけ）。
+   * 受け取った側が、会場の行の base に入れ、パーツマスタに無いパーツ（newParts）を、パーツマスタに足す
+   */
+  base?: { base: VenueBase; newParts: PartType[] };
   /**
    * レイアウトに置いた画像（フリーパーツの「画像」。project モード）。この変更のあとで、案件に持つ画像の全部（図で使っているものだけ）。
    * 項目が無ければ、画像は、そのまま。図と、同じ 1 回の更新で入れる（画像だけが先に消える・図だけが先に変わる、ということが無いように）
@@ -256,6 +264,15 @@ interface Props {
   /** いまの周辺環境を会場雛形として保存する（project モード） */
   onSaveAsTemplate?: () => void;
   /**
+   * いまの配置（周辺環境・区画・動線・パーツ）を、会場の基本レイアウトとして登録する（Version 7.3。project モードで、会場が選ばれているとき）。
+   * 未指定なら、登録できない（会場の無い案件）
+   */
+  onSaveAsBase?: () => void;
+  /** 会場の基本レイアウトの、いまの登録（「2026-12-17 14:05・パーツ 24 個」。未登録なら、渡さない）。表示するだけ */
+  baseNote?: string;
+  /** 会場の雛形の編集で、ファイルの配置を、基本レイアウトに登録しない（共有データの最新の内容を、受け取れていない間。ほかの端末の登録を、確かめずに置き換えないように） */
+  baseHold?: boolean;
+  /**
    * PDF を出力したことの記録（project モード）。「版 version として、指紋 fp の図を、issuedAt に出力した」。
    * 受け取った側は、**その時点の最新のレイアウト**に記録を足す（出力の処理中に届いた変更を消さないため）。
    * 未指定なら、押した時点のレイアウトに記録して onChange で返す。
@@ -283,6 +300,11 @@ interface Props {
    * project モードで未指定なら、会場図を取り込めない（会場の無い案件。画像の置き場所が無い）。
    */
   onSetMap?: (map: VenueMap | null) => void;
+  /**
+   * この会場図を、会場の行に入れられるか（会場 1 件の大きさに収まるか。基本レイアウトと、同じ行に入るため。domain/base.ts の mapFits）。
+   * 収まらないときは、取り込む前に知らせて、何も変えない。未指定なら、確かめない
+   */
+  mapFits?: (map: VenueMap) => boolean;
   /** 会場の雛形の、図面サイズと、会場図の置き方（project モード）。この図の置き方を、雛形にも保存できるか・保存してあるかを見るのに使う */
   venueTemplate?: Pick<Layout, 'width' | 'height' | 'bg'>;
   /** この図での会場図の置き方を、会場の雛形にも保存する（project モード。次にこの会場で作る図に、同じ置き方で敷かれる） */
@@ -308,7 +330,7 @@ type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id:
 
 export default function LayoutEditor({
   mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', venueAliases, startDate = '', endDate = '', warnings = [],
-  onReloadTemplate, onSaveAsTemplate, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, toolsOpen,
+  onReloadTemplate, onSaveAsTemplate, onSaveAsBase, baseNote, baseHold, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, mapFits, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, toolsOpen,
   promoImages, promoBook,
 }: Props) {
   const [layer, setLayer] = useState<'parts' | 'env'>(mode === 'template' ? 'env' : 'parts');
@@ -476,8 +498,8 @@ export default function LayoutEditor({
 
   // 待ったあと（ファイルを読む間など）で使う値・関数は、いちばん新しい描画のものを使う。
   // 古い描画の関数は、その時点の一覧（会場・パーツマスタ）から次の一覧を作るので、待つ間に届いた変更（共有データ）を、古い一覧で上書きしてしまう
-  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages });
-  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages };
+  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, mapFits, images, promoImages, baseNote, baseHold });
+  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, mapFits, images, promoImages, baseNote, baseHold };
 
   // ── レイアウトに置いた画像（フリーパーツの「画像」。Version 6.6） ──
   // 画像は、案件に持つ（図とは別の項目）。案件に残すのは、図で使っているものだけ（画像のパーツを消したら、画像も外す）。
@@ -1174,6 +1196,7 @@ export default function LayoutEditor({
     const fileMap = mapFromFile(res.file);
     const takeMap = !!fileMap && (mode === 'template' || !!now.onSetMap);
     const newMap = takeMap && fileMap.id !== now.map?.id ? fileMap : null;
+    if (newMap && now.mapFits && !now.mapFits(newMap)) { alert(`ファイルの${MAP_TOO_BIG}`); return; }
     const mapNote = !fileMap ? ''
       : !takeMap ? '\n\nファイルの会場図（背景の画像）は、取り込みません（この案件に、会場が選ばれていないため。会場図は、会場ごとに保存します）。'
       : !newMap ? ''
@@ -1182,12 +1205,24 @@ export default function LayoutEditor({
       // 会場情報は、いまの行に足す（同じ内容の行は足さない。いまの行は、消さない）
       const incoming = now.facts ? factsFromFile(res.file) : [];
       const added = now.facts ? mergeFacts(now.facts, incoming).length - now.facts.length : 0;
-      const extra = [n.zones + n.items > 0 ? `ファイルにある区画・動線・パーツ・案件ごとの図形（${n.zones + n.items} 個）は、雛形には入れません。` : '',
+      // 配置（パーツ・区画・動線・図形）のあるファイル: 配置ごと、この会場の基本レイアウトとして登録する（Version 7.3。会場の一式を、ファイル 1 つで入れる）。
+      // 登録済みの基本レイアウトは、置き換えない（置き換えるのは、案件の編集画面の「この配置を会場の基本レイアウトに登録」から。確かめてから置き換える）
+      const arranged = n.zones + n.items;
+      const plan = arranged > 0 && !now.baseNote && !now.baseHold ? planLayoutImport(res.file, now.partTypes, takeMap) : null;
+      const extra = [
+        arranged === 0 ? ''
+          : plan ? `ファイルにある配置（区画・動線・図形 ${n.zones} 個・パーツ ${n.items} 個）は、雛形には入れず、この会場の「基本レイアウト」として登録します（この会場でレイアウトを作るときに、「基本レイアウトから作成」で使えます。「元に戻す」では戻りません。不要なら、上の「登録を解除」で消せます）。${
+            plan.newParts.length > 0 ? `\nパーツマスタに無いパーツ ${plan.newParts.length} 種類（${plan.newParts.slice(0, 4).map((x) => x.name).join('、')}${plan.newParts.length > 4 ? ' ほか' : ''}）を、単価 0 円で足します。` : ''}`
+            : now.baseNote ? `ファイルにある区画・動線・パーツ・案件ごとの図形（${arranged} 個）は、雛形には入れません。この会場の基本レイアウトは、登録済み（${now.baseNote}）のため、そのままにします（ファイルの配置で置き換えるときは、案件のレイアウトに読み込んでから、「この配置を会場の基本レイアウトに登録」を押してください）。`
+            : `ファイルにある区画・動線・パーツ・案件ごとの図形（${arranged} 個）は、雛形には入れません。共有データの最新の内容を確認できていないため、基本レイアウトへの登録は、いまは行いません（接続を確かめてから、もう一度このファイルを読み込むと、登録できます）。`,
         added > 0 ? `ファイルの会場情報 ${added} 件を、いまの会場情報に足します（いまの行は消しません）。足した会場情報は「元に戻す」では戻りません。不要なら、下の「会場情報」の表で消してください。` : '',
       ].filter(Boolean).join('\n');
       if (!window.confirm(`${from}ファイルを、会場「${venueName || '（名称未設定）'}」の雛形として読み込みます。\nいまの雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）は、ファイルの内容に置き換わります。会場名・会場費・別名は変わりません。${extra ? `\n\n${extra}` : ''}${mapNote}\n\nよろしいですか？（雛形は「元に戻す」で戻せます）`)) return;
       // 雛形と会場情報（と、会場図の画像）を、1 回の更新で入れる
-      const more: LayoutChangeExtra = { ...(added > 0 ? { addFacts: incoming } : {}), ...(newMap ? { map: newMap } : {}) };
+      const more: LayoutChangeExtra = {
+        ...(added > 0 ? { addFacts: incoming } : {}), ...(newMap ? { map: newMap } : {}),
+        ...(plan ? { base: { base: baseFromPlan(plan), newParts: plan.newParts } } : {}),
+      };
       commit(templateFromFile(res.file, cur, takeMap), Object.keys(more).length > 0 ? more : undefined, cur);
       setSel(null);
       return;
@@ -1264,6 +1299,7 @@ export default function LayoutEditor({
     // ここから下は、画像を読み終えた時点の最新の内容に対して行う（読む間に届いた変更を、消さない）
     const now = live.current;
     if (now.busy || !(mode === 'template' || now.onSetMap)) return;
+    if (now.mapFits && !now.mapFits(m)) { alert(MAP_TOO_BIG); return; }
     const cur = now.layout;
     if (now.map && now.map.id !== m.id
       && !window.confirm(`${venueLabel}の会場図を、選んだ画像に置き換えます。\nこの会場の、ほかのレイアウトの背景も、この画像になります（位置・大きさは、それぞれのレイアウトで、合わせ直してください）。置き換えた画像は「元に戻す」では戻りません。\n\nよろしいですか？`)) return;
@@ -2450,6 +2486,23 @@ export default function LayoutEditor({
               </>
             )}
 
+            {mode === 'project' && (
+              <>
+                {/* 会場の基本レイアウト（Version 7.3）: この図を、次にこの会場で作る図の「いつもの配置」として、会場に登録する */}
+                <div className="panel__title" style={{ marginTop: 10 }}>会場の基本レイアウト</div>
+                <div className="panel__btns panel__btns--base">
+                  <button onClick={onSaveAsBase} disabled={!onSaveAsBase} data-testid="base-save">この配置を会場の基本レイアウトに登録</button>
+                </div>
+                <div className="panel__hint" data-testid="base-hint">
+                  {!onSaveAsBase
+                    ? '会場を選ぶと、登録できます（「基本情報」の「会場」）。'
+                    : baseNote
+                      ? `登録済みです（${baseNote}）。押すと、いまの配置で置き換えます（置き換える前に、確かめます）。これまでに作った案件は、変わりません。`
+                      : 'まだ登録されていません。登録すると、次にこの会場でレイアウトを作るときに、この配置（周辺環境・区画・動線・パーツ）から始められます。案件名・会期・販促物の控えは、入りません。'}
+                </div>
+              </>
+            )}
+
             <div className="panel__title" style={{ marginTop: 10 }}>ファイルでの受け渡し</div>
             <div className="panel__btns">
               <button onClick={exportFile} data-testid="file-export">{mode === 'project' ? 'レイアウトを書き出す' : '雛形を書き出す'}</button>
@@ -2459,7 +2512,7 @@ export default function LayoutEditor({
             <div className="panel__hint" data-testid="file-hint">
               {mode === 'project'
                 ? 'ファイルには、図に出るもの（配置・表示名・注記・未確認事項・体裁）と、パーツの寸法・区分だけが入ります。この図に会場図（背景の画像）を敷いているときは、その画像と置き方も入ります。パーツマスタの名称・単価・保有数、案件名・会期、会場費・会場のメモ・別名、販促物の控え（名称・版・画像・原本の場所・メモ）は入りません（販促物の控えごと使い回すときは、案件の一覧の「複製」か、「過去の販促物から選ぶ」を使います）。'
-                : 'ファイルには、雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）と、下の「会場情報」（項目・内容・根拠・出典・確認日）、会場図（背景の画像。あれば）が入ります。会場費・会場のメモ・別名は入りません。会場情報の「出典・メモ」も入るので、人に渡すときは、内容を確かめてください。'}
+                : 'ファイルには、雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）と、下の「会場情報」（項目・内容・根拠・出典・確認日）、会場図（背景の画像。あれば）が入ります。会場費・会場のメモ・別名・基本レイアウトは入りません。会場情報の「出典・メモ」も入るので、人に渡すときは、内容を確かめてください。配置（パーツ・区画・動線）のあるレイアウトのファイルを読み込むと、周辺環境は雛形に、配置は、この会場の基本レイアウトに入ります（基本レイアウトが未登録のときだけ）。'}
             </div>
             {mode === 'project' && layout.issued.length > 0 && (
               <div className="panel__hint">出力履歴: {layout.issued.map((v) => `V${v.version}（${v.issuedAt}）`).join('、')}</div>

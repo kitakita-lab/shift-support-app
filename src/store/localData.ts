@@ -1,5 +1,6 @@
 // 「この端末だけのデータ」の読み書き（ブラウザの localStorage）と、保存された生データをアプリの形に整える処理。
 // ここにあるデータは同期しない。共有データ（Firestore）とは別の入れ物で、自動では混ざらない。
+import { hydrateBase } from '../domain/base';
 import { hydrateImages, hydrateMap } from '../domain/figure';
 import { hydrateJcos } from '../domain/jcos';
 import { hydrateLayout } from '../domain/layout';
@@ -87,13 +88,16 @@ export const hydrateItem = {
   staff: (s: Staff): Staff => s,
   // 会場情報・会場図は、ある会場だけ整える（無い会場には足さない＝保存済みのデータの形を変えない）。
   // 会場図（Version 6.5 の任意の項目）は、読めないもの・画像でないものを外す（domain/figure.ts の hydrateMap）
+  // 基本レイアウト（Version 7.3 の任意の項目）も、ある会場だけ整える。読めないものは、外す（未登録として扱う。domain/base.ts の hydrateBase）
   venues: (v: Venue): Venue => {
-    const { map: _map, ...rest } = v as Venue & { map?: unknown };
+    const { map: _map, base: _base, ...rest } = v as Omit<Venue, 'map' | 'base'> & { map?: unknown; base?: unknown };
     const map = hydrateMap(_map);
+    const base = hydrateBase(_base);
     return {
       ...rest, template: hydrateLayout(v.template),
       ...((v as { facts?: unknown }).facts !== undefined ? { facts: hydrateFacts((v as { facts?: unknown }).facts) } : {}),
       ...(map ? { map } : {}),
+      ...(base ? { base } : {}),
     };
   },
   contents: (c: Content): Content => ({ ...c, materials: c.materials ?? [] }),

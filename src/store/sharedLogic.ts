@@ -356,6 +356,8 @@ export function planProjectCopy(
   }
   need('contents', p.contents.map((c) => c.contentId));
   need('staff', p.assignments.map((a) => a.staffId));
-  need('partTypes', p.layout.items.map((i) => i.partTypeId));
+  // 会場を、コピー先に足すときは、会場の基本レイアウト（Version 7.3）が使うパーツも、一緒に足す（基本レイアウトだけが使うパーツが、コピー先で「削除済み」にならないように）
+  const venueAdded = (add.venues ?? []).find((v) => v.id === p.venueId);
+  need('partTypes', [...p.layout.items.map((i) => i.partTypeId), ...(venueAdded?.base?.layout.items.map((i) => i.partTypeId) ?? [])]);
   return { project: { ...structuredClone(p), id: newId, name: `${p.name}${nameSuffix}` }, add, notes };
 }

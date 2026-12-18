@@ -284,6 +284,20 @@ describe('置き場所をまたぐ案件のコピー', () => {
     expect(copy.notes.length).toBe(differing.length);
     for (const x of differing) expect((copy.add.partTypes ?? []).some((y) => y.id === x.id)).toBe(false);
   });
+  it('会場を一緒に足すときは、会場の基本レイアウトが使うパーツも、一緒に足す（コピー先に同じ会場があれば、会場も、そのパーツも、足さない）', () => {
+    const src = clone(source) as AppData;
+    const p = src.projects.find((x) => x.id === pid)!;
+    const only = { ...clone(src.partTypes[0]), id: 'pt-only-base', name: '花台（架空）', shortName: '花台' };
+    src.partTypes.push(only);
+    const v = src.venues.find((x) => x.id === p.venueId)!;
+    v.base = { layout: { ...clone(p.layout), items: [{ ...clone(p.layout.items[0]), id: 'only-base', partTypeId: only.id }], version: 1, issued: [] }, savedAt: '2026-12-17 14:05' };
+    const copy = planProjectCopy(src, pid, { ...emptyData(), partTypes: [], composites: [] }, 'new-id')!;
+    expect(copy.add.venues![0].base).toEqual(v.base);
+    expect(copy.add.partTypes!.some((x) => x.id === only.id)).toBe(true);
+    const there = planProjectCopy(src, pid, { ...emptyData(), partTypes: [], composites: [], venues: clone(src.venues) }, 'new-id')!;
+    expect(there.add.venues).toBeUndefined();
+    expect((there.add.partTypes ?? []).some((x) => x.id === only.id)).toBe(false);
+  });
   it('名前に印を付けられる（控え）。元のデータは書き換えない。無い案件は null', () => {
     const copy = planProjectCopy(source, pid, emptyData(), 'x', '（控え）')!;
     expect(copy.project.name).toBe(`${source.projects[1].name}（控え）`);

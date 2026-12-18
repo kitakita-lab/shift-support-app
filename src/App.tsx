@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import AuthButton from './components/AuthButton';
 import Grid, { Col } from './components/Grid';
-import LayoutSvg from './components/LayoutSvg';
+import LayoutThumb from './components/LayoutThumb';
 import { ContentMaster, PartMaster, StaffMaster, VenueMaster } from './components/Masters';
 import ProjectView, { Sheet } from './components/ProjectView';
 import QuoteView from './components/QuoteView';
@@ -9,10 +9,11 @@ import ReportImport, { forgetReportImports } from './components/ReportImport';
 import { MembersPanel, NoticeList, ReportTable, SharedPhasePanel, SpaceBar } from './components/Shared';
 import { PHONE, useMediaQuery } from './components/useMedia';
 import { useAuth } from './contexts/AuthContext';
+import { baseLabel, baseOf, fitBase, hasSources, hasSurroundings, pastLayouts, projectFromBase, projectFromLayout } from './domain/base';
 import { estimate } from './domain/calc';
-import { figureBg, figureModel, withMap } from './domain/figure';
+import { withMap } from './domain/figure';
 import { projectMoney } from './domain/jcos';
-import { templateOf } from './domain/layout';
+import { emptyLayout, templateOf, venueEnv, withFinish } from './domain/layout';
 import { shownStatus, venueKey, withVenueAlias } from './domain/report';
 import { matchVenue } from './domain/reportImport';
 import { duplicateProject, newProject, newVenue, sampleData } from './domain/seed';
@@ -24,7 +25,7 @@ import { TEAM_GUARD } from './store/paths';
 import { isEmptyData } from './store/localData';
 import { MigrationReport } from './store/sharedLogic';
 import { downloadJson, hydrateData, useAppData } from './store/useAppData';
-import { AppData, Project, Venue } from './types';
+import { Project, Venue } from './types';
 import './styles/app.css';
 
 type Tab = 'projects' | 'quotes' | 'staff' | 'venues' | 'contents' | 'parts' | 'data' | 'members';
@@ -40,28 +41,8 @@ const TABS: { id: Tab; label: string }[] = [
 
 /** 最初の画面の「最近のレイアウト」に並べる数 */
 const RECENT_LAYOUTS = 4;
-
-/**
- * レイアウトの小さい図（最初の画面の「最近のレイアウト」。Version 6.4・Issue #109）。編集画面と同じ図を、そのまま小さく描く。
- * 図の上では、何も受け取らない（押すのは、外側のボタン。図が指の操作を受け取ると、図の上からページを送れなくなる。app.css の .lcard__thumb）
- */
-function LayoutThumb({ project: p, data, index }: { project: Project; data: AppData; index: number }) {
-  const venue = data.venues.find((v) => v.id === p.venueId);
-  const venueName = venue?.name ?? '';
-  // 会場図（背景の画像。Version 6.5）も、編集画面と同じように出す。画像は、会場の行にある。
-  // 図のモデルに渡すのは、画像の要約値と画素数だけ（LayoutEditor と同じ）。画像そのものは、LayoutSvg に渡す
-  const map = venue?.map;
-  const mapId = map?.id, mapW = map?.w, mapH = map?.h;
-  const figMap = useMemo(() => (mapId && mapW && mapH ? { id: mapId, w: mapW, h: mapH } : undefined), [mapId, mapW, mapH]);
-  const model = useMemo(
-    () => figureModel(p.layout, data.partTypes, { mode: 'project', projectName: p.name, venueName, startDate: p.startDate, endDate: p.endDate, map: figMap }),
-    [p.layout, data.partTypes, p.name, venueName, p.startDate, p.endDate, figMap],
-  );
-  // 出力に入れない会場図（画面にだけ出すもの）は、編集画面と同じく、図のモデルの外から渡す
-  const backdrop = useMemo(() => (p.layout.bg?.noPrint ? figureBg(p.layout.bg, figMap) : undefined), [p.layout.bg, figMap]);
-  // 斜線（設置不可）の定義の名前は、図ごとに変える（同じ名前だと、どの図も、1 つ目の図の定義で塗られる）
-  return <LayoutSvg model={model} version={p.layout.version} hatchId={`kkl-hatch-${index}`} bgSrc={map?.src} backdrop={backdrop} images={p.images} />;
-}
+/** 「過去のレイアウトから選ぶ」に並べる数（新しいものから。小さい図を、たくさん描かない） */
+const PAST_LAYOUTS = 12;
 
 /** JCOS 案件で、アルバイトを配置していないときの注意（一覧の「利益」のセル・カードに出す） */
 const NO_STAFF_NOTE = 'アルバイト代を 0 円で計算しています（配置した日・人数が、まだ入っていません）。確定した実績ではありません。';
@@ -84,6 +65,10 @@ export default function App() {
   const openProject = (id: string, sheet: 'basic' | 'layout' = 'basic') => { setOpenSheet(sheet); setOpenId(id); };
   // 「新しいレイアウトを作る」の、会場を選ぶ欄を開いているか
   const [picking, setPicking] = useState(false);
+  // 会場を選んだあとの「何から作るか」の欄（Version 7.3）。選んだ会場の ID と、「過去のレイアウトから選ぶ」の一覧を開いているか
+  const [pickVenueId, setPickVenueId] = useState<string | null>(null);
+  const [pickPast, setPickPast] = useState(false);
+  const pickHowRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const open = data.projects.find((p) => p.id === openId);
   const signedIn = store.canShare;
@@ -183,17 +168,70 @@ export default function App() {
   // ── レイアウトへの導線（Version 6.4・Issue #109） ──
   // 最初の画面から、レイアウトを直に作る・開く（案件を作って基本情報を通る、会場タブへ行く、の遠回りを無くす）。
   // データの形は変えない: レイアウトは、案件の 1 枚のシートのまま。「新しいレイアウト」は、案件を 1 件作って、レイアウトのシートから開く
-  const createLayout = (venue?: Venue) => {
-    const p = newProject(venue);
+  const closePick = () => { setPicking(false); setPickVenueId(null); setPickPast(false); };
+  /** 作った案件を足して、レイアウトのシートから開く */
+  const startLayout = (p: Project) => {
     store.addProject(p);
-    setPicking(false);
+    closePick();
     openProject(p.id, 'layout');
   };
+  const createLayout = (venue?: Venue) => startLayout(newProject(venue));
   const createLayoutAtNewVenue = () => {
     const name = window.prompt('新しい会場の名前を入力してください（日報を同期する案件は、日報の「会場」と同じ書き方にしてください）');
     if (name == null) return;
     const v = addVenueByName(name);
-    if (v) createLayout(v);
+    // 同じ名前の会場が、もう登録されていれば、その会場になる（基本レイアウト・これまでのレイアウトがあれば、何から作るかを選べる）
+    if (v) chooseVenue(v);
+  };
+  // ── 何から作るか（Version 7.3） ──
+  // 会場を選んだら、その会場で使えるものを並べる: 基本レイアウト（会場に登録した、いつもの配置）・前回のレイアウト・過去のレイアウト・会場の周辺環境だけ・白紙。
+  // どれも、新しい案件を 1 件作って、図だけを写す（元の案件・基本レイアウトは、変えない。domain/base.ts）
+  const pickVenue = pickVenueId ? data.venues.find((v) => v.id === pickVenueId) : undefined;
+  const pickSources = useMemo(() => (pickVenueId ? pastLayouts(data.projects, pickVenueId) : []), [data.projects, pickVenueId]);
+  // 選んでいた会場が無くなった（ほかの端末で削除された）ら、会場を選ぶところへ戻す
+  useEffect(() => { if (pickVenueId && !pickVenue) { setPickVenueId(null); setPickPast(false); } }, [pickVenueId, pickVenue]);
+  /**
+   * 会場を選ぶ（「何から作るか」の欄を開く）。会場の画面から来たときは、欄が見える位置へ送る。
+   * 選べるものが無い会場（基本レイアウト・これまでのレイアウト・雛形の、どれも無い）は、聞かずに、そのまま作る（これまでと同じ、1 回の操作）
+   */
+  const chooseVenue = (v: Venue) => {
+    if (!hasSources(v, data.projects)) { createLayout(v); return; }
+    setPicking(true); setPickVenueId(v.id); setPickPast(false);
+  };
+  useEffect(() => {
+    if (!pickVenueId) return;
+    const el = pickHowRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    if (r.top < 0 || r.top > window.innerHeight * 0.6) window.scrollTo(window.scrollX, Math.max(0, r.top + window.scrollY - 70));
+  }, [pickVenueId, tab]);
+  /** 白紙から（会場は、選んだ会場。会場費は、会場の既定値。図は、何も置いていないところから） */
+  // （雛形に周辺環境が無い会場〔図面サイズ・未確認事項だけを決めてある会場〕では、雛形の図面サイズ・未確認事項を引き継ぐ。
+  //   「会場の周辺環境だけで作成」が出ない会場でも、会場の未確認事項が、新しい図から落ちないように）
+  const createBlankAt = (v: Venue) => startLayout(hasSurroundings(v) ? { ...newProject(v), layout: withFinish(emptyLayout()) } : newProject(v));
+  /** 共有データの最新の内容を、受け取れていない（オフライン・最後に受信した内容を表示している）。この間は、ほかの端末の登録を、確かめずに置き換えかねない操作を、止める */
+  const sharedStale = onShared && (!shared.online || shared.fromCache);
+  /**
+   * いまの配置を、会場の基本レイアウトとして登録する（案件のレイアウトの編集画面から）。登録済みなら、置き換える前に確かめる。
+   * 会場の行の、ほかの項目（雛形・会場情報・会場図・会場費・メモ・別名）には、触れない。案件は、変えない
+   */
+  const saveVenueBase = (venueId: string, p: Project) => {
+    const v = data.venues.find((x) => x.id === venueId);
+    if (!v) return;
+    // 共有データの最新の内容を受け取れていない間は、登録しない（ほかの端末が登録した基本レイアウトを、確かめずに置き換えてしまうため。「共有へコピー」と同じ扱い）
+    if (sharedStale) { alert('共有データの最新の内容を確認できていないため、いまは、基本レイアウトを登録できません。\n接続を確認して、少し待ってから、もう一度お試しください。'); return; }
+    const name = v.name.trim() || '（名称未設定の会場）';
+    if (v.base && !window.confirm(`会場「${name}」には、基本レイアウトが登録済みです（${baseLabel(v.base)}）。\nいまの配置（パーツ ${p.layout.items.length} 個）で、置き換えますか？\n\nこれまでに作った案件と、この案件は、変わりません。`)) return;
+    const fit = fitBase(v, baseOf(p));
+    if (!fit.base) {
+      alert('配置か、会場図（背景の画像）が大きすぎるため、基本レイアウトに登録できませんでした。会場図を小さい画像に入れ替えるか、図に置いた画像を減らしてから、もう一度お試しください。');
+      return;
+    }
+    const base = fit.base;
+    setMaster('venues', data.venues.map((x) => (x.id === venueId ? { ...x, base } : x)));
+    store.notify(fit.dropped ? 'warn' : 'info', fit.dropped
+      ? `会場「${name}」の基本レイアウトに登録しました。図に置いた画像は、大きすぎるため、入れていません（基本レイアウトから作った図では、画像なしの枠になります）。`
+      : `会場「${name}」の基本レイアウトに登録しました。次にこの会場でレイアウトを作るときに、「基本レイアウトから作成」を選べます。`);
   };
   // 最近のレイアウト: 案件の更新が新しい順（レイアウト以外の更新でも、新しくなる。更新時刻は、案件ごとに 1 つ）
   const recent = useMemo(
@@ -319,6 +357,7 @@ export default function App() {
             onSaveVenueTemplate={(venueId, p) => setMaster('venues', data.venues.map((v) => (v.id === venueId
               ? { ...v, template: templateOf(p.layout, v.template) }
               : v)))}
+            onSaveVenueBase={saveVenueBase}
             // 会場図（背景の画像。Version 6.5）は、会場の行に持つ（1 会場に 1 枚）。置き方を、雛形にも保存すると、次にこの会場で作る図に、同じ置き方で敷かれる
             onSetVenueMap={(venueId, map) => setMaster('venues', data.venues.map((v) => (v.id === venueId ? withMap(v, map) : v)))}
             onSaveVenueBg={(venueId, bg) => setMaster('venues', data.venues.map((v) => (v.id === venueId ? { ...v, template: { ...v.template, bg: { ...bg } } } : v)))}
@@ -339,20 +378,94 @@ export default function App() {
           <section className="home" data-testid="home-layouts">
             <h2>レイアウト<small>図面を新しく作る・続きを編集する</small></h2>
             <div className="home__new">
-              <button className="primary" onClick={() => setPicking((v) => !v)} data-testid="new-layout" aria-expanded={picking}>＋ 新しいレイアウトを作る</button>
+              <button className="primary" onClick={() => (picking ? closePick() : setPicking(true))} data-testid="new-layout" aria-expanded={picking}>＋ 新しいレイアウトを作る</button>
             </div>
-            {picking && (
+            {picking && !pickVenue && (
               <div className="panel home__pick" data-testid="new-layout-pick">
                 <div className="panel__title">どの会場のレイアウトを作りますか？</div>
                 <div className="home__venues">
                   {data.venues.map((v) => (
-                    <button key={v.id} onClick={() => createLayout(v)} data-testid="new-layout-venue">{v.name.trim() || '（名称未設定の会場）'}</button>
+                    <button key={v.id} onClick={() => chooseVenue(v)} data-testid="new-layout-venue">{v.name.trim() || '（名称未設定の会場）'}</button>
                   ))}
                   <button className="home__alt" onClick={createLayoutAtNewVenue} data-testid="new-layout-newvenue">＋ 新しい会場を登録して作る</button>
                   <button className="home__alt" onClick={() => createLayout()} data-testid="new-layout-blank">会場を決めずに作る（白紙）</button>
                 </div>
                 <div className="panel__hint">
-                  会場を選ぶと、その会場の雛形（通路・入口など）が入った図から始まります。案件が 1 件、新しく作られます（案件名・会期は、あとから「基本情報」で入れられます）。
+                  会場を選ぶと、その会場の基本レイアウト・前回のレイアウト・周辺環境の雛形から、作り方を選べます。
+                </div>
+              </div>
+            )}
+            {picking && pickVenue && (
+              <div className="panel home__pick home__pick--how" data-testid="new-layout-how" ref={pickHowRef}>
+                <div className="panel__title">「{pickVenue.name.trim() || '（名称未設定の会場）'}」のレイアウトを、何から作りますか？</div>
+                <div className="lsrc">
+                  {/* 1. 基本レイアウト（会場に登録した、いつもの配置）。登録が無ければ、押せない（登録のしかたを、添える） */}
+                  <button
+                    className={`lcard lsrc__card${pickVenue.base ? ' lsrc__card--main' : ''}`} disabled={!pickVenue.base} data-testid="new-layout-from-base"
+                    onClick={() => { const p = projectFromBase(pickVenue); if (p) startLayout(p); }}
+                  >
+                    {pickVenue.base && (
+                      <span className="lcard__thumb" aria-hidden="true">
+                        <LayoutThumb layout={pickVenue.base.layout} images={pickVenue.base.images} partTypes={data.partTypes} venue={pickVenue} hatchId="kkl-hatch-src-base" />
+                      </span>
+                    )}
+                    <span className="lsrc__name">基本レイアウトから作成{pickVenue.base && <span className="lsrc__badge">おすすめ</span>}</span>
+                    <span className="lsrc__sub">
+                      {pickVenue.base
+                        ? `いつもの配置から始めます（登録 ${baseLabel(pickVenue.base)}）`
+                        : 'まだ登録されていません。レイアウトの編集画面の「この配置を会場の基本レイアウトに登録」で、登録できます'}
+                    </span>
+                  </button>
+                  {/* 2. 前回のレイアウト（この会場で、いちばん新しい案件の図） */}
+                  {pickSources[0] && (
+                    <button className="lcard lsrc__card" onClick={() => startLayout(projectFromLayout(pickVenue, pickSources[0]))} data-testid="new-layout-from-last">
+                      <span className="lcard__thumb" aria-hidden="true">
+                        <LayoutThumb layout={pickSources[0].layout} images={pickSources[0].images} partTypes={data.partTypes} venue={pickVenue} name={pickSources[0].name} startDate={pickSources[0].startDate} endDate={pickSources[0].endDate} hatchId="kkl-hatch-src-last" />
+                      </span>
+                      <span className="lsrc__name">前回のレイアウトから作成</span>
+                      <span className="lsrc__sub">{pickSources[0].name || '（名称未設定）'}{period(pickSources[0]) ? `・${period(pickSources[0])}` : ''}・パーツ {pickSources[0].layout.items.length} 個</span>
+                    </button>
+                  )}
+                  {/* 4. 会場の周辺環境だけ（会場の雛形。これまでの作り方） */}
+                  {hasSurroundings(pickVenue) && (
+                    <button className="lcard lsrc__card" onClick={() => createLayout(pickVenue)} data-testid="new-layout-from-template">
+                      <span className="lcard__thumb" aria-hidden="true">
+                        <LayoutThumb layout={pickVenue.template} partTypes={data.partTypes} venue={pickVenue} hatchId="kkl-hatch-src-tpl" />
+                      </span>
+                      <span className="lsrc__name">会場の周辺環境だけで作成</span>
+                      <span className="lsrc__sub">
+                        {venueEnv(pickVenue.template.env).length > 0
+                          ? `通路・店舗などの雛形（${venueEnv(pickVenue.template.env).length} 個）だけが入った図から始めます`
+                          : '会場図（背景）だけを敷いた図から始めます'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+                <div className="home__venues">
+                  {/* 3. 過去のレイアウトから選ぶ（2 件以上あるとき。1 件だけなら、「前回」と同じ） */}
+                  {pickSources.length > 1 && (
+                    <button onClick={() => setPickPast((v) => !v)} aria-expanded={pickPast} data-testid="new-layout-from-past">過去のレイアウトから選ぶ（{pickSources.length} 件）</button>
+                  )}
+                  {/* 5. 白紙 */}
+                  <button className="home__alt" onClick={() => createBlankAt(pickVenue)} data-testid="new-layout-empty">白紙から作成</button>
+                  <button className="home__alt" onClick={() => { setPickVenueId(null); setPickPast(false); }} data-testid="new-layout-back">← 会場を選び直す</button>
+                </div>
+                {pickPast && pickSources.length > 1 && (
+                  <div className="lrecent lsrc__past" data-testid="new-layout-past-list">
+                    {pickSources.slice(0, PAST_LAYOUTS).map((p, i) => (
+                      <button key={p.id} className="lcard" onClick={() => startLayout(projectFromLayout(pickVenue, p))} aria-label={`「${p.name || '名称未設定'}」のレイアウトを写して、新しく作る`} data-testid="new-layout-past">
+                        <span className="lcard__thumb" aria-hidden="true">
+                          <LayoutThumb layout={p.layout} images={p.images} partTypes={data.partTypes} venue={pickVenue} name={p.name} startDate={p.startDate} endDate={p.endDate} hatchId={`kkl-hatch-src-past-${i}`} />
+                        </span>
+                        <span className="lcard__name">{p.name || '（名称未設定）'}</span>
+                        <span className="lcard__sub">{period(p) || '会期未入力'}・パーツ {p.layout.items.length} 個</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {pickPast && pickSources.length > PAST_LAYOUTS && <div className="panel__hint">新しいものから {PAST_LAYOUTS} 件を出しています。</div>}
+                <div className="panel__hint" data-testid="new-layout-how-hint">
+                  どれを選んでも、案件が 1 件、新しく作られ、図だけを写します（元の案件・基本レイアウトは、変わりません）。案件名・会期・見積書・収支・スタッフ配置・販促物の控えは、引き継ぎません。
                 </div>
               </div>
             )}
@@ -362,7 +475,9 @@ export default function App() {
                 <div className="lrecent" data-testid="recent-layouts">
                   {recent.map((p, i) => (
                     <button key={p.id} className="lcard" onClick={() => openProject(p.id, 'layout')} aria-label={`「${p.name || '名称未設定'}」のレイアウトを編集`} data-testid="recent-layout">
-                      <span className="lcard__thumb" aria-hidden="true"><LayoutThumb project={p} data={data} index={i} /></span>
+                      <span className="lcard__thumb" aria-hidden="true">
+                        <LayoutThumb layout={p.layout} images={p.images} partTypes={data.partTypes} venue={data.venues.find((v) => v.id === p.venueId)} name={p.name} startDate={p.startDate} endDate={p.endDate} hatchId={`kkl-hatch-${i}`} />
+                      </span>
                       <span className="lcard__name">{p.name || '（名称未設定）'}</span>
                       <span className="lcard__sub">{venueName(p.venueId) || '会場未選択'}・備品 {p.layout.items.length} 点</span>
                     </button>
@@ -449,9 +564,10 @@ export default function App() {
         {tab === 'staff' && <StaffMaster data={data} setMaster={setMaster} />}
         {tab === 'venues' && (
           <VenueMaster
-            data={data} setMaster={setMaster} foreign={space === 'shared' ? shared.foreign : undefined}
+            data={data} setMaster={setMaster} foreign={space === 'shared' ? shared.foreign : undefined} baseHold={sharedStale}
             // 会場の一覧から、その会場のレイアウトを直に作る（案件を 1 件作り、レイアウトのシートから開く）
-            onCreateLayout={(v) => { setTab('projects'); createLayout(v); }}
+            // （Version 7.3: 何から作るか〔基本レイアウト・前回・周辺環境だけ・白紙〕を選ぶ欄を、その会場で開く）
+            onCreateLayout={(v) => { setTab('projects'); setOpenId(null); chooseVenue(v); }}
           />
         )}
         {tab === 'contents' && <ContentMaster data={data} setMaster={setMaster} />}

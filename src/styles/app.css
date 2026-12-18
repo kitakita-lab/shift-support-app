@@ -663,6 +663,39 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .lcard__thumb .layout-svg { width: 100%; height: 100%; pointer-events: none; }
 .lcard__name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lcard__sub { color: var(--sub); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 新しいレイアウトを、何から作るか（Version 7.3）: 基本レイアウト・前回のレイアウト・周辺環境だけ、を、小さい図つきのカードで並べる */
+.home__pick--how { max-width: 900px; }
+.lsrc { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin: 6px 0 8px; }
+.lsrc__card { min-height: 56px; }
+.lsrc__card--main { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+/* 押せないカード（基本レイアウトが未登録）: 登録のしかたを書いた文が、読める濃さのままにする（ボタン共通の「薄くする」を、ここでは使わない。地の色と文字の色で、押せないことを示す） */
+.lsrc__card:disabled { background: #f6f6f4; color: var(--sub); cursor: default; opacity: 1; }
+.lsrc__name { font-weight: 700; overflow-wrap: anywhere; }
+.lsrc__badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; vertical-align: 1px; }
+.lsrc__sub { color: var(--sub); font-size: 12px; overflow-wrap: anywhere; }
+.lsrc__past { margin: 4px 0 8px; }
+@media (max-width: 700px) {
+  /* スマホの幅では、小さい図を左・説明を右に並べる（選択肢の全部が、ほぼ 1 画面に収まるように。縦に並べると、図 3 枚で、3 画面ぶんになる） */
+  .lsrc { grid-template-columns: 1fr; gap: 8px; }
+  .lsrc__card { display: grid; grid-template-columns: 132px minmax(0, 1fr); column-gap: 10px; row-gap: 2px; align-content: center; }
+  .lsrc__card > .lcard__thumb { grid-row: 1 / span 2; align-self: center; }
+  .lsrc__card > .lsrc__name { align-self: end; }
+  .lsrc__card > .lsrc__sub { align-self: start; }
+  /* 図の無いカード（基本レイアウトが未登録）は、1 列 */
+  .lsrc__card:disabled { grid-template-columns: 1fr; }
+}
+/* 会場の基本レイアウト（会場の画面）: 小さい図と、登録の状態 */
+.vbase { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; max-width: 900px; margin-bottom: 6px; }
+.vbase__thumb { flex: 0 0 240px; max-width: 100%; }
+.vbase__body { flex: 1 1 240px; min-width: 0; }
+@media (max-width: 700px) {
+  /* スマホの幅では、小さい図を左・登録の状態を右に並べる（縦に並べると、すぐ下の「雛形の編集」が、1 画面ぶん下がる） */
+  .vbase { flex-wrap: nowrap; gap: 10px; }
+  .vbase__thumb { flex: 0 0 116px; }
+  .vbase__body { flex: 1 1 0; }
+}
+/* 「この配置を会場の基本レイアウトに登録」は、開催のたびに使う操作なので、指で押しやすい高さにする（スマホの幅では、ほかのボタンは 36px） */
+.panel__btns--base button { min-height: 44px; font-weight: 700; }
 
 /* 会場の一覧（スマホの幅ではカード）: 会場名と、「レイアウトを作る」「雛形を編集」を、1 枚に */
 .vlist { display: flex; flex-direction: column; gap: 8px; }
