@@ -45,8 +45,9 @@ import {
   onlyScreenBgChanged, orderEnv, orderItems, pointInBox, removeEnv, removeItems,
   removeLastPart, resetItemSize, resizeEnv, rotateItem, rotateItems, sameBg, scaleBg, setEnvAngle, setEnvFlag, setEnvText, setItemsAngle, setItemsText, setShow, shows, sizeEnv, sizeItem, turnBg, turnEnv, turnItems,
   undoTo, ungroup, updateBg, updateEnv, updateItem, usedImages, venueEnv, withAngle, zoneContents,
+  alignItems, distributeItems, lockedIds, onlyLockChanged, selUnits, setEnvLock, setItemsLock, toggleSelected,
 } from '../domain/layout';
-import type { TextPatch, ZoneContents } from '../domain/layout';
+import type { AlignTo, TextPatch, ZoneContents } from '../domain/layout';
 import {
   applyLayoutImport, buildLayoutFile, buildTemplateFile, differentVenueName, factsFromFile, fileSummary, layoutFileName, mapFromFile, mergeFacts, parseLayoutFile,
   planLayoutImport, templateFromFile,
@@ -55,7 +56,7 @@ import {
   PROMO_IMG_TOTAL_MAX, PROMO_LIMITS, PromoBookEntry, PromoText, isPromoCategory, onlyPromoChanged, promoLink, promoOf, promoRows, promoTitle, setPromo, usedPromoImages,
 } from '../domain/promo';
 import { localDate } from '../domain/util';
-import { MAX_ZOOM, View, fitTo, panBy, pinch, viewBoxOf, zoomBy, zoomPercent } from '../domain/view';
+import { MAX_ZOOM, View, carryView, fitTo, padTo, panBy, pinch, viewBoxOf, zoomBy, zoomPercent } from '../domain/view';
 import { canShareFile, downloadBlob, readTextFile, shareFile } from '../export/download';
 import { fileToImage, fileToMap, fileToThumb } from '../export/image';
 import { downloadSvgAsPdf, downloadSvgAsPng } from '../export/pdf';
@@ -105,6 +106,11 @@ const FREE_TONES: { value: Tone; label: string; color: string }[] = [
   { value: 'black', label: '黒', color: '#22292e' }, { value: 'gray', label: 'グレー', color: '#a9b4c4' }, { value: 'white', label: '白', color: '#ffffff' },
   { value: 'red', label: '赤', color: '#c62828' }, { value: 'orange', label: '橙', color: '#e07b00' }, { value: 'yellow', label: '黄', color: '#e0b400' },
   { value: 'green', label: '緑', color: '#1f8a5f' }, { value: 'blue', label: '青', color: '#2f6fb5' }, { value: 'purple', label: '紫', color: '#6b4fa0' }, { value: 'pink', label: 'ピンク', color: '#c2416b' },
+];
+/** 複数選択の「そろえる」（Version 7.5。domain/layout.ts の alignItems） */
+const ALIGNS: { to: AlignTo; label: string; name: string }[] = [
+  { to: 'left', label: '左', name: '左の端をそろえる' }, { to: 'center', label: '左右中央', name: '左右の中央をそろえる' }, { to: 'right', label: '右', name: '右の端をそろえる' },
+  { to: 'top', label: '上', name: '上の端をそろえる' }, { to: 'middle', label: '上下中央', name: '上下の中央をそろえる' }, { to: 'bottom', label: '下', name: '下の端をそろえる' },
 ];
 /** 図形（中を塗るもの。「枠線だけ」にできる） */
 const SHAPE_KINDS = new Set<EnvKind>(['rect', 'round', 'ellipse', 'triangle']);
@@ -179,6 +185,8 @@ const FIG_MIN_SHARE = 0.6;
 const FIG_TOP_GAP = 4;
 /** 指で触れる端末か（大きさを変えるつまみの、触れる範囲を広げる） */
 const COARSE = '(pointer: coarse)';
+/** 全画面編集（Version 7.5）: 図面のまわりに取る余白（図面の長い辺に対する割合）。図面の端に置いたもの・つまみを、画面の端で押しにくくしないため */
+const FS_MARGIN = 0.03;
 /** マウスの左ボタン・指・ペン（右クリックなどでは、図の操作を始めない。離した合図が届かずに、操作が残るのを避ける） */
 const primaryButton = (ev: PointerEvent) => ev.pointerType !== 'mouse' || ev.button === 0;
 /** 長押し: 押してから、続けて変え始めるまでの時間（ミリ秒）。これより短く離せば、これまでどおり、1 回だけ変える */
@@ -203,7 +211,7 @@ const QUICK_EVENT: EnvKind[] = ['zone', 'flow'];
  *   - 確定しないまま、欄が消えたとき（ほかの端末の変更で、選んでいたものが消えた、など）は、打ちかけの値を捨てる
  *     （消えたあとで確定すると、消える前の画面が持っている関数で保存することになり、その間の変更を、古い内容で上書きしかねない）
  */
-function SelNum({ label, name, value, onCommit, pending, testid, zeroBlank }: {
+function SelNum({ label, name, value, onCommit, pending, testid, zeroBlank, disabled }: {
   label: string;
   /** 読み上げ用の名前（「位置 X（cm）」など） */
   name: string;
@@ -213,6 +221,8 @@ function SelNum({ label, name, value, onCommit, pending, testid, zeroBlank }: {
   testid: string;
   /** 0 が入りうる欄（位置）。触れたときに、0 を空欄で見せる（指で触れると、全選択にならないので、打った数字の前後に 0 が残る。空欄のまま離れれば、何も変わらない） */
   zeroBlank?: boolean;
+  /** 打てなくする（Version 7.5。位置をロックしてあるものの、位置・大きさ・傾き） */
+  disabled?: boolean;
 }) {
   const draft = useRef<string | null>(null);
   const latest = useRef(onCommit);
@@ -230,7 +240,7 @@ function SelNum({ label, name, value, onCommit, pending, testid, zeroBlank }: {
   return (
     <label className="numrow__cell">{label}
       <NumInput
-        value={String(Math.round(value * 10) / 10)} aria-label={name} data-selnum="1" data-testid={testid} blankIsZero={zeroBlank}
+        value={String(Math.round(value * 10) / 10)} aria-label={name} data-selnum="1" data-testid={testid} blankIsZero={zeroBlank} disabled={disabled}
         onValue={(v) => { draft.current = v; pending.current = flush.current; }}
         onBlur={() => flush.current()}
         // Enter で決めたあと、フォーカスは、どこにも置かない（エディタに戻すと、続けて押した Backspace が、「選んでいるものを消す」になる。
@@ -324,6 +334,11 @@ interface Props {
   promoImages?: Record<string, PartImage>;
   /** これまでに使った販促物（Version 7.1。project モード。すべての案件の図の控えから集めたもの。新しいものから）。選ぶと、このパーツの控えに写す */
   promoBook?: PromoBookEntry[];
+  /**
+   * 保存の状態（Version 7.5。全画面編集の間、上の帯に出す。案件の見出しに出しているものと同じ）。
+   * label＝全文・short＝短い文・tone＝色（shared＝共有データ・local＝この端末だけ・error＝確認できない）。渡さなければ、出さない
+   */
+  sync?: { label: string; short: string; tone: 'shared' | 'local' | 'error' };
 }
 
 /** 選んでいるもの。bg は、会場図（位置を直している間だけ） */
@@ -332,7 +347,7 @@ type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id:
 export default function LayoutEditor({
   mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', venueAliases, startDate = '', endDate = '', warnings = [],
   onReloadTemplate, onSaveAsTemplate, onSaveAsBase, baseNote, baseHold, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, mapFits, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, toolsOpen,
-  promoImages, promoBook,
+  promoImages, promoBook, sync,
 }: Props) {
   const [layer, setLayer] = useState<'parts' | 'env'>(mode === 'template' ? 'env' : 'parts');
   const [grid, setGrid] = useState(5);
@@ -347,6 +362,20 @@ export default function LayoutEditor({
   const canvasRef = useRef<HTMLDivElement>(null);
   // 図の拡大表示（null＝全体）。画面の表示だけのもので、保存しない
   const [view, setView] = useState<View | null>(null);
+  // ── 全画面編集（Version 7.5） ──
+  // 同じ編集画面を、そのまま、画面いっぱいに広げる（別の画面にしない。図・選択・「元に戻す」の履歴は、切り替えても、そのまま）。
+  // 図のまわりの欄（案件の見出し・タブ・「追加」の欄・表）を隠して、図を、画面の残り全部に描く。操作は、上下（横向きでは、左右）の帯から呼び出す
+  const [fs, setFs] = useState(false);
+  const fsRef = useRef(fs); fsRef.current = fs;
+  /** 全画面の間に、図に重ねて開いている欄（add＝「＋ 追加」・detail＝「選択中」の欄）。図の表示（位置・倍率）は、開け閉めしても、動かない */
+  const [fsSheet, setFsSheet] = useState<'add' | 'detail' | null>(null);
+  /** 全画面の間の、図の欄の大きさ（px。画面の回転・ブラウザの帯の出入りで、変わる） */
+  const [stage, setStage] = useState<{ w: number; h: number } | null>(null);
+  /** 全画面にする前の、ページの位置（戻ったときに、同じ所へ） */
+  const fsScroll = useRef<number | null>(null);
+  // ── 複数選択（Version 7.5。備品だけ） ──
+  // 入れている間は、備品を押すたびに、選択に足す・外す（何もない所を押しても、選択は、そのまま）。PC では、Shift を押しながらのクリックでも、同じ
+  const [multi, setMulti] = useState(false);
   // 上部のツールバーが画面に見えているか。見えていない間は、図の近く（画面の右下）に「元に戻す」を固定で出す
   // （図は縦に長く、スマホでは、図を操作するたびにツールバーまで戻らないと元に戻せなかったため。Issue #87）
   const barRef = useRef<HTMLDivElement>(null);
@@ -385,8 +414,10 @@ export default function LayoutEditor({
     kind: 'move' | 'resize';
     /** つまみで、幅・奥行を、変え始めたか（resize だけ。指が、その向きに動いてから変える。AXIS_RATIO） */
     ax: boolean; ay: boolean;
-    /** 動かさずに離したとき（タップ）に、選ぶもの（選んである周辺環境の上の備品に触れたとき。なければ null） */
-    tap: Sel;
+    /** 動かさずに離したとき（タップ）に、選ぶもの（選んである周辺環境の上の備品に触れたとき・複数選択。to が null なら、選択を外す）。なければ null */
+    tap: { to: Sel } | null;
+    /** 押している間、動かさない（Version 7.5。ロックしてあるものを含む選択）。動かさずに離したとき（タップ）の扱いは、tap のとおり */
+    still: boolean;
   } | null>(null);
   const history = useRef<Layout[]>([]);
   /** 長押しで、続けて変えている途中のもの（下の startHold。Version 7.1） */
@@ -409,6 +440,17 @@ export default function LayoutEditor({
 
   const shown = draft ?? layout;
   const counts = useMemo(() => countParts(shown), [shown]);
+  // ── 位置のロック・複数選択（Version 7.5） ──
+  /** ロックしてあるものの ID（パーツは、グループの 1 台でもロックしてあれば、まとまりの全部。周辺環境は、その要素） */
+  const locked = useMemo(() => lockedIds(layout), [layout]);
+  const lockList = useMemo(() => [...locked], [locked]);
+  /** 選んでいるものに、ロックしてあるものが入っている（その間は、動かす・大きさ・傾き・反転・削除を、受けない） */
+  const selLocked = sel?.type === 'item' ? sel.ids.some((id) => locked.has(id)) : sel?.type === 'env' ? locked.has(sel.id) : false;
+  /** 選んでいるパーツの、まとまりの数（グループは 1 つ。2 つ以上なら、複数選択） */
+  const selUnitCount = useMemo(() => (sel?.type === 'item' ? selUnits(layout, sel.ids).length : 0), [layout, sel]);
+  const selMany = selUnitCount > 1;
+  // 「周辺環境」の層に切り替わったら、複数選択をやめる（選べるのは、備品だけ）
+  useEffect(() => { if (layer !== 'parts') setMulti(false); }, [layer]);
 
   // ── 図に描く内容と、版の状態 ──
   // 版の状態は、確定している内容（ドラッグ中の仮の位置ではなく）の指紋で決める
@@ -435,12 +477,76 @@ export default function LayoutEditor({
   const [importing, setImporting] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   // 図の全体の枠と、いま見えている範囲。拡大していなければ、見えている範囲＝全体
-  const full = useMemo(() => figureBox(model), [model]);
+  // 全画面編集（Version 7.5）の間は、「全体」を、図面（幅×奥行）と、まわりの少しの余白にする（タイトル・凡例・未確認事項は、見せない。出力は、変わらない）。
+  // 枠の縦横比は、図の欄に合わせる（図を、欄いっぱいに描く。押した位置・2 本の指の計算は、図の要素の大きさ＝欄の大きさで行う）。
+  // 欄が余る向きの余白は、下（横に余るときは、右）に寄せる＝図を、上・左に置く（下から・右から、図に重ねて開く欄に、図が隠れにくい）
+  const figFull = useMemo(() => figureBox(model), [model]);
+  const full = useMemo(() => {
+    if (!fs || !stage) return figFull;
+    const m = Math.max(shown.width, shown.height) * FS_MARGIN;
+    const padded = padTo({ x: -m, y: -m, w: shown.width + m * 2, h: shown.height + m * 2 }, stage.w / stage.h);
+    return { ...padded, x: -m, y: -m };
+  }, [fs, stage, figFull, shown.width, shown.height]);
   const vb = useMemo(() => viewBoxOf(full, view), [full, view]);
   const fullRef = useRef(full); fullRef.current = full;
   const viewRef = useRef(view); viewRef.current = view;
   /** 表示を変える。続けて届く合図（ホイール・指の動き）が、描き直しを待たずに、直前の結果から続けられるよう、控えもその場で書き換える */
   const applyView = (v: View | null) => { viewRef.current = v; setView(v); };
+  // ── 全画面編集（Version 7.5）: 図の欄の大きさ・表示の引き継ぎ・ページの固定 ──
+  // 図の欄を測る（全画面の間だけ。画面の回転・ブラウザの帯の出入りで、変わる）
+  useLayoutEffect(() => {
+    if (!fs) { setStage(null); return undefined; }
+    const el = canvasRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const w = Math.round(el.clientWidth), h = Math.round(el.clientHeight);
+      if (w > 0 && h > 0) setStage((cur) => (cur && cur.w === w && cur.h === h ? cur : { w, h }));
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    window.addEventListener('resize', measure);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [fs]);
+  // 通常の画面 ⇄ 全画面・画面の回転で、「全体」の枠と、図の幅（px）が変わる。拡大しているときは、見ている所（中心）と、見かけの大きさを、引き継ぐ
+  // （全体を見ているときは、全体のまま）。図の向きは、変えない
+  const geom = useRef<{ key: string; full: { x: number; y: number; w: number; h: number }; px: number } | null>(null);
+  useLayoutEffect(() => {
+    if (fs && !stage) return;                                           // 全画面に切り替えた直後（図の欄を、まだ測っていない）
+    const px = fs && stage ? stage.w : svgRef.current?.getBoundingClientRect().width ?? 0;
+    const key = fs && stage ? `f:${stage.w}x${stage.h}` : 'n';
+    const prev = geom.current;
+    geom.current = { key, full, px };
+    if (prev && prev.key !== key && viewRef.current) applyView(carryView({ full: prev.full, view: viewRef.current, px: prev.px }, { full, px }));
+  });
+  // 全画面の間は、ページを送らせない（図の上の指の動きは、すべて、図の操作にする）。戻ったら、全画面にする前の、ページの位置に戻す
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (fs) { root.classList.add('kkl-fs'); return () => { root.classList.remove('kkl-fs'); }; }
+    if (fsScroll.current !== null) { window.scrollTo(window.scrollX, fsScroll.current); fsScroll.current = null; }
+    return undefined;
+  }, [fs]);
+  // 全画面の間: 文字のキーボードが、画面の下を隠している高さを、図に重ねて開く欄に伝える（数値・名前の入力欄が、キーボードに隠れないように。
+  // iPhone の Safari は、キーボードを出しても、画面の大きさを変えない＝画面に固定したものは、キーボードの下に入る）。図・帯は、動かさない
+  useEffect(() => {
+    const vv = window.visualViewport, el = canvasRef.current?.closest<HTMLElement>('.editor');
+    if (!fs || !vv || !el) return undefined;
+    const on = () => {
+      // ページそのものを、指で広げている間は、見えている範囲が狭いだけなので、数えない
+      const hidden = vv.scale > 1.01 ? 0 : el.getBoundingClientRect().bottom - (vv.offsetTop + vv.height);
+      el.style.setProperty('--fs-kb', `${hidden > 80 ? Math.round(hidden) : 0}px`);
+      el.style.setProperty('--fs-vh', `${Math.round(vv.height)}px`);
+    };
+    on();
+    vv.addEventListener('resize', on);
+    vv.addEventListener('scroll', on);
+    return () => {
+      vv.removeEventListener('resize', on);
+      vv.removeEventListener('scroll', on);
+      el.style.removeProperty('--fs-kb');
+      el.style.removeProperty('--fs-vh');
+    };
+  }, [fs]);
   /** 新しく置くものの位置。拡大している間は、見えている範囲の中心（置いたものが、画面の外に出ないように） */
   const spawnAt = view ? { x: vb.x + vb.w / 2, y: vb.y + vb.h / 2, spread: Math.min(vb.w, vb.h) / 4 } : undefined;
   // ── 狭い画面・指で触れる端末（Version 6.4・Issue #107） ──
@@ -463,7 +569,7 @@ export default function LayoutEditor({
     const fit = () => {
       const svg = svgRef.current, el = canvasRef.current;
       let next: number | null = null;
-      if (compact && svg && el && figRatio > 0) {
+      if (!fs && compact && svg && el && figRatio > 0) {
         const above = svg.getBoundingClientRect().top - el.getBoundingClientRect().top;      // 図の上にあるもの（「追加」の欄・拡大縮小）の高さ
         const tabs = document.querySelector('.sheettabs')?.getBoundingClientRect();
         const below = tabs && tabs.top > window.innerHeight / 2 ? window.innerHeight - tabs.top : 0;   // 画面の下に固定されたタブ
@@ -563,7 +669,8 @@ export default function LayoutEditor({
     if (hold.current?.cur) endHoldRef.current(false);
     // 出力済みの版は、図が変わるので、次の版にする。画面にだけ出す会場図（出力に入れない・表示しない）の置き方だけの変更では、版を進めない。
     // 販促物の控え（Version 7.1）だけの変更でも、進めない（控えは、図に出ない）
-    const out = mode === 'project' && !onlyScreenBgChanged(base, next) && !onlyPromoChanged(base, next) ? bumpIfIssued(next) : next;
+    // 位置のロック（Version 7.5）だけの変更でも、進めない（ロックは、編集のための印。図に出ない）
+    const out = mode === 'project' && !onlyScreenBgChanged(base, next) && !onlyPromoChanged(base, next) && !onlyLockChanged(base, next) ? bumpIfIssued(next) : next;
     if (!keepZone) zoneKeep.current = null;
     // tag は、続けて打った文字を、「元に戻す」の 1 回にまとめる印（同じ印が続く間は、初めの 1 回だけ、履歴に積む）
     if (!(tag !== null && typing.current === tag)) history.current = [...history.current.slice(-49), base];
@@ -678,7 +785,9 @@ export default function LayoutEditor({
     // 図面の内容だけを戻す。出力の記録は消さず、版番号は undoTo が決める（同じ版番号で違う図を出さないため）。
     // 販促物の控えだけを戻すとき（Version 7.1。図は、変わらない）は、版を、いまのままにする（控えを書いたあとに出力し、そのあとで戻しても、次の版に進めない）
     const now = { issued: layout.issued, version: layout.version };
-    const back = mode !== 'project' ? prev : onlyPromoChanged({ ...prev, ...now }, layout) ? { ...prev, ...now } : undoTo(layout, prev);
+    // 位置のロック（Version 7.5）だけを戻すときも、同じ（図は、変わらない）
+    const same = { ...prev, ...now };
+    const back = mode !== 'project' ? prev : onlyPromoChanged(same, layout) || onlyLockChanged(same, layout) ? same : undoTo(layout, prev);
     typing.current = null;
     onChange(back, withImages(back));
     // 会場図の位置合わせの途中は、戻したあとも、そのまま続けられるようにする（会場図が、図から消えたときは、下の「消えたら外す」で外れる）
@@ -839,6 +948,8 @@ export default function LayoutEditor({
     if (!(ev.target instanceof Element) || !svgRef.current?.contains(ev.target) || !primaryButton(ev)) return;
     // 1 本目の指（マウス）なら、前の操作の残りは無いはず。離した合図を取りこぼしていても、ここで仕切り直す。「これを選ぶ」の案内も、図に触れたら消す
     if (ev.isPrimary) { pointers.current.clear(); pinchRef.current = null; endGesture(); setOffer(null); }
+    // 全画面編集（Version 7.5）: 図に触れたら、「＋ 追加」の欄を閉じる（新しいアイテムを打っている途中は、閉じない。打った内容を、消さないように）
+    if (fs && fsSheet === 'add' && !itemForm) setFsSheet(null);
     // 3 本目からは、数えない（拡大・縮小は、初めの 2 本だけで行う。途中で指が入れ替わって、表示が飛ばないように）
     if (pointers.current.size >= 2) return;
     pointers.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
@@ -854,7 +965,7 @@ export default function LayoutEditor({
     }
   };
   /** 始めたら true（2 本目の指・右クリックなどで、始めなかったら false） */
-  const startDrag = (ev: PointerEvent, s: Sel, kind: 'move' | 'resize' = 'move', tap: Sel = null): boolean => {
+  const startDrag = (ev: PointerEvent, s: Sel, kind: 'move' | 'resize' = 'move', tap: { to: Sel } | null = null, still = false): boolean => {
     ev.stopPropagation();
     // 2 本目の指がパーツの上に乗っただけ（拡大・縮小の途中）・右クリックなどでは、始めない
     if (!primaryButton(ev) || pointers.current.size >= 2 || pinchRef.current) return false;
@@ -865,7 +976,7 @@ export default function LayoutEditor({
     // 押した瞬間に決めてしまうと、押したことで起きる変化を取りこぼす:
     //   - 狭い画面では、パーツを選ぶと図の上の「選択中のパーツ」欄が伸びて図が下へ押され、その分だけパーツが飛ぶ
     //   - 図面サイズを打ちかけのまま図を押すと、その入力が確定する前のレイアウトを動かしてしまい、サイズの変更が消える
-    drag.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, origin: null, base: null, moved: false, coarse: ev.pointerType !== 'mouse', prevSel: sel, kind, ax: false, ay: false, tap };
+    drag.current = { id: ev.pointerId, cx: ev.clientX, cy: ev.clientY, origin: null, base: null, moved: false, coarse: ev.pointerType !== 'mouse', prevSel: sel, kind, ax: false, ay: false, tap, still };
     setSel(s);
     return true;
   };
@@ -884,10 +995,13 @@ export default function LayoutEditor({
    * 「パーツ配置」で、何も選んでいないときに、会場区画・通路・区画の上（何もない所として扱っている）を押したら、その場では選ばずに、「これを選ぶ」を出す
    * （何かを選んでいるときの 1 回目は、選択を外すだけ。押しそこねた指・選択を外すための指で、区画が選ばれて、次のなぞりで動いてしまわないように）
    */
-  const tapSelect = (at: { clientX: number; clientY: number }, tap: Sel) => {
+  const tapSelect = (at: { clientX: number; clientY: number; shiftKey?: boolean }, tap: Sel) => {
     flushTyped();
     // 縮尺合わせの間は、押した所を、点として覚える（選択は、変えない）
     if (calib) { addCalibPoint(at); return; }
+    // 複数選択の間（Version 7.5。備品を選んでいて、Shift を押しながら押したときも）: 備品のほかを押しても、選択は、変えない
+    // （押しそこねた指で、選んだものを、まとめて外さないように。外すのは、帯の「✕」）
+    if ((multi || (at.shiftKey && sel?.type === 'item')) && layer === 'parts' && tap?.type !== 'item') return;
     setSel(tap);
     if (tap?.type === 'item') setLayer('parts');
     setOffer(!tap && !sel && layer === 'parts' ? areaAt(at) : null);
@@ -927,23 +1041,59 @@ export default function LayoutEditor({
    * マウスは、押した時点で選び、そのまま動かせる（「パーツ配置」に戻る）
    */
   const onItemDown = (ev: PointerEvent, id: string) => {
-    const item: Sel = { type: 'item', ids: dragSet(layout, id), primary: id };
+    const unit = dragSet(layout, id);
+    const item: Sel = { type: 'item', ids: unit, primary: id };
     if (layer === 'env') {
       // 選んである周辺環境の、すぐ上にある備品に触れた: なぞれば、これまでどおり、選んである周辺環境が動く
-      // （区画を、中の備品ごと動かす。足した直後の通路を、備品の上を通って運ぶ）。動かさずに離せば（タップ）、触れた備品を選ぶ
-      if (sel?.type === 'env' && envBelowItems(ev) === sel.id) { startDrag(ev, sel, 'move', item); return; }
+      // （区画を、中の備品ごと動かす。足した直後の通路を、備品の上を通って運ぶ）。動かさずに離せば（タップ）、触れた備品を選ぶ。
+      // ロックしてある周辺環境（Version 7.5）は、なぞっても、動かさない
+      if (sel?.type === 'env' && envBelowItems(ev) === sel.id) { startDrag(ev, sel, 'move', { to: item }, selLocked); return; }
       if (ev.pointerType !== 'mouse') { ev.stopPropagation(); startPan(ev, item); return; }
     }
+    // ── 複数選択（Version 7.5。「パーツ配置」の層。モードを入れている間・Shift を押しながら） ──
+    const cur = sel?.type === 'item' ? sel : null;
+    const inSel = !!cur && cur.ids.includes(id);
+    if (layer === 'parts' && (multi || ev.shiftKey)) {
+      if (cur && inSel) {
+        // 選んであるものを押した: なぞれば、選んでいる全部を動かす。動かさずに離せば（タップ）、そのまとまりを、選択から外す
+        const rest = toggleSelected(layout, cur.ids, id);
+        const to: Sel = rest.length > 0 ? { type: 'item', ids: rest, primary: rest.includes(cur.primary) ? cur.primary : rest[rest.length - 1] } : null;
+        startDrag(ev, cur, 'move', { to }, selLocked);
+        return;
+      }
+      // 選んでいないものを押した: 動かさずに離したとき（タップ）に、選択に足す（なぞれば、表示の移動。選択は、変えない。マウスは、押した時点で足す）
+      ev.stopPropagation();
+      startPan(ev, { type: 'item', ids: toggleSelected(layout, cur?.ids ?? [], id), primary: id });
+      return;
+    }
+    // 複数を選んでいる: 選んであるものを押してなぞれば、全部を動かす。動かさずに離せば、押したものだけを選ぶ
+    if (cur && inSel && selMany) { startDrag(ev, cur, 'move', { to: item }, selLocked); return; }
+    // ロックしてあるもの（Version 7.5）: 動かさない。なぞれば、何もない所と同じ（表示の移動・ページのスクロール）。動かさずに離せば、選ぶ（ロックを外せるように）
+    if (unit.some((x) => locked.has(x))) { ev.stopPropagation(); startPan(ev, item); return; }
     if (startDrag(ev, item) && layer !== 'parts') setLayer('parts');
   };
   const onEnvDown = (ev: PointerEvent, id: string) => {
+    // 複数選択の間（Version 7.5）は、備品だけを選ぶ: 上に重なった図形・柱などの下に、備品があれば、その備品。無ければ、何もない所と同じ
+    if (multi && layer === 'parts') {
+      const below = itemAt(ev);
+      if (below) onItemDown(ev, below);
+      else { ev.stopPropagation(); startPan(ev, null); }
+      return;
+    }
+    // ロックしてあるもの（Version 7.5）: 動かさない。なぞれば、何もない所と同じ（表示の移動・ページのスクロール）。動かさずに離せば、選ぶ
+    const pinned = locked.has(id);
+    if (sel?.type === 'env' && sel.id === id && pinned) { ev.stopPropagation(); startPan(ev, sel); return; }
     if (!(sel?.type === 'env' && sel.id === id)) {
       // 手前に置いたフリーパーツ（「パーツ配置」の層）: 備品と同じように、押した時点で選び、そのまま動かせる（図で、いちばん上に見えているもの）
       const el = layout.env.find((e) => e.id === id);
-      if (el && isFreeKind(el.kind) && isOverEl(el) && layer === 'parts') { startDrag(ev, { type: 'env', id }); return; }
+      if (el && isFreeKind(el.kind) && isOverEl(el) && layer === 'parts') {
+        if (pinned) { ev.stopPropagation(); startPan(ev, { type: 'env', id }); } else startDrag(ev, { type: 'env', id });
+        return;
+      }
       // 「パーツ配置」の層では、選んでいない周辺環境の下（上に描かれる柱・動線・設置不可の下）に備品があれば、備品を優先する
       const under = layer === 'parts' ? itemAt(ev) : null;
       if (under) { onItemDown(ev, under); return; }
+      if (pinned) { ev.stopPropagation(); startPan(ev, { type: 'env', id }); return; }
       // 選んでいない周辺環境は、何もない所と同じに扱い（表示の移動・ページのスクロール）、動かさずに離したときに、その要素を選ぶ。
       // 指・ペンでは、いつも（区画・通路は、広い。なぞるたびに動くと、ページを送れず、図もずれる）。
       // マウスでも、「パーツ配置」の層では、同じ（備品を置いている間に、区画を、うっかり引きずらないように）。「周辺環境」の層のマウスは、これまでどおり、押してすぐ動かせる
@@ -960,6 +1110,8 @@ export default function LayoutEditor({
    * 線・矢印のつまみは、終わりの端にあり、長さと向きを変える
    */
   const onHandleDown = (ev: PointerEvent, id: string) => {
+    // ロックしてあるもの（Version 7.5）は、大きさも変えない（つまみは、出さない。念のため）
+    if (id !== BG_HANDLE && selLocked) return;
     if (id === BG_HANDLE) startDrag(ev, { type: 'bg' }, 'resize');
     else if (sel?.type === 'item' && sel.primary === id) startDrag(ev, sel, 'resize');
     else startDrag(ev, { type: 'env', id }, 'resize');
@@ -997,7 +1149,8 @@ export default function LayoutEditor({
       }
       // 指でなぞったときだけ、残りをページのスクロールに回す（図の上をなぞっても、ページを送れるように）。マウスでは、ページを動かさない。
       // いちどページを送ったあとは、残りが 0 に戻ったときも、なぞり始めの位置へ戻す（送った分が残ると、図が、指からずれる）
-      if (pan.coarse && (pan.scrolled || Math.abs(rest) >= 1)) {
+      // 全画面編集（Version 7.5）の間は、ページを送らない（送る先が無い。図の欄は、画面に固定している）
+      if (pan.coarse && !fsRef.current && (pan.scrolled || Math.abs(rest) >= 1)) {
         pan.scrolled = true;
         window.scrollTo(window.scrollX, pan.scrollY - rest);
       }
@@ -1005,6 +1158,8 @@ export default function LayoutEditor({
     }
     const d = drag.current;
     if (!d || !sel || ev.pointerId !== d.id) return;
+    // ロックしてあるものを含む選択（Version 7.5）: 動かさない。少し動いたら、タップでは、なくなる（離しても、選択を変えない）
+    if (d.still) { if (Math.hypot(ev.clientX - d.cx, ev.clientY - d.cy) >= (d.coarse ? TOUCH_SLOP : MOUSE_SLOP)) d.moved = true; return; }
     // 指では、少し動くまでは、動かさない（選ぶために触れただけで、位置がずれないように）
     if (!d.moved && d.coarse && Math.hypot(ev.clientX - d.cx, ev.clientY - d.cy) < TOUCH_SLOP) return;
     // 起点＝「押した位置」を、表示が落ち着いたいまの図の位置で図面座標に直したもの。
@@ -1060,7 +1215,8 @@ export default function LayoutEditor({
     const d = drag.current;
     if (d?.moved && draft) commit(draft, undefined, layout, sel?.type === 'env' && d.kind === 'move');
     // 選んである周辺環境の上の備品を、動かさずに離した（タップ）: 触れた備品を選ぶ。途中で取り消された（pointercancel）ときは、何もしない
-    else if (d && !d.moved && d.tap && ev.type !== 'pointercancel') { setSel(d.tap); if (d.tap.type === 'item') setLayer('parts'); }
+    // 複数選択（Version 7.5）: 選んであるものを、動かさずに離した → 選択から外す（複数選択の間）・押したものだけを選ぶ（それ以外）
+    else if (d && !d.moved && d.tap && ev.type !== 'pointercancel') { setSel(d.tap.to); if (d.tap.to?.type === 'item') setLayer('parts'); }
     drag.current = null;
     setDraft(null);
   };
@@ -1105,7 +1261,11 @@ export default function LayoutEditor({
     // 長押しで、続けて変えている途中（Version 7.1）は、キーでの操作を受けない（離したときの確定が、キーで行った変更を、消してしまうため）
     if (hold.current?.cur) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
+    // 全画面編集（Version 7.5）: Esc で、開いている欄を閉じる。欄が無ければ、全画面を終える
+    if (e.key === 'Escape' && fs) { e.preventDefault(); if (fsSheet) closeSheet(); else leaveFs(); return; }
     if (!sel) return;
+    // ロックしてあるものを含む選択（Version 7.5）は、キーでも、動かさない・消さない
+    if (selLocked) return;
     const step = e.shiftKey ? 50 : Math.max(grid, 1);
     const delta: Record<string, [number, number]> = {
       ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
@@ -1124,6 +1284,30 @@ export default function LayoutEditor({
       commit(sel.type === 'item' ? removeItems(layout, sel.ids) : removeEnv(layout, sel.id));
     }
   };
+
+  // ── 全画面編集（Version 7.5）: 切り替え ──
+  /** 図に重ねて開いている欄を、閉じる（新しいアイテムの登録の欄も、閉じる） */
+  const closeSheet = () => { setFsSheet(null); setItemForm(false); };
+  const enterFs = () => {
+    if (busy || fs) return;
+    // 打ちかけの数値・図面サイズは、先に確定する（欄は、全画面の間は、出さない。iPhone では、ボタンを押しても、欄を離れた合図が来ない）
+    flushTyped();
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.editor__side')) document.activeElement.blur();
+    endGesture();
+    fsScroll.current = window.scrollY;
+    setFsSheet(null);
+    setFs(true);
+  };
+  const leaveFs = () => {
+    flushTyped();
+    endGesture();
+    closeSheet();
+    setFs(false);
+  };
+  // 選択が無くなったら、「選択中」の欄を閉じる（ほかの端末の変更で、選んでいたものが消えたときも）
+  useEffect(() => { if (!sel) setFsSheet((s) => (s === 'detail' ? null : s)); }, [sel]);
+  // 広い画面の、通常の表示には、複数選択の切り替えを置いていない（Shift を押しながら選ぶ）。入れたまま、広い画面に変わったら、やめる
+  useEffect(() => { if (!compact && !fs) setMulti(false); }, [compact, fs]);
 
   // ── PDF・画像の出力 ──
   /** 直前に出力したファイル（端末の「共有」に渡すために、少しの間だけ持つ）。図に手を入れたら消す */
@@ -1429,7 +1613,7 @@ export default function LayoutEditor({
   const step = Math.max(grid, 1);
   /** 選んでいるものを、(dx, dy) の向きに、1 回分 動かした図（選んでいなければ、そのまま） */
   const nudged = (l: Layout, dx: number, dy: number): Layout => (
-    !sel ? l
+    !sel || selLocked ? l
       : sel.type === 'item' ? moveItems(l, sel.ids, dx * step, dy * step, partTypes, 0)
       : sel.type === 'bg' ? moveBg(l, dx * step, dy * step)
       : moveEnvSel(l, sel.id, dx * step, dy * step, 0)
@@ -1473,7 +1657,7 @@ export default function LayoutEditor({
   };
   // ── 傾き（Version 6.5）: 45° ずつ・数値で。枠の中心が軸。パーツは、選択枠のとおり（グループを選んでいれば、並びを保って、まとめて回す） ──
   const turn45 = () => {
-    if (!sel || sel.type === 'bg') return;
+    if (!sel || sel.type === 'bg' || selLocked) return;
     commit(sel.type === 'item' ? turnItems(layout, sel.ids, 45, partTypes) : turnEnv(layout, sel.id, 45));
   };
   /** 傾きを、数値で決める（度。0 以上 180 未満にそろえる）。相手・確定の決まりは、typePos と同じ */
@@ -1507,7 +1691,7 @@ export default function LayoutEditor({
   };
   /** 選んでいるもの（パーツ・グループ・フリーパーツ）を、左右・上下に反転する */
   const flip = (axis: 'x' | 'y') => {
-    if (!sel || sel.type === 'bg') return;
+    if (!sel || sel.type === 'bg' || selLocked) return;
     commit(sel.type === 'item' ? flipItems(layout, sel.ids, axis, partTypes) : flipEnv(layout, sel.id, axis));
   };
   /** パーツの向き（幅の辺の向き。90° の回転・傾きを合わせたもの）にそろえた、文字の向き（逆さまにならない向き） */
@@ -1543,6 +1727,7 @@ export default function LayoutEditor({
     if (a.envId) wantSel.current = { type: 'env', id: a.envId };
     setSel(null);
     commit(next, undefined, cur);
+    setFsSheet(null);                                       // 全画面編集（Version 7.5）: 置いたら、「＋ 追加」の欄を閉じる
   };
 
   // ── 販促物の控え（Version 7.1。パーツに、掲げる販促物を控える。domain/promo.ts） ──
@@ -1643,6 +1828,9 @@ export default function LayoutEditor({
     }
     setSel(null);
     commit(next);
+    // 全画面編集（Version 7.5）: 置いたら、「＋ 追加」の欄を閉じる（置いたものを、すぐ動かせるように）。複数選択も、やめる（選ぶのは、いま置いたものだけ）
+    setFsSheet(null);
+    setMulti(false);
   };
   /** 拡大の説明（PC では、拡大縮小の欄の中。スマホの幅では、図の下） */
   const zoomHint = view ? '何もない所をなぞると、表示が動きます（2 本の指でも動かせます）' : '2 本の指でも拡大できます';
@@ -1655,11 +1843,13 @@ export default function LayoutEditor({
   };
   const quickMapLabel = importing ? '取り込み中…' : !canMap || !map ? '会場図を取り込む' : !bg ? '会場図を敷く' : adjusting ? '会場図を固定' : '会場図を直す';
   const quickMap = () => {
-    if (!canMap) toMapPanel();
+    // 全画面編集（Version 7.5）の間に、会場の無い案件で押した: 通常の画面に戻ってから、「会場図」の欄へ送る（わけは、その欄で伝える）
+    if (!canMap) { if (fs) { leaveFs(); requestAnimationFrame(toMapPanel); } else toMapPanel(); }
     else if (!map) pickMap();
     else if (!bg) placeMap();
     else if (adjusting) lockBg();
     else startAdjust();
+    setFsSheet(null);
   };
   /** 新しいアイテムを、パーツに登録して、図に 1 個置く（Version 7.4）。置いたものは、選んだ状態にする（すぐ、位置・大きさを決められる） */
   const registerItem = (pt: PartType) => {
@@ -1723,6 +1913,29 @@ export default function LayoutEditor({
   /** 選んだ区画の中にあるもの（パーツ・動線など）。「一緒に動かす」の欄に、数を出す。続けて動かしている間は、初めに中にあったもの */
   const inZone = selEnv?.kind === 'zone'
     ? (zoneKeep.current?.id === selEnv.id ? zoneKeep.current.contents : zoneContents(layout, selEnv.id, partTypes)) : null;
+  // ── 位置のロック・複数選択（Version 7.5）: 帯・「選択中」の欄から使うもの ──
+  /** 選択を外す（複数選択も、やめる） */
+  const clearSel = () => { setSel(null); setMulti(false); };
+  /** 選んでいるものの、位置のロックを、付ける・外す（ロックしてあるものが 1 つでも入っていれば、外す）。グループは、まとまりごと */
+  const toggleLock = () => {
+    if (!sel || sel.type === 'bg' || busy) return;
+    commit(sel.type === 'item' ? setItemsLock(layout, sel.ids, !selLocked) : setEnvLock(layout, sel.id, !selLocked));
+  };
+  const toggleMulti = () => {
+    flushTyped();
+    // 入れるとき: 「パーツ配置」に戻す。周辺環境を選んでいたら、外す（選べるのは、備品だけ）
+    if (!multi) { setLayer('parts'); if (sel && sel.type !== 'item') setSel(null); }
+    setMulti(!multi);
+  };
+  /** 備品を、まとめて選ぶ。same＝選んでいるものと、同じ種類のもの。ロックしてあるものは、選ばない（まとめて動かせるように）。グループは、まとまりごと */
+  const selectAll = (same: boolean) => {
+    const types = same && sel?.type === 'item' ? new Set(layout.items.filter((i) => sel.ids.includes(i.id)).map((i) => i.partTypeId)) : null;
+    const ids = [...new Set(layout.items.filter((i) => !types || types.has(i.partTypeId)).flatMap((i) => dragSet(layout, i.id)))].filter((id) => !locked.has(id));
+    if (ids.length === 0) return;
+    flushTyped();
+    setLayer('parts');
+    setSel({ type: 'item', ids, primary: sel?.type === 'item' && ids.includes(sel.primary) ? sel.primary : ids[0] });
+  };
   const duplicate = () => {
     if (!sel || busy || sel.type === 'bg') return;
     if (sel.type === 'item') {
@@ -1745,14 +1958,14 @@ export default function LayoutEditor({
     : selEnv ? boundsOf(selEnv, selEnv.angle)
     : adjusting && bg ? boundsOf(bg, bg.angle, 360) : null;
   /** グループを回せるか（回した形が、図面に入らないときは、回さない＝同じレイアウトが返る） */
-  const canRotateGroup = !!selGroup && sel?.type === 'item' && rotateItems(layout, sel.ids, partTypes) !== layout;
+  const canRotateGroup = (!!selGroup || selMany) && sel?.type === 'item' && rotateItems(layout, sel.ids, partTypes) !== layout;
   const nudgePad = (
     <div className="nudge" data-testid="nudge">
       <span className="nudge__label">微調整（{step}cm ずつ。吸着の設定と同じ。押したままで、続けて動きます）</span>
-      <button {...nudgeBtn(-1, 0)} aria-label="左へ動かす">←</button>
-      <button {...nudgeBtn(0, -1)} aria-label="上へ動かす">↑</button>
-      <button {...nudgeBtn(0, 1)} aria-label="下へ動かす">↓</button>
-      <button {...nudgeBtn(1, 0)} aria-label="右へ動かす">→</button>
+      <button {...nudgeBtn(-1, 0)} disabled={selLocked} aria-label="左へ動かす">←</button>
+      <button {...nudgeBtn(0, -1)} disabled={selLocked} aria-label="上へ動かす">↑</button>
+      <button {...nudgeBtn(0, 1)} disabled={selLocked} aria-label="下へ動かす">↓</button>
+      <button {...nudgeBtn(1, 0)} disabled={selLocked} aria-label="右へ動かす">→</button>
     </div>
   );
   // ── 会場図の位置合わせ（「選択中」の欄に出す。図のすぐ下） ──
@@ -1863,7 +2076,6 @@ export default function LayoutEditor({
           <div className="panel__hint">画像は、{venueLabel}に保存しています（1 会場に 1 枚。置き換え・削除は、この会場の、ほかのレイアウトにも反映されます）。置き方・濃さ・表示は、レイアウトごとです。</div>
         </>
       )}
-      <input ref={mapFileRef} type="file" accept="image/*,application/pdf,.pdf" style={{ display: 'none' }} onChange={importMap} data-testid="map-input" />
     </details>
   );
   // ── Version 6.6: 選んでいるものの、大きさ・文字（「選択中」の欄に出す値） ──
@@ -1880,7 +2092,7 @@ export default function LayoutEditor({
   const selEnvFig = selFree && selEnv ? model.env.find((e) => e.id === selEnv.id) : undefined;
   const selLine = !!selEnv && isLineKind(selEnv.kind);
   /** 反転できるか（反転しても同じ形になるもの＝傾きの無い 1 台 などは、押せなくする） */
-  const canFlip = (axis: 'x' | 'y') => !!sel && sel.type !== 'bg'
+  const canFlip = (axis: 'x' | 'y') => !!sel && sel.type !== 'bg' && !selLocked
     && (sel.type === 'item' ? flipItems(layout, sel.ids, axis, partTypes) : flipEnv(layout, sel.id, axis)) !== layout;
   // ── 販促物の控え（Version 7.1）: 「選択中」の欄の中の「販促物」と、「販促物の一覧」 ──
   const book = promoBook ?? [];
@@ -1970,8 +2182,41 @@ export default function LayoutEditor({
   ) : null;
   const selPanel = (
     <div className="panel panel--sel">
-      <div className="panel__title">{selItem ? '選択中のパーツ' : selEnv ? (selFree ? '選択中の図形・テキスト' : '選択中の周辺環境') : adjusting ? '会場図の位置合わせ' : layer === 'parts' ? '選択中のパーツ' : '選択中の周辺環境'}</div>
-      {adjusting && bg ? bgAdjust : selItem && selSize && sel?.type === 'item' ? (
+      <div className="panel__title">{selItem ? (selMany ? '選択中のパーツ（複数）' : '選択中のパーツ') : selEnv ? (selFree ? '選択中の図形・テキスト' : '選択中の周辺環境') : adjusting ? '会場図の位置合わせ' : layer === 'parts' ? '選択中のパーツ' : '選択中の周辺環境'}</div>
+      {adjusting && bg ? bgAdjust : selItem && sel?.type === 'item' && selMany ? (
+        <>
+          {/* 複数選択（Version 7.5）: まとめて、そろえる・等間隔・回す・動かす・複製・ロック・消す。名前・数値・販促物は、1 つだけを選んで直す */}
+          <div className="panel__row">パーツ {sel.ids.length} 台を選択中
+            <span className="panel__dim" data-testid="multi-dim">{selUnitCount} まとまり{selLocked ? '・ロックしたものを含む' : ''}</span>
+          </div>
+          <div className="nudge" data-testid="align">
+            <span className="nudge__label">そろえる（選んだもの全体の、端・中央に合わせます）</span>
+            {ALIGNS.map((a) => (
+              <button key={a.to} onClick={() => commit(alignItems(layout, sel.ids, a.to, partTypes))} disabled={selLocked || alignItems(layout, sel.ids, a.to, partTypes) === layout} data-testid={`align-${a.to}`} aria-label={a.name}>{a.label}</button>
+            ))}
+          </div>
+          <div className="nudge" data-testid="distribute">
+            <span className="nudge__label">等間隔（両端は動かさず、間のすき間を、同じにします。3 つ以上）</span>
+            <button onClick={() => commit(distributeItems(layout, sel.ids, 'x', partTypes))} disabled={selLocked || distributeItems(layout, sel.ids, 'x', partTypes) === layout} data-testid="distribute-x" aria-label="横に、等間隔に並べる">横に等間隔</button>
+            <button onClick={() => commit(distributeItems(layout, sel.ids, 'y', partTypes))} disabled={selLocked || distributeItems(layout, sel.ids, 'y', partTypes) === layout} data-testid="distribute-y" aria-label="縦に、等間隔に並べる">縦に等間隔</button>
+          </div>
+          {nudgePad}
+          <div className="panel__btns">
+            <button onClick={() => commit(rotateItems(layout, sel.ids, partTypes))} disabled={selLocked || !canRotateGroup} data-testid="rotate-group">⟳ まとめて 90°回転</button>
+            <button onClick={turn45} disabled={selLocked} data-testid="turn-45" aria-label="選んだものを、まとめて 45° 傾ける">⟳ 45°</button>
+            <button onClick={() => flip('x')} disabled={!canFlip('x')} data-testid="flip-x" aria-label="選んだものを、まとめて左右に反転する">⇋ 左右反転</button>
+            <button onClick={() => flip('y')} disabled={!canFlip('y')} data-testid="flip-y" aria-label="選んだものを、まとめて上下に反転する">⇅ 上下反転</button>
+            <button onClick={duplicate} data-testid="duplicate">まとめて複製</button>
+            <button onClick={toggleLock} aria-pressed={selLocked} data-testid="sel-lock">{selLocked ? 'ロックを外す' : '位置をロック'}</button>
+            <button onClick={() => commit(removeItems(layout, sel.ids))} disabled={selLocked} data-testid="multi-delete">まとめて削除</button>
+            <button onClick={clearSel} data-testid="deselect">選択を外す</button>
+          </div>
+          <div className="panel__hint" data-testid="multi-hint">
+            選んだものの上をなぞると、まとめて動きます（グループは、形を保ったまま）。選び足す・外すときは、{compact || fs ? '「複数選択」を入れて、備品を押します' : 'Shift を押しながら、備品をクリックします'}。
+            {selLocked ? 'ロックしたものが入っている間は、動かす・回す・消す操作は、できません（「ロックを外す」で、外せます）。' : ''}
+          </div>
+        </>
+      ) : selItem && selSize && sel?.type === 'item' ? (
         <>
           <div className="panel__row">{partTypes.find((t) => t.id === selItem.partTypeId)?.name ?? '（削除済みの種別）'}
             {selGroup && <span className="tag">グループ: {selGroup.name}</span>}
@@ -1990,17 +2235,17 @@ export default function LayoutEditor({
           {mode === 'project' && promoSection(selItem)}
           <div className="numrow" data-testid="sel-pos">
             <span className="numrow__label">位置(cm)</span>
-            <SelNum key={`x:${selItem.id}`} label="X" name="位置 X（cm）" value={(selItemNow ?? selItem).x} pending={pendingNum} testid="sel-x" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'x', v)} />
-            <SelNum key={`y:${selItem.id}`} label="Y" name="位置 Y（cm）" value={(selItemNow ?? selItem).y} pending={pendingNum} testid="sel-y" zeroBlank onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'y', v)} />
+            <SelNum key={`x:${selItem.id}`} label="X" name="位置 X（cm）" value={(selItemNow ?? selItem).x} pending={pendingNum} testid="sel-x" zeroBlank disabled={selLocked} onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'x', v)} />
+            <SelNum key={`y:${selItem.id}`} label="Y" name="位置 Y（cm）" value={(selItemNow ?? selItem).y} pending={pendingNum} testid="sel-y" zeroBlank disabled={selLocked} onCommit={(v) => typePos({ type: 'item', id: selItem.id }, 'y', v)} />
           </div>
           <div className="numrow" data-testid="sel-item-size">
             <span className="numrow__label">大きさ(cm)</span>
-            <SelNum key={`iw:${selItem.id}`} label="幅" name="幅（cm）" value={selSize.w} pending={pendingNum} testid="sel-item-w" onCommit={(v) => typeItemSize(selItem.id, 'w', v)} />
-            <SelNum key={`ih:${selItem.id}`} label="奥行" name="奥行（cm）" value={selSize.h} pending={pendingNum} testid="sel-item-h" onCommit={(v) => typeItemSize(selItem.id, 'h', v)} />
+            <SelNum key={`iw:${selItem.id}`} label="幅" name="幅（cm）" value={selSize.w} pending={pendingNum} testid="sel-item-w" disabled={selLocked} onCommit={(v) => typeItemSize(selItem.id, 'w', v)} />
+            <SelNum key={`ih:${selItem.id}`} label="奥行" name="奥行（cm）" value={selSize.h} pending={pendingNum} testid="sel-item-h" disabled={selLocked} onCommit={(v) => typeItemSize(selItem.id, 'h', v)} />
           </div>
           <div className="numrow numrow--one" data-testid="sel-angle-row">
             <span className="numrow__label">傾き(°)</span>
-            <SelNum key={`a:${selItem.id}`} label="角度" name="傾き（度）" value={selItem.angle ?? 0} pending={pendingNum} testid="sel-angle" zeroBlank onCommit={(v) => typeAngle({ type: 'item', id: selItem.id }, v)} />
+            <SelNum key={`a:${selItem.id}`} label="角度" name="傾き（度）" value={selItem.angle ?? 0} pending={pendingNum} testid="sel-angle" zeroBlank disabled={selLocked} onCommit={(v) => typeAngle({ type: 'item', id: selItem.id }, v)} />
           </div>
           <div className="numrow" data-testid="sel-text-row">
             <span className="numrow__label">文字</span>
@@ -2016,21 +2261,24 @@ export default function LayoutEditor({
           </div>
           {nudgePad}
           <div className="panel__btns">
-            <button onClick={() => commit(rotateItem(layout, selItem.id, partTypes))}>⟳ 90°回転</button>
-            <button onClick={turn45} data-testid="turn-45" aria-label={selGroup ? '選んだグループを 45° 傾ける' : '選んだパーツを 45° 傾ける'}>⟳ 45°</button>
-            {selGroup && <button onClick={() => commit(rotateItems(layout, sel.ids, partTypes))} disabled={!canRotateGroup} data-testid="rotate-group">⟳ グループを回転</button>}
+            <button onClick={() => commit(rotateItem(layout, selItem.id, partTypes))} disabled={selLocked}>⟳ 90°回転</button>
+            <button onClick={turn45} disabled={selLocked} data-testid="turn-45" aria-label={selGroup ? '選んだグループを 45° 傾ける' : '選んだパーツを 45° 傾ける'}>⟳ 45°</button>
+            {selGroup && <button onClick={() => commit(rotateItems(layout, sel.ids, partTypes))} disabled={selLocked || !canRotateGroup} data-testid="rotate-group">⟳ グループを回転</button>}
             <button onClick={() => flip('x')} disabled={!canFlip('x')} data-testid="flip-x" aria-label={selGroup ? '選んだグループを、左右に反転する' : '選んだパーツを、左右に反転する'}>⇋ 左右反転</button>
             <button onClick={() => flip('y')} disabled={!canFlip('y')} data-testid="flip-y" aria-label={selGroup ? '選んだグループを、上下に反転する' : '選んだパーツを、上下に反転する'}>⇅ 上下反転</button>
-            {hasOwnSize(selItem) && <button onClick={() => commit(resetItemSize(layout, [selItem.id], partTypes))} data-testid="size-reset">マスタの寸法に戻す</button>}
+            {hasOwnSize(selItem) && <button onClick={() => commit(resetItemSize(layout, [selItem.id], partTypes))} disabled={selLocked} data-testid="size-reset">マスタの寸法に戻す</button>}
             <button onClick={duplicate} data-testid="duplicate">{selGroup ? 'グループを複製' : '複製'}</button>
+            {/* 位置のロック（Version 7.5）: なぞっても動かない・回せない・消せないようにする（名前・文字・販促物・重なり順は、直せる）。図・個数・収支には、関係しない */}
+            <button onClick={toggleLock} aria-pressed={selLocked} data-testid="sel-lock">{selLocked ? 'ロックを外す' : '位置をロック'}</button>
             {/* 重なり順（Version 7.4）: パーツどうしの、手前・奥。番号（T1・T2…）は、変わらない */}
             <button onClick={() => commit(orderItems(layout, sel.ids, 'front', partTypes))} disabled={orderItems(layout, sel.ids, 'front', partTypes) === layout} data-testid="item-front" aria-label="パーツの中で、いちばん手前にする">最前面へ</button>
             <button onClick={() => commit(orderItems(layout, sel.ids, 'back', partTypes))} disabled={orderItems(layout, sel.ids, 'back', partTypes) === layout} data-testid="item-back" aria-label="パーツの中で、いちばん奥にする">最背面へ</button>
             {selGroup && <button onClick={() => { commit(ungroup(layout, selGroup.id)); setSel(null); }}>グループ解除</button>}
-            <button onClick={() => commit(removeItems(layout, [selItem.id]))}>{selGroup ? 'この 1 台を削除' : '削除'}</button>
-            {selGroup && <button onClick={() => commit(removeItems(layout, layout.items.filter((i) => i.groupId === selGroup.id).map((i) => i.id)))}>グループごと削除</button>}
-            <button onClick={() => setSel(null)} data-testid="deselect">選択を外す</button>
+            <button onClick={() => commit(removeItems(layout, [selItem.id]))} disabled={selLocked}>{selGroup ? 'この 1 台を削除' : '削除'}</button>
+            {selGroup && <button onClick={() => commit(removeItems(layout, layout.items.filter((i) => i.groupId === selGroup.id).map((i) => i.id)))} disabled={selLocked}>グループごと削除</button>}
+            <button onClick={clearSel} data-testid="deselect">選択を外す</button>
           </div>
+          {selLocked && <div className="panel__hint panel__hint--strong" data-testid="lock-hint">位置をロックしています。動かす・大きさ・傾き・反転・削除は、「ロックを外す」を押してから行えます。</div>}
           {selGroup && !canRotateGroup && <div className="panel__hint" data-testid="rotate-group-hint">グループを回した形が、図面に入らないため、回転できません。</div>}
           {selGroup && <div className="panel__hint">Delete キーは、選択枠のとおりグループごと削除します（Ctrl+Z で戻せます）。</div>}
           <div className="panel__hint" data-testid="item-size-hint">数値は、「完了」（Enter）か、欄の外を押すと決まります。大きさは、この 1 台だけに効きます（初めは、パーツマスタの寸法。マスタ・ほかの案件は、変わりません。複製には、引き継がれます）。1 台だけを選ぶと、右下の ● をドラッグしても、変えられます。傾きは、枠の中心を軸に、時計回りの角度です（0〜179°）。文字の向きは、図の上での角度です（0 で横書き。パーツを回しても、変わりません）。</div>
@@ -2048,17 +2296,17 @@ export default function LayoutEditor({
           </label>
           <div className="numrow" data-testid="sel-pos">
             <span className="numrow__label">位置(cm)</span>
-            <SelNum key={`x:${selEnv.id}`} label="X" name="位置 X（cm）" value={(selEnvNow ?? selEnv).x} pending={pendingNum} testid="sel-x" zeroBlank onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'x', v)} />
-            <SelNum key={`y:${selEnv.id}`} label="Y" name="位置 Y（cm）" value={(selEnvNow ?? selEnv).y} pending={pendingNum} testid="sel-y" zeroBlank onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'y', v)} />
+            <SelNum key={`x:${selEnv.id}`} label="X" name="位置 X（cm）" value={(selEnvNow ?? selEnv).x} pending={pendingNum} testid="sel-x" zeroBlank disabled={selLocked} onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'x', v)} />
+            <SelNum key={`y:${selEnv.id}`} label="Y" name="位置 Y（cm）" value={(selEnvNow ?? selEnv).y} pending={pendingNum} testid="sel-y" zeroBlank disabled={selLocked} onCommit={(v) => typePos({ type: 'env', id: selEnv.id }, 'y', v)} />
           </div>
           <div className="numrow" data-testid="sel-size">
             <span className="numrow__label">大きさ(cm)</span>
-            <SelNum key={`w:${selEnv.id}`} label={selLine ? '長さ' : '幅'} name={selLine ? '長さ（cm）' : '幅（cm）'} value={(selEnvNow ?? selEnv).w} pending={pendingNum} testid="sel-w" onCommit={(v) => typeSize(selEnv.id, 'w', v)} />
-            <SelNum key={`h:${selEnv.id}`} label={selLine ? '太さ' : '奥行'} name={selLine ? '太さ（cm）' : '奥行（cm）'} value={(selEnvNow ?? selEnv).h} pending={pendingNum} testid="sel-h" onCommit={(v) => typeSize(selEnv.id, 'h', v)} />
+            <SelNum key={`w:${selEnv.id}`} label={selLine ? '長さ' : '幅'} name={selLine ? '長さ（cm）' : '幅（cm）'} value={(selEnvNow ?? selEnv).w} pending={pendingNum} testid="sel-w" disabled={selLocked} onCommit={(v) => typeSize(selEnv.id, 'w', v)} />
+            <SelNum key={`h:${selEnv.id}`} label={selLine ? '太さ' : '奥行'} name={selLine ? '太さ（cm）' : '奥行（cm）'} value={(selEnvNow ?? selEnv).h} pending={pendingNum} testid="sel-h" disabled={selLocked} onCommit={(v) => typeSize(selEnv.id, 'h', v)} />
           </div>
           <div className="numrow numrow--one" data-testid="sel-angle-row">
             <span className="numrow__label">傾き(°)</span>
-            <SelNum key={`a:${selEnv.id}`} label="角度" name="傾き（度）" value={envAngle(selEnv)} pending={pendingNum} testid="sel-angle" zeroBlank onCommit={(v) => typeAngle({ type: 'env', id: selEnv.id }, v)} />
+            <SelNum key={`a:${selEnv.id}`} label="角度" name="傾き（度）" value={envAngle(selEnv)} pending={pendingNum} testid="sel-angle" zeroBlank disabled={selLocked} onCommit={(v) => typeAngle({ type: 'env', id: selEnv.id }, v)} />
           </div>
           {selFree && selEnv.kind !== 'image' && (
             <>
@@ -2092,13 +2340,13 @@ export default function LayoutEditor({
           {nudgePad}
           <div className="nudge" data-testid="sizer">
             <span className="nudge__label">大きさ（{step}cm ずつ。押したままで、続けて変わります）</span>
-            <button {...holdBtn((l) => resizeEnv(l, selEnv.id, -step, 0))} data-testid="size-w-minus" aria-label="幅を狭くする">幅 −</button>
-            <button {...holdBtn((l) => resizeEnv(l, selEnv.id, step, 0))} data-testid="size-w-plus" aria-label="幅を広くする">幅 ＋</button>
-            <button {...holdBtn((l) => resizeEnv(l, selEnv.id, 0, -step))} data-testid="size-h-minus" aria-label="奥行を短くする">奥行 −</button>
-            <button {...holdBtn((l) => resizeEnv(l, selEnv.id, 0, step))} data-testid="size-h-plus" aria-label="奥行を長くする">奥行 ＋</button>
+            <button {...holdBtn((l) => (selLocked ? l : resizeEnv(l, selEnv.id, -step, 0)))} disabled={selLocked} data-testid="size-w-minus" aria-label="幅を狭くする">幅 −</button>
+            <button {...holdBtn((l) => (selLocked ? l : resizeEnv(l, selEnv.id, step, 0)))} disabled={selLocked} data-testid="size-w-plus" aria-label="幅を広くする">幅 ＋</button>
+            <button {...holdBtn((l) => (selLocked ? l : resizeEnv(l, selEnv.id, 0, -step)))} disabled={selLocked} data-testid="size-h-minus" aria-label="奥行を短くする">奥行 −</button>
+            <button {...holdBtn((l) => (selLocked ? l : resizeEnv(l, selEnv.id, 0, step)))} disabled={selLocked} data-testid="size-h-plus" aria-label="奥行を長くする">奥行 ＋</button>
           </div>
           <div className="panel__btns">
-            <button onClick={turn45} data-testid="turn-45" aria-label="選んだ周辺環境を 45° 傾ける">⟳ 45°</button>
+            <button onClick={turn45} disabled={selLocked} data-testid="turn-45" aria-label="選んだ周辺環境を 45° 傾ける">⟳ 45°</button>
             {selFree && (
               <>
                 <button onClick={() => flip('x')} disabled={!canFlip('x')} data-testid="flip-x" aria-label="左右に反転する">⇋ 左右反転</button>
@@ -2108,9 +2356,11 @@ export default function LayoutEditor({
               </>
             )}
             <button onClick={duplicate} data-testid="duplicate">複製</button>
-            <button onClick={() => commit(removeEnv(layout, selEnv.id))}>削除</button>
-            <button onClick={() => setSel(null)} data-testid="deselect">選択を外す</button>
+            <button onClick={toggleLock} aria-pressed={selLocked} data-testid="sel-lock">{selLocked ? 'ロックを外す' : '位置をロック'}</button>
+            <button onClick={() => commit(removeEnv(layout, selEnv.id))} disabled={selLocked}>削除</button>
+            <button onClick={clearSel} data-testid="deselect">選択を外す</button>
           </div>
+          {selLocked && <div className="panel__hint panel__hint--strong" data-testid="lock-hint">位置をロックしています。動かす・大きさ・傾き・反転・削除は、「ロックを外す」を押してから行えます。</div>}
           {selFree && selEnv.kind !== 'image' && (
             <div className="swatches" role="group" aria-label="色" data-testid="free-tones">
               <span className="swatches__label">色</span>
@@ -2188,9 +2438,12 @@ export default function LayoutEditor({
   // 図を見たまま、回転・複製・削除・微調整ができるように（「選択中」の欄は、図の下にあり、iPhone では、図と同時に見えない）。
   // 置くのは、ボタンだけ（入力欄は、置かない。iPhone では、画面に固定した入力欄は、キーボードに隠れる）。数値・名前は、「数値・名前」で、図の下の「選択中」の欄へ送る
   const barName = selItem
-    ? (selGroup ? `グループ: ${selGroup.name}` : partTypes.find((t) => t.id === selItem.partTypeId)?.name ?? '（削除済みの種別）')
-    : selEnv ? envName(selEnv) : '';
+    ? selMany && sel?.type === 'item' ? `パーツ ${sel.ids.length} 台を選択中${selLocked ? '（ロックを含む）' : ''}`
+    : `${selLocked ? '🔒 ' : ''}` + (selGroup ? `グループ: ${selGroup.name}` : partTypes.find((t) => t.id === selItem.partTypeId)?.name ?? '（削除済みの種別）')
+    : selEnv ? `${selLocked ? '🔒 ' : ''}${envName(selEnv)}` : '';
   const toSelPanel = () => {
+    // 全画面編集（Version 7.5）: 「選択中」の欄を、図に重ねて開く（図の表示は、動かさない）
+    if (fs) { setFsSheet('detail'); return; }
     const el = canvasRef.current?.parentElement?.querySelector('.panel--sel');
     if (!el) return;
     window.scrollTo(window.scrollX, el.getBoundingClientRect().top + window.scrollY - stickyBottom() - 6);
@@ -2207,46 +2460,75 @@ export default function LayoutEditor({
     setPromoOpen({ id: selItem.id, open: true });
     toSelPanel();
   };
-  const selBar = compact && sel && (selItem || selEnv) ? (
+  const canLock = !!sel && sel.type !== 'bg';
+  const lockBtn = (
+    <button onClick={toggleLock} disabled={!canLock} className={`selbar__pick${selLocked ? ' is-on' : ''}`} aria-pressed={selLocked} data-testid="bar-lock" aria-label={selLocked ? '位置のロックを外す' : '位置をロックする（なぞっても、動かないようにする）'}>{selLocked ? <>ロック<wbr />解除</> : 'ロック'}</button>
+  );
+  const multiBtn = mode === 'project' ? (
+    <button onClick={toggleMulti} className={`selbar__pick${multi ? ' is-on' : ''}`} aria-pressed={multi} data-testid="bar-multi" aria-label={multi ? '複数選択をやめる' : '複数選択（備品を、続けて選ぶ）'}>複数選択</button>
+  ) : null;
+  const pickBtns = multi ? (
+    <>
+      {selItem && <button className="selbar__pick" onClick={() => selectAll(true)} data-testid="bar-same" aria-label="選んでいるものと、同じ種類の備品を、すべて選ぶ">同じ種類</button>}
+      <button className="selbar__pick" onClick={() => selectAll(false)} data-testid="bar-all" aria-label="備品を、すべて選ぶ（ロックしたものは、除く）">すべて</button>
+    </>
+  ) : null;
+  // 全画面編集（Version 7.5）の間は、下（横向きでは、右）の帯の中に出す（図の欄の大きさは、選ぶ・外すで、変わらない）
+  const selBar = (compact || fs) && sel && (selItem || selEnv) ? (
     <div className="selbar" data-testid="selbar" role="toolbar" aria-label="選んだものへの操作">
       <span className="selbar__name" data-testid="selbar-name">{barName}</span>
       <div className="selbar__btns">
         {/* 販促物（Version 7.1）: 控えのあるパーツ・バナーや POP を選んだとき。画像があれば、小さく見せる。押すと、図の下の「販促物」の欄へ送る（内容・大きい画像・原本の場所） */}
-        {barPromo && (
+        {barPromo && !selMany && (
           <button onClick={toPromo} className={barPromo.thumb ? 'selbar__promo' : undefined} data-testid="bar-promo" aria-label={barPromo.promo ? `販促物「${promoTitle(barPromo.promo)}」の欄へ` : '販促物の欄へ（未設定）'}>
             {barPromo.thumb && <img src={barPromo.thumb.src} alt="" />}販促物
           </button>
         )}
         {selItem && sel.type === 'item' && (
-          selGroup
-            ? <button onClick={() => commit(rotateItems(layout, sel.ids, partTypes))} disabled={!canRotateGroup} data-testid="bar-rotate" aria-label="選んだグループを 90° 回す">⟳ 回転</button>
-            : <button onClick={() => commit(rotateItem(layout, selItem.id, partTypes))} data-testid="bar-rotate" aria-label="選んだパーツを 90° 回す">⟳ 回転</button>
+          selGroup || selMany
+            ? <button onClick={() => commit(rotateItems(layout, sel.ids, partTypes))} disabled={selLocked || !canRotateGroup} data-testid="bar-rotate" aria-label={selMany ? '選んだものを、まとめて 90° 回す' : '選んだグループを 90° 回す'}>⟳ 回転</button>
+            : <button onClick={() => commit(rotateItem(layout, selItem.id, partTypes))} disabled={selLocked} data-testid="bar-rotate" aria-label="選んだパーツを 90° 回す">⟳ 回転</button>
         )}
-        <button onClick={turn45} data-testid="bar-turn45" aria-label="選んだものを 45° 傾ける">45°</button>
+        <button onClick={turn45} disabled={selLocked} data-testid="bar-turn45" aria-label="選んだものを 45° 傾ける">45°</button>
         <button onClick={duplicate} data-testid="bar-duplicate" aria-label="選んだものを、もう 1 つ作る">複製</button>
         {/* 選択枠のとおりに消す（グループを選んでいれば、グループごと。Delete キーと同じ。1 台だけ消すのは、「選択中」の欄の「この 1 台を削除」） */}
-        <button onClick={() => { if (sel.type !== 'bg') commit(sel.type === 'item' ? removeItems(layout, sel.ids) : removeEnv(layout, sel.id)); }} data-testid="bar-delete" aria-label={selGroup ? '選んだグループを消す' : '選んだものを消す'}>{selGroup ? 'グループ削除' : '削除'}</button>
+        <button onClick={() => { if (sel.type !== 'bg') commit(sel.type === 'item' ? removeItems(layout, sel.ids) : removeEnv(layout, sel.id)); }} disabled={selLocked} data-testid="bar-delete" aria-label={selMany ? '選んだものを、まとめて消す' : selGroup ? '選んだグループを消す' : '選んだものを消す'}>{selMany ? <>まとめて<wbr />削除</> : selGroup ? <>グループ<wbr />削除</> : '削除'}</button>
         <span className="selbar__sep" aria-hidden="true" />
-        <button {...nudgeBtn(-1, 0)} data-testid="bar-left" aria-label={`${step}cm 左へ`}>←</button>
-        <button {...nudgeBtn(0, -1)} data-testid="bar-up" aria-label={`${step}cm 上へ`}>↑</button>
-        <button {...nudgeBtn(0, 1)} data-testid="bar-down" aria-label={`${step}cm 下へ`}>↓</button>
-        <button {...nudgeBtn(1, 0)} data-testid="bar-right" aria-label={`${step}cm 右へ`}>→</button>
+        <button {...nudgeBtn(-1, 0)} disabled={selLocked} data-testid="bar-left" aria-label={`${step}cm 左へ`}>←</button>
+        <button {...nudgeBtn(0, -1)} disabled={selLocked} data-testid="bar-up" aria-label={`${step}cm 上へ`}>↑</button>
+        <button {...nudgeBtn(0, 1)} disabled={selLocked} data-testid="bar-down" aria-label={`${step}cm 下へ`}>↓</button>
+        <button {...nudgeBtn(1, 0)} disabled={selLocked} data-testid="bar-right" aria-label={`${step}cm 右へ`}>→</button>
+        {/* 位置のロック・複数選択（Version 7.5） */}
+        <span className="selbar__sep selbar__pick" aria-hidden="true" />
+        {lockBtn}
+        {selItem && multiBtn}
+        {pickBtns}
         {/* 反転（Version 6.6）: 回転・複製・削除・微調整より、使う回数が少ないので、その後ろ（帯を、横に送った先）に置く。回転・複製・削除は、送らなくても押せるまま */}
         {(selItem || selFree) && (
           <>
             <span className="selbar__sep" aria-hidden="true" />
-            <button onClick={() => flip('x')} disabled={!canFlip('x')} data-testid="bar-flip-x" aria-label="選んだものを、左右に反転する">左右反転</button>
-            <button onClick={() => flip('y')} disabled={!canFlip('y')} data-testid="bar-flip-y" aria-label="選んだものを、上下に反転する">上下反転</button>
+            <button className="selbar__late" onClick={() => flip('x')} disabled={!canFlip('x')} data-testid="bar-flip-x" aria-label="選んだものを、左右に反転する">左右反転</button>
+            <button className="selbar__late" onClick={() => flip('y')} disabled={!canFlip('y')} data-testid="bar-flip-y" aria-label="選んだものを、上下に反転する">上下反転</button>
           </>
         )}
         <span className="selbar__sep" aria-hidden="true" />
-        <button onClick={toSelPanel} data-testid="bar-detail" aria-label="数値・名前の欄へ">数値・名前</button>
-        <button onClick={() => setSel(null)} data-testid="bar-close" aria-label="選ぶのをやめる">✕</button>
+        <button onClick={toSelPanel} data-testid="bar-detail" aria-label={selMany ? 'そろえる・等間隔の欄へ' : '数値・名前の欄へ'}>{selMany ? '整列' : <>数値・<wbr />名前</>}</button>
+        <button onClick={clearSel} data-testid="bar-close" aria-label="選ぶのをやめる">✕</button>
+      </div>
+    </div>
+  ) : null;
+  // 複数選択を入れていて、まだ何も選んでいない間の帯（選び方を伝える。やめられる）
+  const multiBar = (compact || fs) && multi && !sel ? (
+    <div className="selbar selbar--offer" data-testid="multibar" role="group" aria-label="複数選択">
+      <span className="selbar__name" data-testid="multibar-name">複数選択: 選ぶ備品を、順に押してください</span>
+      <div className="selbar__btns">
+        <button onClick={() => selectAll(false)} data-testid="bar-all" aria-label="備品を、すべて選ぶ（ロックしたものは、除く）">すべて</button>
+        <button onClick={() => setMulti(false)} data-testid="bar-multi" aria-pressed="true" aria-label="複数選択をやめる">やめる</button>
       </div>
     </div>
   ) : null;
   // 会場図の位置合わせの帯（狭い画面）。図を見たまま、固定する・大きさ・向き・微調整ができるように。縮尺合わせの間は、次に押すものを伝える
-  const bgBar = compact && adjusting && bg ? (calib ? (
+  const bgBar = (compact || fs) && adjusting && bg ? (calib ? (
     <div className="selbar selbar--offer" data-testid="bgbar" role="group" aria-label="会場図の縮尺合わせ">
       <span className="selbar__name" data-testid="bgbar-name">{calib.length === 0 ? '縮尺合わせ: 1 点目を押す' : calib.length === 1 ? '縮尺合わせ: 2 点目を押す' : '縮尺合わせ: 長さを入力'}</span>
       <div className="selbar__btns">
@@ -2272,7 +2554,7 @@ export default function LayoutEditor({
     </div>
   )) : null;
   // 「これを選ぶ」の帯（狭い画面。何も選んでいないときに、会場区画・通路・区画の上を押した）。選んだものへの操作の帯と、同じ場所に出す
-  const offerBar = compact && !selBar && !bgBar && offerEnv ? (
+  const offerBar = (compact || fs) && !selBar && !bgBar && offerEnv ? (
     <div className="selbar selbar--offer" data-testid="offerbar" role="group" aria-label="押した所にあるもの">
       <span className="selbar__name" data-testid="offerbar-name">{envName(offerEnv)}</span>
       <div className="selbar__btns">
@@ -2305,8 +2587,53 @@ export default function LayoutEditor({
     },
   ];
 
+  // ── 全画面編集（Version 7.5）: 上の帯（横向きでは、左）・下の帯（横向きでは、右）・図に重ねて開く欄 ──
+  // 上の帯: 終了・保存の状態・元に戻す・全体・選択へ（いつも押せる）。下の帯: 左端に「＋ 追加」（いつも押せる）。その右は、選んだものへの操作
+  // （通常の画面の帯と、同じもの）。何も選んでいなければ、複数選択・吸着・使い方。帯の大きさは、いつも同じ（図の欄の大きさ＝図の表示が、選ぶ・外すで、動かない）
+  const fsCtx = selBar ?? bgBar ?? offerBar ?? multiBar;
+  const fsTop = fs ? (
+    <div className="fsbar fsbar--top" data-testid="fs-top" role="toolbar" aria-label="全画面編集">
+      <button onClick={leaveFs} data-testid="fs-exit" aria-label="全画面編集を終了する（通常の画面に戻る）">✕ 終了</button>
+      {sync && <span className={`fsbar__sync fsbar__sync--${sync.tone}`} title={sync.label} data-testid="fs-sync">{sync.short}</span>}
+      <span className="fsbar__spacer" />
+      <button onClick={undo} disabled={busy || history.current.length === 0} data-testid="fs-undo" aria-label="元に戻す（直前の配置の変更を取り消す）">↩ 戻す</button>
+      <button onClick={() => changeView(null)} disabled={!view} data-testid="fs-fit" aria-label="図面の全体を表示する">全体</button>
+      <button onClick={() => selBox && changeView(fitTo(full, selBox))} disabled={!selBox} data-testid="fs-zoom-sel" aria-label="選んでいるものを、拡大して表示する">選択へ</button>
+    </div>
+  ) : null;
+  const fsBottom = fs ? (
+    <div className={`fsbar fsbar--bottom${fsCtx ? ' fsbar--ctx' : ''}`} data-testid="fs-bottom">
+      <button className="primary fsbar__add" onClick={() => { setItemForm(false); setFsSheet(fsSheet === 'add' ? null : 'add'); }} aria-expanded={fsSheet === 'add'} data-testid="fs-add" aria-label="備品・区画・図形・新しいアイテムを追加">＋<span className="fsbar__addtext"> 追加</span></button>
+      {fsCtx ?? (
+        <div className="fsbar__idle" data-testid="fs-idle" role="toolbar" aria-label="選び方・吸着">
+          {multiBtn}
+          <label className="fsbar__snap">吸着
+            <select value={grid} onChange={(e) => setGrid(Number(e.target.value))} data-testid="fs-snap" aria-label="吸着（動かすときの刻み）">
+              <option value={0}>なし</option><option value={5}>5cm</option><option value={10}>10cm</option><option value={50}>50cm</option>
+            </select>
+          </label>
+          <span className="fsbar__hint" data-testid="fs-hint">2 本の指で、拡大・移動</span>
+        </div>
+      )}
+    </div>
+  ) : null;
+  const fsSheets = fs && fsSheet ? (
+    <div className={`fssheet fssheet--${fsSheet}`} data-testid={`fs-sheet-${fsSheet}`} role="dialog" aria-label={fsSheet === 'add' ? '追加するものを選ぶ' : '選んでいるものの数値・名前'}>
+      <div className="fssheet__head">
+        <b>{fsSheet === 'add' ? (itemForm ? '新しいアイテムを登録して追加' : '追加するものを選ぶ') : '数値・名前・並べ方'}</b>
+        <button onClick={closeSheet} data-testid="fs-sheet-close" aria-label="この欄を閉じる（図は、そのまま）">閉じる</button>
+      </div>
+      <div className="fssheet__body">
+        {fsSheet === 'detail' ? selPanel
+          : mode === 'project' && itemForm && onAddPartTypes
+            ? <ItemForm names={partTypes.map((t) => t.name)} onSubmit={registerItem} onClose={() => setItemForm(false)} />
+            : quickAdd}
+      </div>
+    </div>
+  ) : null;
+
   return (
-    <div className={`editor${selBar || bgBar || offerBar ? ' editor--bar' : ''}`} tabIndex={0} onKeyDown={onKey}>
+    <div className={`editor${fs ? ' is-full' : ''}${!fs && (selBar || bgBar || offerBar || multiBar) ? ' editor--bar' : ''}`} tabIndex={0} onKeyDown={onKey} data-fs={fs ? '1' : undefined}>
       {/* スマホの幅の、案件のレイアウトの画面では、閉じておける（案件の見出しの「出力・設定」で開け閉めする。Version 7.2）。
           開いたときは、見出しのすぐ下に、図の上に重ねて出す（.toolwrap＝高さ 0 の入れ物を、見出しの下に固定して、中身を下へはみ出させる。図を、押し下げない）。
           2 つのまとまり（編集の設定・出力）は、広い画面では、これまでどおり 1 行に並ぶ（まとまりの箱は、並びに関わらない）。スマホの幅では、出力を先に、1 まとまりずつ並べる */}
@@ -2350,7 +2677,10 @@ export default function LayoutEditor({
       )}
       </div>
 
+      {fsTop}
       <div className="editor__body">
+        {/* 全画面編集（Version 7.5）の間は、表・欄を出さない（「選択中」の欄は、図に重ねて開く）。図の欄は、同じ要素のまま（選択・表示・履歴を、持ち越す） */}
+        {!fs && (
         <aside className="editor__side">
           {layer === 'parts' ? (
             <>
@@ -2536,43 +2866,53 @@ export default function LayoutEditor({
             )}
           </div>
         </aside>
+        )}
 
         <div className="editor__canvas" ref={canvasRef} style={figW ? ({ '--fig-w': `${figW}px` } as CSSProperties) : undefined} onPointerDownCapture={onCanvasDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
-          {layoutWarnings.length > 0 && (
+          {!fs && layoutWarnings.length > 0 && (
             <ul className="warnlist">{layoutWarnings.map((w, i) => <li key={i} className={`warnlist__${w.severity}`}>⚠ {w.message}</li>)}</ul>
           )}
-          {quickAdd}
-          {mode === 'project' && itemForm && onAddPartTypes && (
+          {!fs && quickAdd}
+          {!fs && mode === 'project' && itemForm && onAddPartTypes && (
             <ItemForm names={partTypes.map((t) => t.name)} onSubmit={registerItem} onClose={() => setItemForm(false)} />
           )}
+          {!fs && (
           <div className="zoombar" data-testid="zoombar">
             <button onClick={() => zoom(1 / ZOOM_STEP)} disabled={!view} aria-label="図を縮小">−</button>
             <span className="zoombar__pct" data-testid="zoom-pct">{zoomPercent(view)}%</span>
             <button onClick={() => zoom(ZOOM_STEP)} disabled={(view?.z ?? 1) >= MAX_ZOOM} aria-label="図を拡大">＋</button>
             <button onClick={() => changeView(null)} disabled={!view} data-testid="zoom-reset">全体</button>
-            <button onClick={() => selBox && changeView(fitTo(full, selBox))} disabled={!selBox} data-testid="zoom-fit">選択を拡大</button>
+            <button onClick={() => selBox && changeView(fitTo(full, selBox))} disabled={!selBox} data-testid="zoom-fit"><span className="zoombar__long">選択を拡大</span><span className="zoombar__short">選択へ</span></button>
+            {/* 全画面編集（Version 7.5）: 図を、画面いっぱいに広げて編集する（ワンタップで切り替え。編集内容・選択・「元に戻す」は、そのまま） */}
+            <button className="primary zoombar__fs" onClick={enterFs} disabled={busy} data-testid="fs-enter" aria-label="全画面で編集する（図を、画面いっぱいに広げる）">全画面</button>
             <span className="zoombar__hint">{zoomHint}</span>
           </div>
+          )}
           <LayoutSvg
             ref={svgRef} model={model} version={state.version}
             stamp={mode === 'project' && (!finish || shows(finish, 'date')) ? `作成日 ${stampDate}` : undefined}
             selectedItemIds={sel?.type === 'item' ? sel.ids : []}
             selectedEnvId={sel?.type === 'env' ? sel.id : null}
             // 1 台だけを選んでいるパーツには、大きさを変えるつまみを出す（その 1 台だけの寸法になる）
-            resizeItemId={sel?.type === 'item' && sel.ids.length === 1 ? sel.primary : null}
+            resizeItemId={sel?.type === 'item' && sel.ids.length === 1 && !selLocked ? sel.primary : null}
             images={imgCache.current}
             // 会場図の位置を直している間は、備品・周辺環境を、押せなくする（会場図だけを動かす。縮尺合わせの間は、会場図も押せなくして、押した所を、点として受ける）
             onItemDown={adjusting ? undefined : onItemDown} onEnvDown={adjusting ? undefined : onEnvDown} onBackgroundDown={onBackgroundDown}
             areaLocked={layer === 'parts'} handle={handle} onHandleDown={onHandleDown}
             bgSrc={map?.src} backdrop={backdrop} bgSelected={adjusting && !calib} onBgDown={adjusting && !calib ? onBgDown : undefined} marks={calib ?? undefined}
             gridCm={grid >= 50 ? grid : 0}
-            view={view ? vb : undefined}
+            // 全画面編集（Version 7.5）の間は、いつも、見せる範囲を渡す（図面と余白だけを、図の欄いっぱいに描く。出力は、全体の枠を使うので、変わらない）
+            view={fs || view ? vb : undefined} bare={fs}
+            // 位置をロックしたものに、鍵の印を出す（編集用の表示。出力には入らない）。選んでいるものがロックしてあれば、大きさを変えるつまみは、出さない
+            locks={lockList} lockR={svgWidth > 0 ? (vb.w / svgWidth) * (coarse ? 10 : 8) : undefined} noGrip={selLocked}
             // 販促物の一覧を開いている間は、控えのあるパーツに、一覧と同じ番号を出す（編集用の表示。出力には入らない）
             badges={promoBadges} badgeR={svgWidth > 0 ? (vb.w / svgWidth) * 11 : undefined}
           />
           {mode === 'project' && <input ref={promoFileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={addPromoImage} data-testid="promo-input" />}
+          {/* 会場図の画像を選ぶ欄（「会場図」の欄・図のそばの「会場図を取り込む」から開く。全画面編集の間も、使えるように、ここに置く） */}
+          <input ref={mapFileRef} type="file" accept="image/*,application/pdf,.pdf" style={{ display: 'none' }} onChange={importMap} data-testid="map-input" />
           {/* スマホの幅では、拡大の説明を、図の下に出す（図の上の欄を 1 行にして、「追加」の欄・拡大縮小・図が、1 画面に収まるように。Issue #107） */}
-          <div className="zoomhint" data-testid="zoom-hint-below">{zoomHint}</div>
+          {!fs && <div className="zoomhint" data-testid="zoom-hint-below">{zoomHint}</div>}
         </div>
       </div>
 
@@ -2587,19 +2927,22 @@ export default function LayoutEditor({
         </div>
       )}
 
-      {selBar}
-      {bgBar}
-      {offerBar}
+      {!fs && selBar}
+      {!fs && bgBar}
+      {!fs && offerBar}
+      {!fs && multiBar}
+      {fsBottom}
+      {fsSheets}
 
       {/* ツールバーを閉じている間（スマホの幅の、案件のレイアウトの画面）は、いつも出す（「元に戻す」は、ここだけになる。見えているかの判定を、待たない）。
           新しいアイテムの登録の欄を開いている間は、出さない（欄の入力は、「元に戻す」の対象でなく、欄の文字・ボタンに重なるため） */}
-      {(toolsOpen === false || !barVisible) && !itemForm && (
+      {!fs && (toolsOpen === false || !barVisible) && !itemForm && (
         <div className="undofab" data-testid="undo-fab">
           <button onClick={undo} disabled={busy || history.current.length === 0} aria-label="元に戻す（直前の配置の変更を取り消す）">↩ 元に戻す</button>
         </div>
       )}
 
-      {layer === 'env' && (
+      {layer === 'env' && !fs && (
         <div className="editor__envgrid">
           <Grid
             rows={layout.env} cols={envCols} rowKey={(e) => e.id} deletable

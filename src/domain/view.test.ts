@@ -2,7 +2,7 @@
 // 守りたいこと: 見えている範囲が全体の枠からはみ出さない／拡大の中心（指・カーソルの下の点）が画面上で動かない／
 //               全体表示に戻ったら null（拡大していないときは、それまでの図と同じ）／おかしな値でも落ちない
 import { describe, expect, it } from 'vitest';
-import { FIT_MAX_ZOOM, MAX_ZOOM, clampView, fitTo, normalize, panBy, pinch, viewBoxOf, zoomBy, zoomPercent } from './view';
+import { FIT_MAX_ZOOM, MAX_ZOOM, carryView, clampView, fitTo, normalize, padTo, panBy, pinch, viewBoxOf, zoomBy, zoomPercent } from './view';
 
 const FULL = { x: 0, y: -128, w: 1440, h: 1500 };
 const inside = (b: { x: number; y: number; w: number; h: number }) => {
@@ -127,5 +127,65 @@ describe('範囲に合わせて拡大', () => {
     expect(fitTo(FULL, { x: 700, y: 600, w: 1, h: 1 })!.z).toBe(FIT_MAX_ZOOM);
     expect(FIT_MAX_ZOOM).toBe(4);
     expect(FIT_MAX_ZOOM).toBeLessThan(MAX_ZOOM);
+  });
+});
+
+// ── 全画面編集（Version 7.5） ──
+describe('全画面編集: 図の欄の形に合わせた「全体の枠」', () => {
+  const inner = { x: -10, y: -10, w: 1020, h: 620 };
+  it('縦長の欄（スマホの縦向き）では、上下に余白を足す。図は、中央のまま', () => {
+    const b = padTo(inner, 0.5);
+    expect(b.w).toBe(1020);
+    expect(b.h).toBeCloseTo(2040, 6);
+    expect(b.x).toBe(-10);
+    expect(b.y + b.h / 2).toBeCloseTo(inner.y + inner.h / 2, 6);
+  });
+  it('横長の欄（スマホの横向き）では、左右に余白を足す', () => {
+    const b = padTo(inner, 2.5);
+    expect(b.h).toBe(620);
+    expect(b.w).toBeCloseTo(1550, 6);
+    expect(b.x + b.w / 2).toBeCloseTo(inner.x + inner.w / 2, 6);
+  });
+  it('同じ縦横比なら、そのまま。縦横比が読めないときも、そのまま', () => {
+    expect(padTo(inner, 1020 / 620)).toEqual(inner);
+    expect(padTo(inner, 0)).toBe(inner);
+    expect(padTo(inner, Number.NaN)).toBe(inner);
+    expect(padTo({ x: 0, y: 0, w: 0, h: 10 }, 2)).toEqual({ x: 0, y: 0, w: 0, h: 10 });
+  });
+});
+
+describe('全画面編集: 切り替え・画面の回転で、表示を引き継ぐ', () => {
+  const figure = { x: 0, y: -100, w: 1000, h: 800 };
+  const tall = padTo({ x: -20, y: -20, w: 1040, h: 640 }, 390 / 700);
+  const wide = padTo({ x: -20, y: -20, w: 1040, h: 640 }, 740 / 340);
+  it('全体表示は、全体表示のまま', () => {
+    expect(carryView({ full: figure, view: null, px: 370 }, { full: tall, px: 390 })).toBeNull();
+  });
+  it('拡大しているときは、見ている場所（中心）と、画面上の縮尺を保つ', () => {
+    const from = { full: figure, view: { z: 4, cx: 300, cy: 200 }, px: 370 };
+    const v = carryView(from, { full: tall, px: 390 });
+    expect(v).not.toBeNull();
+    expect(v!.cx).toBeCloseTo(300, 6);
+    expect(v!.cy).toBeCloseTo(200, 6);
+    // 1cm あたりの px が、前後で同じ
+    expect(390 / (tall.w / v!.z)).toBeCloseTo(370 / (figure.w / 4), 6);
+  });
+  it('画面を回して、戻すと、元の表示に戻る', () => {
+    const start = { z: 3, cx: 400, cy: 300 };
+    const a = carryView({ full: tall, view: start, px: 390 }, { full: wide, px: 740 });
+    const b = carryView({ full: wide, view: a, px: 740 }, { full: tall, px: 390 });
+    expect(b!.z).toBeCloseTo(3, 6);
+    expect(b!.cx).toBeCloseTo(400, 6);
+    expect(b!.cy).toBeCloseTo(300, 6);
+  });
+  it('新しい枠では、全体表示より引いた形になるときは、全体表示にする。寄りすぎるときは、上限まで', () => {
+    // 広い図の欄に移ると、同じ縮尺では、図の全体より広く見える → 全体表示
+    expect(carryView({ full: figure, view: { z: 1.1, cx: 500, cy: 300 }, px: 300 }, { full: figure, px: 900 })).toBeNull();
+    const v = carryView({ full: figure, view: { z: MAX_ZOOM, cx: 500, cy: 300 }, px: 900 }, { full: figure, px: 300 });
+    expect(v!.z).toBe(MAX_ZOOM);
+  });
+  it('幅が読めないときは、全体表示に戻す（おかしな倍率にしない）', () => {
+    expect(carryView({ full: figure, view: { z: 2, cx: 500, cy: 300 }, px: 0 }, { full: tall, px: 390 })).toBeNull();
+    expect(carryView({ full: figure, view: { z: 2, cx: 500, cy: 300 }, px: 370 }, { full: tall, px: 0 })).toBeNull();
   });
 });

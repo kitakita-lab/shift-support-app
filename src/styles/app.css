@@ -993,3 +993,152 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
   /* 幅 320px の端末（小さい iPhone・画面の表示を「拡大」にしている iPhone）: 保存の状態を狭めて、そのぶんを、案件名・会期に回す（会期が、切れないように） */
   .pv__sync { max-width: 72px; padding: 2px 6px; }
 }
+
+/* ── Version 7.5: 全画面編集（図を、画面いっぱいに広げて編集する）・位置のロック・複数選択 ── */
+/* 入口: 図の上の、拡大縮小の欄。スマホの幅では、1 行のまま収める（図を、下へ押し下げない）: 「選択を拡大」は、短い名前（選択へ）にして、
+   倍率の表示は、狭い画面では、場所を譲る（さらに狭ければ、欄を、横に送れる） */
+.zoombar .zoombar__fs { font-weight: 700; }
+.zoombar__short { display: none; }
+@media (max-width: 900px) {
+  .zoombar { flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+  .zoombar::-webkit-scrollbar { display: none; }
+  .zoombar button { flex: 0 0 auto; min-width: 44px; padding-left: 8px; padding-right: 8px; }
+  .zoombar .zoombar__pct { flex: 0 1 40px; min-width: 0; overflow: hidden; white-space: nowrap; }
+  .zoombar .zoombar__fs { margin-left: auto; }
+  .zoombar__long { display: none; }
+  .zoombar__short { display: inline; }
+}
+/* 入・切のボタン（複数選択・ロック）: 入っている間の色 */
+.selbar__btns button.is-on, .fsbar button.is-on { background: #e8f0fe; border-color: var(--accent); color: var(--accent); font-weight: 700; }
+
+/* 全画面の間は、ページを送らせない（図の上の指の動きは、すべて、図の操作にする） */
+html.kkl-fs, html.kkl-fs body { overflow: hidden; overscroll-behavior: none; }
+/* 画面の全体を、3 つに分ける: 上の帯（終了・保存の状態・元に戻す・表示）／図／下の帯（追加・選んだものへの操作）。
+   帯の大きさは、いつも同じ（選ぶ・外す・欄を開け閉めしても、図の欄の大きさ＝図の表示が、変わらない）。開く欄は、図に重ねる */
+.editor.is-full {
+  --fs-bar: 56px;
+  position: fixed; inset: 0; z-index: 60; display: grid; padding: 0;
+  grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; grid-template-areas: 'top' 'stage' 'bottom';
+  background: #dde1e6;
+}
+.editor.is-full > .toolwrap, .editor.is-full > .editor__envgrid { display: none; }
+.editor.is-full > .editor__body { display: contents; }
+.editor.is-full .editor__canvas { grid-area: stage; position: relative; display: block; order: 0; min-width: 0; min-height: 0; overflow: hidden; border: 0; background: none; }
+.editor.is-full .editor__canvas > .layout-svg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; max-width: none; margin: 0; }
+.fsbar { display: flex; align-items: center; gap: 6px; min-width: 0; background: #fff; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.fsbar button { flex: 0 0 auto; min-width: 44px; height: 44px; padding: 0 10px; font-size: 15px; }
+.fsbar--top {
+  grid-area: top; border-bottom: 1px solid #c6c9ce;
+  padding: max(4px, env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) 4px max(8px, env(safe-area-inset-left, 0px));
+}
+.fsbar__spacer { flex: 1 1 0; min-width: 0; }
+/* 保存の状態（共有・端末内・エラー。色は、案件の見出しと同じ） */
+.fsbar__sync {
+  flex: 0 1 auto; min-width: 0; max-width: 104px; padding: 2px 8px; border-radius: 10px; font-size: 11px; line-height: 1.25; text-align: center;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.fsbar__sync--shared { background: #e8f0fe; color: #174ea6; }
+.fsbar__sync--local { background: #fff4c2; color: #7a5200; }
+.fsbar__sync--error { background: #c5221f; color: #fff; }
+.fsbar--bottom {
+  grid-area: bottom; height: calc(var(--fs-bar) + env(safe-area-inset-bottom, 0px));
+  padding: 0 0 env(safe-area-inset-bottom, 0px) max(8px, env(safe-area-inset-left, 0px));
+  border-top: 1px solid #c6c9ce; box-shadow: 0 -2px 8px rgba(0, 0, 0, .14);
+}
+.fsbar .fsbar__add { font-size: 16px; font-weight: 700; }
+/* 縦向きで、選んだものへの操作を出している間は、「＋」だけにする（操作のボタンに、場所を譲る） */
+.fsbar--ctx .fsbar__addtext { display: none; }
+/* 選んだものへの操作（通常の画面の帯と、同じもの）を、下の帯の中に並べる */
+.fsbar--bottom .selbar { position: static; z-index: auto; flex: 1 1 0; min-width: 0; height: 100%; padding-left: 0; border: 0; box-shadow: none; background: none; }
+.fsbar--bottom .selbar__name { max-width: 18%; }
+.fsbar--bottom .selbar--offer .selbar__name { max-width: none; }
+.fsbar__idle { display: flex; flex: 1 1 0; align-items: center; gap: 8px; min-width: 0; padding-right: max(8px, env(safe-area-inset-right, 0px)); }
+.fsbar__snap { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; font-size: 12px; color: var(--sub); white-space: nowrap; }
+.fsbar__snap select { height: 40px; padding: 0 4px; border: 1px solid #dadce0; border-radius: 4px; background: #fff; font-size: 16px; color: var(--ink); }
+.fsbar__hint {
+  flex: 1 1 0; min-width: 0; font-size: 11px; line-height: 1.35; color: var(--sub);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+/* 図に重ねて開く欄（「＋ 追加」・「数値・名前」）。図の欄の大きさは、変えない。縦向きでは、下の帯にも重ねる（図を、広く見せたまま、数値を直せる。
+   帯の操作は、欄の中にもある）。キーボードが出ている間は、その上に上げる（--fs-kb・--fs-vh は、編集画面が入れる） */
+.fssheet {
+  grid-column: 1; grid-row: 2 / -1; align-self: end; z-index: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0;
+  max-height: min(50%, 330px, calc(var(--fs-vh, 100vh) - 12px));
+  margin-bottom: var(--fs-kb, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
+  background: #fff; border-top: 1px solid #c6c9ce; border-radius: 12px 12px 0 0; box-shadow: 0 -4px 16px rgba(0, 0, 0, .25);
+}
+/* 「追加」の欄は、高めに開く（選ぶ間は、図を見なくてよい。選ぶと、閉じる） */
+.fssheet--add { max-height: min(72%, calc(var(--fs-vh, 100vh) - 12px)); }
+.fssheet__head { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--line); }
+.fssheet__head b { flex: 1 1 0; min-width: 0; font-size: 13px; }
+.fssheet__head button { flex: 0 0 auto; min-height: 40px; }
+.fssheet__body { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 10px 12px 14px; }
+/* 欄の中の「追加」: 種類ごとに、見出しと、折り返して並べたボタン（横に送らずに、全部が見える） */
+.fssheet .quickadd { padding: 0; border: 0; background: none; }
+.fssheet .quickadd__row { flex-direction: column; align-items: stretch; gap: 6px; }
+.fssheet .quickadd__row + .quickadd__row { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #d0d3d8; }
+.fssheet .quickadd__label { min-width: 0; }
+.fssheet .quickadd__chips { flex: 0 0 auto; flex-wrap: wrap; overflow: visible; max-height: none; padding: 0; -webkit-mask-image: none; mask-image: none; }
+.fssheet .itemform { padding: 0; border: 0; background: none; }
+.fssheet .panel { margin: 0; padding: 0; border: 0; min-height: 0; background: none; }
+/* ほかの端末の変更が届いた知らせ: 図の上の端に出す */
+.editor.is-full > .foreignnote { grid-area: stage; align-self: start; position: static; z-index: 3; margin: 8px 12px 0; max-width: none; }
+/* 広い画面: 開く欄は、図の右に重ねる（下の帯には、重ねない） */
+@media (min-width: 700px) {
+  .fssheet, .fssheet--add {
+    grid-row: 2; align-self: stretch; justify-self: end; width: min(380px, 64%); max-height: none; padding-bottom: 0;
+    margin-bottom: max(0px, calc(var(--fs-kb, 0px) - var(--fs-bar) - env(safe-area-inset-bottom, 0px)));
+    border-top: 0; border-left: 1px solid #c6c9ce; border-radius: 0; box-shadow: -4px 0 16px rgba(0, 0, 0, .25);
+  }
+}
+/* 横向きのスマホ: 帯を、左右に置く（図に、画面の高さをすべて使う）。左: 終了・保存の状態・元に戻す・表示。右: 追加・選んだものへの操作（2 列。縦に送れる） */
+@media (orientation: landscape) and (max-height: 560px) {
+  .editor.is-full { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: minmax(0, 1fr); grid-template-areas: 'top stage bottom'; }
+  .fsbar--top {
+    flex-direction: column; align-items: stretch; width: calc(64px + env(safe-area-inset-left, 0px)); overflow-y: auto; scrollbar-width: none;
+    padding: max(6px, env(safe-area-inset-top, 0px)) 6px max(6px, env(safe-area-inset-bottom, 0px)) max(6px, env(safe-area-inset-left, 0px));
+    border-bottom: 0; border-right: 1px solid #c6c9ce;
+  }
+  .fsbar--top::-webkit-scrollbar { display: none; }
+  .fsbar--top button { min-width: 0; height: 42px; padding: 0 2px; font-size: 12px; }
+  .fsbar__sync { flex: 0 0 auto; max-width: none; padding: 2px 4px; }
+  .fsbar--bottom {
+    flex-direction: column; align-items: stretch; height: auto; width: calc(128px + env(safe-area-inset-right, 0px));
+    padding: max(6px, env(safe-area-inset-top, 0px)) max(6px, env(safe-area-inset-right, 0px)) max(6px, env(safe-area-inset-bottom, 0px)) 6px;
+    border-top: 0; border-left: 1px solid #c6c9ce; box-shadow: -2px 0 8px rgba(0, 0, 0, .14);
+  }
+  .fsbar--bottom .fsbar__add { height: 42px; }
+  .fsbar--bottom .selbar, .fsbar--bottom .selbar--offer { flex-direction: column; align-items: stretch; gap: 4px; height: auto; min-height: 0; }
+  .fsbar--bottom .selbar__name, .fsbar--bottom .selbar--offer .selbar__name { flex: 0 0 auto; max-width: none; font-size: 11px; }
+  .fsbar--bottom .selbar__btns, .fsbar--bottom .selbar--offer .selbar__btns {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; gap: 4px; flex: 1 1 0; height: auto; min-height: 0;
+    overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 0 0 22px;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 22px), transparent);
+  }
+  .fsbar--bottom .selbar__btns button { min-width: 0; height: 40px; padding: 0 2px; font-size: 12px; line-height: 1.15; white-space: normal; }
+  .fsbar--bottom .selbar__btns button.selbar__promo { grid-column: 1 / -1; justify-content: center; }
+  .fsbar--bottom .selbar__sep { display: none; }
+  /* 2 列の並び: 回転・45°／複製・削除／←↑／↓→／数値・名前・✕／ロック・複数選択／（同じ種類・すべて）／反転。使う回数の少ないものを、後ろへ */
+  .fsbar--bottom .selbar__btns .selbar__pick { order: 1; }
+  .fsbar--bottom .selbar__btns .selbar__late { order: 2; }
+  .fsbar--bottom .selbar__btns button { word-break: keep-all; }
+  .fsbar--ctx .fsbar__addtext { display: inline; }
+  /* 開く欄は、図の右に重ねる。右の帯にも重ねる（図を、広く見せる） */
+  .fssheet, .fssheet--add {
+    grid-column: 2 / -1; grid-row: 1; align-self: stretch; justify-self: end; width: calc(340px + env(safe-area-inset-right, 0px)); max-height: none;
+    margin-bottom: var(--fs-kb, 0px); padding: 0 env(safe-area-inset-right, 0px) 0 0;
+    border-top: 0; border-left: 1px solid #c6c9ce; border-radius: 0; box-shadow: -4px 0 16px rgba(0, 0, 0, .25);
+  }
+  .fsbar__idle { flex-direction: column; align-items: stretch; gap: 6px; padding-right: 0; }
+  .fsbar__idle button { height: 42px; padding: 0 4px; font-size: 13px; }
+  .fsbar__snap { justify-content: space-between; }
+  .fsbar__hint { flex: 0 1 auto; -webkit-line-clamp: 7; }
+}
+
+/* 横向きのスマホの、通常の画面: 図の上の欄は、画面の外（下）にあることが多いので、「全画面」を、画面の左下に固定して出す（下のタブの上） */
+@media (orientation: landscape) and (max-height: 560px) and (pointer: coarse) {
+  .zoombar .zoombar__fs {
+    position: fixed; z-index: 16; left: max(12px, env(safe-area-inset-left, 0px)); bottom: calc(var(--tabs-h) + 12px + env(safe-area-inset-bottom, 0px));
+    min-height: 44px; padding: 0 18px; border-radius: 22px; box-shadow: 0 2px 8px rgba(0, 0, 0, .28);
+  }
+}

@@ -498,6 +498,8 @@ export default function ProjectView({
             })}
             images={p.images}
             promoImages={p.promoImages}
+            // 全画面編集（Version 7.5）の間も、保存の状態（共有データ・この端末だけ）を、上の帯に出す（案件の見出しは、隠れる）
+            sync={sync}
             promoBook={book}
             // スマホの幅では、ツールバー（版・用紙・PDF・画像・吸着・編集する層）を、見出しの「出力・設定」で開け閉めする（Version 7.2）。
             // 広い画面では、渡さない（いつも出ている）

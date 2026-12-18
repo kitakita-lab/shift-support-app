@@ -565,6 +565,7 @@ export default function App() {
         {tab === 'venues' && (
           <VenueMaster
             data={data} setMaster={setMaster} foreign={space === 'shared' ? shared.foreign : undefined} baseHold={sharedStale}
+            sync={{ label: syncLabel, short: syncShort, tone: syncTone }}
             // 会場の一覧から、その会場のレイアウトを直に作る（案件を 1 件作り、レイアウトのシートから開く）
             // （Version 7.3: 何から作るか〔基本レイアウト・前回・周辺環境だけ・白紙〕を選ぶ欄を、その会場で開く）
             onCreateLayout={(v) => { setTab('projects'); setOpenId(null); chooseVenue(v); }}

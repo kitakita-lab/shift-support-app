@@ -117,3 +117,18 @@ const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳';
 export function circled(n: number): string {
   return n >= 1 && n <= 20 ? CIRCLED[n - 1] : `(${n})`;
 }
+
+/**
+ * 中身が同じか（入れ物が別でも、中身が同じなら true）。項目の順番は、見ない。値の無い項目（undefined）は、項目が無いのと同じに扱う。
+ * 共有データでは、保存のたびに、同じ内容の、別の入れ物に作り直される。入れ物が同じか（===）だけでは、「変わっていない」を見分けられない
+ */
+export function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+  }
+  const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
+  for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) if (!sameValue(x[k], y[k])) return false;
+  return true;
+}

@@ -88,3 +88,33 @@ export function fitTo(full: Box, target: Box, margin = 0.15): View | null {
 
 /** 倍率の表示（%） */
 export const zoomPercent = (view: View | null) => Math.round((view?.z ?? 1) * 100);
+
+// ── 全画面編集（Version 7.5） ─────────────────────────────────
+// 全画面編集では、図の欄が、画面いっぱいになる（図の縦横比とは、違う形）。図の「全体の枠」を、図の欄と同じ縦横比に広げて、上の計算を、そのまま使う
+// （見えている範囲は、いつも「全体の枠」と同じ縦横比。図の欄の形が変われば＝画面を回せば、「全体の枠」も変わる）。
+
+/**
+ * 枠 inner を、縦横比 aspect（幅 ÷ 高さ）の枠の中央に置く（足りない向きにだけ、余白を足す）。
+ * aspect が読めないとき・inner に大きさが無いときは、inner のまま。
+ */
+export function padTo(inner: Box, aspect: number): Box {
+  if (!Number.isFinite(aspect) || aspect <= 0 || inner.w <= 0 || inner.h <= 0) return inner;
+  if (inner.w / inner.h < aspect) {
+    const w = inner.h * aspect;
+    return { x: inner.x - (w - inner.w) / 2, y: inner.y, w, h: inner.h };
+  }
+  const h = inner.w / aspect;
+  return { x: inner.x, y: inner.y - (h - inner.h) / 2, w: inner.w, h };
+}
+
+/**
+ * 「全体の枠」と、画面上の図の幅（px）が変わったとき（全画面の切り替え・画面の回転）に、表示を引き継ぐ:
+ * 見ている場所（中心）と、画面上の縮尺（1cm が何 px か）を保つ。回して戻せば、元の表示に戻る（倍率を掛け直していくと、回すたびに、ずれていく）。
+ * 全体表示（null）は、全体表示のまま。新しい枠で、全体表示より引いた形になるときも、全体表示。
+ */
+export function carryView(from: { full: Box; view: View | null; px: number }, to: { full: Box; px: number }): View | null {
+  if (!from.view || !(from.px > 0) || !(to.px > 0) || from.full.w <= 0 || to.full.w <= 0) return null;
+  const v = clampView(from.full, from.view);
+  const pxPerCm = from.px / (from.full.w / v.z);
+  return normalize(to.full, { z: (to.full.w * pxPerCm) / to.px, cx: v.cx, cy: v.cy });
+}

@@ -24,6 +24,8 @@ interface Props {
   onCreateLayout?: (venue: Venue) => void;
   /** 共有データの最新の内容を、受け取れていない（オフラインなど）。この間は、会場のファイルの配置を、基本レイアウトに登録しない（ほかの端末の登録を、確かめずに置き換えないように） */
   baseHold?: boolean;
+  /** 保存の状態（Version 7.5。雛形の全画面編集の間、上の帯に出す。App.tsx の、見出しの表示と同じ） */
+  sync?: { label: string; short: string; tone: 'shared' | 'local' | 'error' };
 }
 
 /** 削除で行が減るとき、使用中なら警告して選ばせる（禁止はしない） */
@@ -67,7 +69,7 @@ function VenueTable({ phone, children }: { phone: boolean; children: ReactNode }
   );
 }
 
-export function VenueMaster({ data, setMaster, foreign, onCreateLayout, baseHold }: Props) {
+export function VenueMaster({ data, setMaster, foreign, onCreateLayout, baseHold, sync }: Props) {
   const [editing, setEditing] = useState<string | null>(null);
   const venue = data.venues.find((v) => v.id === editing);
   // スマホの幅では、会場をカードで並べる（会場名と「雛形を編集」「レイアウトを作る」を、1 枚に。表は、右端のボタンまで横に送る必要があった。Version 6.4・Issue #109）
@@ -232,6 +234,7 @@ export function VenueMaster({ data, setMaster, foreign, onCreateLayout, baseHold
             }}
             baseNote={venue.base ? baseLabel(venue.base) : undefined}
             baseHold={baseHold}
+            sync={sync}
             map={venue.map}
             // 会場図は、基本レイアウトと同じ行に入る。合わせて、会場 1 件の大きさを超えるものは、取り込む前に断る
             mapFits={(m) => mapFits(venue, m)}

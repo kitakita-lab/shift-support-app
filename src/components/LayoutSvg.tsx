@@ -687,12 +687,25 @@ interface Props {
    */
   badges?: { id: string; text: string }[];
   badgeR?: number;
+  /**
+   * 位置をロックしているもの（Version 7.5。パーツ・周辺環境の ID）に付ける、鍵の印（編集中だけ。出力には含めない）。右上の角に置く。
+   * lockR は、印の半径（cm。画面上の大きさが変わらないよう、呼ぶ側が、表示の倍率から決める）
+   */
+  locks?: string[];
+  lockR?: number;
+  /** 大きさを変えるつまみを、出さない（Version 7.5。選んでいるものが、位置をロックしてあるとき） */
+  noGrip?: boolean;
+  /**
+   * 図面だけを描く（Version 7.5。全画面編集の間）。タイトル・会期・作成日・凡例・未確認事項・縮尺・制作表記は、描かない。地の色も、図面の範囲だけ。
+   * 画面の表示だけに使う（出力する図には、指定しない）
+   */
+  bare?: boolean;
 }
 
 const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
   {
     model, version = 1, stamp, selectedItemIds = [], selectedEnvId, onItemDown, onEnvDown, onBackgroundDown, areaLocked, handle, onHandleDown, gridCm = 0, hatchId = HATCH, view,
-    bgSrc, backdrop, bgSelected, onBgDown, marks, resizeItemId, images, badges, badgeR,
+    bgSrc, backdrop, bgSelected, onBgDown, marks, resizeItemId, images, badges, badgeR, locks, lockR, noGrip, bare,
   },
   ref,
 ) {
@@ -728,7 +741,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
   const see = bg ? { opacity: SEE_THROUGH, screenOnly: !bgPrinted } : undefined;
   const clipId = `${hatchId}-bgclip`;
   // 大きさを変えるつまみを出す相手（選んだ周辺環境か、選んでいる会場図）。右下の角の位置は、傾きを反映する
-  const grip = !handle || !onHandleDown ? null
+  const grip = !handle || !onHandleDown || noGrip ? null
     : bg && bgSelected ? { id: BG_HANDLE, box: bg, angle: bg.angle, end: false }
       // 線・矢印のつまみは、終わりの端（長さと向きを変える）。それ以外は、右下の角
       : picked ? { id: picked.id, box: picked, angle: envDrawAngle(picked), end: isLineKind(picked.kind) }
@@ -753,7 +766,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
           </pattern>
         </defs>
       )}
-      <rect x={box.x} y={box.y} width={box.w} height={box.h} fill="#faf9f6" {...(bgPrinted ? { 'data-paper': '1' } : {})} />
+      <rect x={bare ? 0 : box.x} y={bare ? 0 : box.y} width={bare ? W : box.w} height={bare ? H : box.h} fill="#faf9f6" {...(bgPrinted ? { 'data-paper': '1' } : {})} />
       {bg && (
         // 会場図。図面の中だけに描く（タイトル・凡例の下に、はみ出さない）。出力に入れないものは、編集用の表示として、出力のときに取り除く。
         // 出力に入れるものは、置き方を data-bg に持たせる（出力の処理が、画像を、図とは別に描く。export/pdf.ts）
@@ -770,7 +783,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
           </g>
         </g>
       )}
-      {head && fin ? (
+      {bare ? null : head && fin ? (
         <>
           {head.title !== null && <text x={W / 2} y={-HEAD + head.title} textAnchor="middle" fontSize={Math.min(36 * k, (W - 48 * k) / Math.max(1, units(title)))} fontWeight={700} fill={INK} data-testid="figure-title">{title}</text>}
           {model.period && head.period !== null && <text x={W / 2} y={-HEAD + head.period} textAnchor="middle" fontSize={Math.min(21 * k, (W - 48 * k) / Math.max(1, units(`会期 ${model.period}`)))} fontWeight={700} fill={INK} data-testid="figure-period">会期 {model.period}</text>}
@@ -815,7 +828,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
         />
       )}
 
-      {foot && fin ? (
+      {bare ? null : foot && fin ? (
         <>
           {foot.legendBox && (
             <g data-testid="figure-legend">
@@ -863,7 +876,7 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
           {notes.map((n, i) => <text key={i} x={44} y={H + 58 + i * 24} fontSize={16} fill="#333">・{n}</text>)}
         </g>
       )}
-      {stamp && !fin?.noDate && <text x={W - 16 * k} y={-HEAD + 22 * k} textAnchor="end" fontSize={13 * k} fill="#777" data-testid={fin ? 'figure-stamp' : undefined}>{stamp}</text>}
+      {stamp && !bare && !fin?.noDate && <text x={W - 16 * k} y={-HEAD + 22 * k} textAnchor="end" fontSize={13 * k} fill="#777" data-testid={fin ? 'figure-stamp' : undefined}>{stamp}</text>}
       {/* 大きさを変えるつまみ（選んだ周辺環境の右下の角）。いちばん上に描く。触れる範囲は、見た目より広い（指で押せるように） */}
       {grip && handle && onHandleDown && (() => {
         // 見えている範囲の外には出さない（図の右端・下端にある要素でも、つまみを押せるように）
@@ -907,6 +920,36 @@ const LayoutSvg = forwardRef<SVGSVGElement, Props>(function LayoutSvg(
                 </g>
               );
             })}
+          </g>
+        );
+      })()}
+      {/* 位置をロックしているものの、鍵の印（Version 7.5。編集中だけ）。右上の角に置く（傾けたものは、枠の中心を軸に回した位置）。見えている範囲の外には、出さない。
+          押した合図は、受けない（下にある本体が、受ける） */}
+      {locks && locks.length > 0 && (() => {
+        const r = lockR ?? (handle?.r ?? 6 * k) * 1.3;
+        const b = view ?? box;
+        const at = (g: { x: number; y: number; w: number; h: number }, deg: number) => {
+          const t = (deg * Math.PI) / 180, c = Math.cos(t), sn = Math.sin(t);
+          const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
+          return {
+            x: Math.max(b.x + r, Math.min(b.x + b.w - r, cx + (g.w / 2) * c + (g.h / 2) * sn)),
+            y: Math.max(b.y + r, Math.min(b.y + b.h - r, cy + (g.w / 2) * sn - (g.h / 2) * c)),
+          };
+        };
+        const ids = new Set(locks);
+        const spots = [
+          ...model.env.filter((e) => ids.has(e.id)).map((e) => ({ id: e.id, ...at(e, envDrawAngle(e)) })),
+          ...model.items.filter((i) => ids.has(i.id)).map((i) => ({ id: i.id, ...at(i, drawAngle(i.angle)) })),
+        ];
+        return (
+          <g data-noexport="1" data-testid="lock-badges" style={{ pointerEvents: 'none' }}>
+            {spots.map(({ id, x, y }) => (
+              <g key={id} data-lock={id}>
+                <circle cx={n2(x)} cy={n2(y)} r={n2(r)} fill="#ffffff" stroke="#5f6368" strokeWidth={n2(r * 0.16)} />
+                <path d={`M${n2(x - r * 0.26)} ${n2(y - r * 0.02)} v${n2(-r * 0.2)} a${n2(r * 0.26)} ${n2(r * 0.26)} 0 0 1 ${n2(r * 0.52)} 0 v${n2(r * 0.2)}`} fill="none" stroke="#3c4043" strokeWidth={n2(r * 0.17)} />
+                <rect x={n2(x - r * 0.42)} y={n2(y - r * 0.04)} width={n2(r * 0.84)} height={n2(r * 0.56)} rx={n2(r * 0.1)} fill="#3c4043" />
+              </g>
+            ))}
           </g>
         );
       })()}

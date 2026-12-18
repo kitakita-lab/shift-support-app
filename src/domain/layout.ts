@@ -1,6 +1,6 @@
 // レイアウト操作（純関数）。UI からはここだけを呼び、試算側は countParts（calc.ts）で個数を読む。
 import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, FinishPart, Layout, LayoutBg, PartType, PlacedItem } from '../types';
-import { circled, genId } from './util';
+import { circled, genId, sameValue } from './util';
 
 export const DEFAULT_CAPTION = '配置確認用・縮尺なし／実寸・通路幅・防災条件は未確認';
 
@@ -324,7 +324,9 @@ export function addPart(layout: Layout, pt: PartType, at?: At): Layout {
 
 /** 「−」ボタン用。その種別で最後に追加した1個を取り除く（グループ外を優先） */
 export function removeLastPart(layout: Layout, partTypeId: string): Layout {
-  const ofType = layout.items.filter((i) => i.partTypeId === partTypeId);
+  // ロックしたもの（Version 7.5）は、消さない（グループは、1 台でもロックしてあれば、まとまりごと）
+  const locked = lockedIds(layout);
+  const ofType = layout.items.filter((i) => i.partTypeId === partTypeId && !locked.has(i.id));
   if (ofType.length === 0) return layout;
   const loose = ofType.filter((i) => !i.groupId);
   const target = (loose.length > 0 ? loose : ofType).slice(-1)[0];
@@ -532,7 +534,8 @@ export function duplicateItems(layout: Layout, ids: string[], partTypes: PartTyp
     if (members.length > 0 && members.every((m) => set.has(m.id))) whole.set(g.id, genId());
   }
   const copies: PlacedItem[] = src.map((i) => {
-    const { groupId: _g, ...rest } = i;
+    // 複製は、ロックなしで始める（Version 7.5。置いたあと、すぐ動かせるように）
+    const { groupId: _g, lock: _l, ...rest } = i;
     const groupId = i.groupId ? whole.get(i.groupId) : undefined;
     return { ...rest, id: genId(), x: i.x + dx, y: i.y + dy, ...(groupId ? { groupId } : {}) };
   });
@@ -832,7 +835,9 @@ export function duplicateEnv(layout: Layout, id: string): { layout: Layout; id: 
   const src = layout.env.find((e) => e.id === id);
   if (!src) return { layout, id: null };
   const { dx, dy } = copyOffset(layout, boundsOf(src, src.angle));
-  const copy: EnvElement = { ...src, id: genId(), x: src.x + dx, y: src.y + dy };
+  // 複製は、ロックなしで始める（Version 7.5）
+  const { lock: _l, ...rest } = src;
+  const copy: EnvElement = { ...rest, id: genId(), x: src.x + dx, y: src.y + dy };
   return { layout: { ...layout, env: insertEnv(layout.env, copy) }, id: copy.id };
 }
 
@@ -1102,10 +1107,12 @@ export interface ZoneContents { itemIds: string[]; envIds: string[] }
  *   - 動線: 枠の中心が、区画の中にあるもの
  *   - 区画の中の、小さい区画（中心が中にあり、面積が小さいもの）と、その中身。同じ大きさ・大きい区画は、重なっていても、含めない（互いに引っぱり合わない）
  * 会場のもの（入口・柱など）は、区画の中にあっても、含めない（会場のものは、会場の位置にあるため）。
+ * ロックしたもの（Version 7.5）も、含めない（区画ごと動かしても、その場に残る。解除するまで、動かさない）。
  */
 export function zoneContents(layout: Layout, zoneId: string, partTypes: PartType[]): ZoneContents {
   const top = layout.env.find((e) => e.id === zoneId && e.kind === 'zone');
   if (!top) return { itemIds: [], envIds: [] };
+  const locked = lockedIds(layout);
   // グループの中心は、区画ごとに計算し直さない
   const groupCenter = new Map<string, { x: number; y: number }>();
   const centerOf = (i: PlacedItem) => {
@@ -1125,9 +1132,9 @@ export function zoneContents(layout: Layout, zoneId: string, partTypes: PartType
   const items = new Set<string>(), envs = new Set<string>();
   const collect = (z: EnvElement) => {
     const inside = (p: { x: number; y: number }) => pointInBox(p, z, z.angle);
-    for (const i of layout.items) if (inside(centerOf(i))) items.add(i.id);
+    for (const i of layout.items) if (!locked.has(i.id) && inside(centerOf(i))) items.add(i.id);
     for (const e of layout.env) {
-      if (zones.has(e.id) || !inside({ x: e.x + e.w / 2, y: e.y + e.h / 2 })) continue;
+      if (zones.has(e.id) || locked.has(e.id) || !inside({ x: e.x + e.w / 2, y: e.y + e.h / 2 })) continue;
       // 動線と、案件ごとのフリーパーツ（区画に添えた図形・文字・矢印）
       if (e.kind === 'flow' || (FREE.has(e.kind) && isEventEl(e))) envs.add(e.id);
       else if (e.kind === 'zone' && e.w * e.h < z.w * z.h) { zones.add(e.id); envs.add(e.id); collect(e); }
@@ -1173,6 +1180,126 @@ export function moveZoneWithContents(
     env: layout.env.map((e) => (e.id === zoneId || envs.has(e.id) ? { ...e, x: e.x + ddx, y: e.y + ddy } : e)),
     items: layout.items.map((i) => (items.has(i.id) ? { ...i, x: i.x + ddx, y: i.y + ddy } : i)),
   };
+}
+
+// ── 位置のロック・複数選択・整列（Version 7.5） ───────────────────
+// ロック: 図の上でなぞっても動かないようにする印（PlacedItem.lock・EnvElement.lock）。図（PDF・画像）・版・番号・個数・収支には、関係しない。
+// ロックを守るのは、編集画面（LayoutEditor）: ロックしたものを含む選択は、移動・大きさ・傾き・反転・削除を受けない。
+// ここでは、印の付け外しと、まとめて動かす・消す処理（区画の中身・個数の「−」）が、ロックしたものを巻き込まないことだけを決める。
+// 複数選択: 選べるのは、パーツ（備品）だけ。グループ（組み合わせ配置）は、まとまりごとに選ぶ。
+
+/** ロックしてあるものの ID。パーツは、グループの 1 台でもロックしてあれば、まとまりの全部。周辺環境は、その要素 */
+export function lockedIds(layout: Pick<Layout, 'items' | 'env'>): Set<string> {
+  const groups = new Set<string>();
+  for (const i of layout.items) if (i.lock && i.groupId) groups.add(i.groupId);
+  const out = new Set<string>();
+  for (const i of layout.items) if (i.lock || (i.groupId && groups.has(i.groupId))) out.add(i.id);
+  for (const e of layout.env) if (e.lock) out.add(e.id);
+  return out;
+}
+
+const withLock = <T extends { lock?: true }>(o: T, on: boolean): T => {
+  if (!!o.lock === on) return o;
+  const { lock: _l, ...rest } = o;
+  return (on ? { ...rest, lock: true } : rest) as T;
+};
+
+/** パーツのロックを、付ける・外す（何も変わらなければ、同じレイアウト） */
+export function setItemsLock(layout: Layout, ids: string[], on: boolean): Layout {
+  const set = new Set(ids);
+  if (!layout.items.some((i) => set.has(i.id) && !!i.lock !== on)) return layout;
+  return { ...layout, items: layout.items.map((i) => (set.has(i.id) ? withLock(i, on) : i)) };
+}
+
+/** 周辺環境のロックを、付ける・外す（何も変わらなければ、同じレイアウト） */
+export function setEnvLock(layout: Layout, id: string, on: boolean): Layout {
+  if (!layout.env.some((e) => e.id === id && !!e.lock !== on)) return layout;
+  return { ...layout, env: layout.env.map((e) => (e.id === id ? withLock(e, on) : e)) };
+}
+
+/**
+ * ロックの印だけが変わったか（図に出るものは、何も変わっていない）。そのときは、出力済みの版を、次の版に進めない
+ * （販促物の控えと同じ扱い。promo.ts の onlyPromoChanged）。中身で見比べる（共有データでは、保存のあとに、同じ内容の、別の入れ物になる）
+ */
+export function onlyLockChanged(a: Layout, b: Layout): boolean {
+  if (a.items.length !== b.items.length || a.env.length !== b.env.length) return false;
+  const bare = (l: Layout) => ({ ...l, items: l.items.map(({ lock: _l, ...r }) => r), env: l.env.map(({ lock: _l, ...r }) => r) });
+  return sameValue(bare(a), bare(b));
+}
+
+/** 選んだパーツの「まとまり」（グループは、選んだ分で 1 つ。グループ外は、1 台ずつ）。並びは、レイアウトでの並び順 */
+export function selUnits(layout: Layout, ids: string[]): PlacedItem[][] {
+  const set = new Set(ids);
+  const units: PlacedItem[][] = [];
+  const byGroup = new Map<string, PlacedItem[]>();
+  for (const i of layout.items) {
+    if (!set.has(i.id)) continue;
+    if (!i.groupId) { units.push([i]); continue; }
+    const g = byGroup.get(i.groupId);
+    if (g) g.push(i);
+    else { const u = [i]; byGroup.set(i.groupId, u); units.push(u); }
+  }
+  return units;
+}
+
+/**
+ * 複数選択: itemId のパーツ（グループなら、まとまりごと）を、選んでいる ids に足す。まとまりの全部が、もう選ばれていれば、外す。
+ * 並びは、選んだ順（足したものが、後ろ）。図に無いパーツなら、そのまま
+ */
+export function toggleSelected(layout: Layout, ids: string[], itemId: string): string[] {
+  const unit = dragSet(layout, itemId);
+  if (unit.length === 0) return ids;
+  const u = new Set(unit);
+  const has = unit.every((id) => ids.includes(id));
+  const rest = ids.filter((id) => !u.has(id));
+  return has ? rest : [...rest, ...unit];
+}
+
+export type AlignTo = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
+
+/** まとまりごとの移動量から、次のレイアウトを作る（0.1cm 単位。何も動かなければ、同じレイアウト） */
+function shiftUnits(layout: Layout, moves: Map<string, { dx: number; dy: number }>): Layout {
+  if (moves.size === 0) return layout;
+  return { ...layout, items: layout.items.map((i) => { const m = moves.get(i.id); return m ? { ...i, x: round1(i.x + m.dx), y: round1(i.y + m.dy) } : i; }) };
+}
+
+/**
+ * 選んだパーツを、そろえる（左・左右の中央・右・上・上下の中央・下）。基準は、選んだもの全体を囲む枠（どれも、図面の外には出ない）。
+ * グループは、形を保って、まとまりごと動かす。傾けたものは、傾けた形を囲む枠でそろえる。まとまりが 2 つ未満なら、何もしない
+ */
+export function alignItems(layout: Layout, ids: string[], to: AlignTo, partTypes: PartType[]): Layout {
+  const units = selUnits(layout, ids);
+  if (units.length < 2) return layout;
+  const all = bbox(units.flat(), partTypes);
+  const moves = new Map<string, { dx: number; dy: number }>();
+  for (const u of units) {
+    const b = bbox(u, partTypes);
+    const dx = round1(to === 'left' ? all.x - b.x : to === 'center' ? all.x + all.w / 2 - (b.x + b.w / 2) : to === 'right' ? all.x + all.w - (b.x + b.w) : 0);
+    const dy = round1(to === 'top' ? all.y - b.y : to === 'middle' ? all.y + all.h / 2 - (b.y + b.h / 2) : to === 'bottom' ? all.y + all.h - (b.y + b.h) : 0);
+    if (dx !== 0 || dy !== 0) for (const i of u) moves.set(i.id, { dx, dy });
+  }
+  return shiftUnits(layout, moves);
+}
+
+/**
+ * 選んだパーツを、等間隔に並べる（axis: x＝横・y＝縦）。両端のまとまりは動かさず、その間のまとまりを、すき間が同じになるように置く。
+ * 並び順は、いまの位置の順（中心で比べる）。まとまりが 3 つ未満なら、何もしない
+ */
+export function distributeItems(layout: Layout, ids: string[], axis: 'x' | 'y', partTypes: PartType[]): Layout {
+  const pos = (b: Box) => (axis === 'x' ? b.x : b.y), len = (b: Box) => (axis === 'x' ? b.w : b.h);
+  const units = selUnits(layout, ids).map((u) => ({ u, b: bbox(u, partTypes) }));
+  if (units.length < 3) return layout;
+  const sorted = [...units].sort((p, q) => pos(p.b) + len(p.b) / 2 - (pos(q.b) + len(q.b) / 2));
+  const first = sorted[0].b, last = sorted[sorted.length - 1].b;
+  const gap = (pos(last) + len(last) - pos(first) - sorted.reduce((sum, x) => sum + len(x.b), 0)) / (sorted.length - 1);
+  const moves = new Map<string, { dx: number; dy: number }>();
+  let at = pos(first) + len(first) + gap;
+  for (const x of sorted.slice(1, -1)) {
+    const d = round1(at - pos(x.b));
+    if (d !== 0) for (const i of x.u) moves.set(i.id, axis === 'x' ? { dx: d, dy: 0 } : { dx: 0, dy: d });
+    at += len(x.b) + gap;
+  }
+  return shiftUnits(layout, moves);
 }
 
 // ── 会場図（背景に敷く画像）の置き方（Version 6.5） ─────────────────
