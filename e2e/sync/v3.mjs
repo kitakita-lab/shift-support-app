@@ -2347,4 +2347,58 @@ add('F20', '共有データでも、会場の基本レイアウトを登録で�
   eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
 }, V3);
 
+add('F21', '共有データでも、新しいアイテムを登録できる（Version 7.4）。レイアウトの「＋ 新しいアイテム」で登録したパーツは、形・色・絵・設置区分などの項目ごと、共有のパーツに入り、ほかの端末の図・「＋ 備品」の並びにも出る。ほかの端末が、同じアイテムを置いても、どちらも残る。「最背面へ」で決めた重なり順は、案件の図に保存され、ほかの端末の図にも出る。読み込み直しても、残る（パーツを、送り直さない）', async ({ device: mk }) => {
+  const { A, B, a, b, p0 } = await bothOnLayout(mk);
+  const t = (page, id) => page.locator(`[data-testid="${id}"]`);
+  const partOf = async (name) => (await server('v3')).partTypes.find((x) => x.name === name);
+  const projectOf = async () => (await server('v3')).projects.find((p) => p.id === p0.id);
+  const trees = (p, id) => p.layout.items.filter((i) => i.partTypeId === id);
+  const icons = (page) => page.locator('.pv svg.layout-svg g[data-icon="tree"]').count();
+  const n0 = (await server('v3')).partTypes.length;
+  // A: 「＋ 新しいアイテム」→ 候補「クリスマスツリー」→ 登録して、図に置く
+  await t(a, 'quick-part-new').click();
+  await t(a, 'item-preset').filter({ hasText: 'クリスマスツリー' }).click();
+  await t(a, 'item-submit').click();
+  const tree = await until(() => partOf('クリスマスツリー'), (x) => !!x, 20000);
+  eq([tree.shortName, tree.shape, tree.tone, tree.icon, tree.heightCm, tree.widthCm, tree.unitCost, tree.stockQty], ['ツリー', 'ellipse', 'green', 'tree', 180, 100, 0, 0], 'サーバーのパーツの行（形・色・絵・高さ。単価 0 円）');
+  eq((await server('v3')).partTypes.length, n0 + 1, 'サーバーのパーツは、1 行だけ増える');
+  const p1 = await until(projectOf, (p) => trees(p, tree.id).length === 1, 20000);
+  const mine = trees(p1, tree.id)[0];
+  await saved(a);
+  // B: 図に、A が置いたもの（絵つき）が出る。「＋ 備品」の並びから、B も 1 個置く → どちらも残る
+  eq(await until(() => icons(b), (n) => n === 1, 20000), 1, 'B の図に、A が置いたもの（絵つき）が出る');
+  await t(b, `quick-part-${tree.id}`).click();
+  await until(projectOf, (p) => trees(p, tree.id).length === 2, 20000);
+  await saved(b);
+  eq(await until(() => icons(a), (n) => n === 2, 20000), 2, 'A の図に、B が置いたものも出る（A が置いたものは、消えない）');
+  // A: 自分が置いたものを選んで、「最背面へ」→ 案件の図に、重なり順が保存される。B の図でも、テーブルより奥に描く
+  await a.locator('svg.layout-svg').evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  // B が置いたもの（同じ大きさ）が、近くに重なっていることがある。自分が置いたものだけが見えている点を探して、押す
+  const other = trees(await projectOf(), tree.id).find((i) => i.id !== mine.id);
+  const free = [[8, 50], [92, 50], [50, 8], [50, 92]].map(([dx, dy]) => [mine.x + dx, mine.y + dy]).find(([x, y]) => !(x >= other.x && x <= other.x + 100 && y >= other.y && y <= other.y + 100));
+  ok(!!free, `前提: A が置いたものの、押せる所がある（A ${mine.x},${mine.y}／B ${other.x},${other.y}）`);
+  const q = await a.evaluate(([x, y]) => { const s = document.querySelector('svg.layout-svg'); const m = new DOMPoint(x, y).matrixTransform(s.getScreenCTM()); return { x: m.x, y: m.y }; }, free);
+  await a.mouse.click(q.x, q.y);
+  await until(() => a.locator('.panel--sel').innerText(), (x) => x.includes('クリスマスツリー'), 8000);
+  await t(a, 'item-back').click();
+  const p3 = await until(projectOf, (p) => (p.layout.items.find((i) => i.id === mine.id)?.z ?? 0) < 0, 20000);
+  eq(p3.layout.items.map((i) => i.id), (await projectOf()).layout.items.map((i) => i.id), '重なり順を変えても、パーツの並びは、変わらない');
+  await saved(a);
+  const backOnB = () => b.evaluate(() => {
+    const svg = document.querySelector('.pv svg.layout-svg');
+    const first = svg.querySelector('g[data-icon="tree"]'), tables = [...svg.querySelectorAll('rect[fill="#e8c49c"]')];
+    return !!first && tables.length > 0 && tables.every((r) => !!(first.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING));
+  });
+  eq(await until(backOnB, (x) => x === true, 20000), true, 'B の図でも、「最背面へ」にしたものは、テーブルより奥に描く');
+  // A: 読み込み直しても、残る（パーツの行は、送り直さない）
+  const a2 = await reopen(A);
+  await tab(a2, 'パーツ');
+  const row = await until(() => a2.locator('[data-c="name"]').evaluateAll((els) => els.findIndex((el) => el.value === 'クリスマスツリー')), (i) => i >= 0, 20000);
+  const cell = (key) => a2.locator('.grid').first().locator('tbody tr').nth(row).locator(`[data-c="${key}"]`);
+  eq([await cell('shape').inputValue(), await cell('tone').inputValue(), await cell('icon').inputValue(), await cell('heightCm').inputValue()], ['ellipse', 'green', 'tree', '180'], '読み込み直したあとの「パーツ」の行');
+  same(await partOf('クリスマスツリー'), tree, '読み込み直しても、サーバーのパーツの行は、そのまま（送り直さない）');
+  eq([...(await notices(a2)), ...(await notices(b))].filter((x) => x.includes('反映していません') || x.includes('保存できません')), [], 'どちらの端末にも、保存できなかった旨の知らせは出ない');
+  eq([...A.errors, ...B.errors], [], 'ブラウザのエラーが無いこと');
+}, V3);
+
 await runFile('Version 3 で追加した確認項目', stopLegacyApp);

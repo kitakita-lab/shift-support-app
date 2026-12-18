@@ -610,7 +610,7 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .itemform__grid label.itemform__wide { grid-column: span 2; }
 .itemform__grid label.itemform__check { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 8px; min-height: 30px; font-weight: 400; color: inherit; font-size: 13px; }
 .itemform__grid label.itemform__check input { flex: 0 0 auto; width: 18px; height: 18px; }
-.itemform__more { margin-top: 8px; padding: 0 2px; min-height: 30px; border: 0; background: none; color: var(--accent); text-align: left; font-size: 12px; }
+.itemform__more { display: block; max-width: 100%; margin-top: 8px; padding: 2px; min-height: 30px; height: auto; border: 0; background: none; color: var(--accent); text-align: left; font-size: 12px; line-height: 1.4; white-space: normal; }
 .itemform__error { margin-top: 8px; padding: 6px 10px; border: 1px solid #f1b8b2; border-radius: 6px; background: #fdecea; color: #a1251b; font-size: 13px; }
 .itemform__btns { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .itemform__note { flex: 1 1 180px; min-width: 0; font-size: 11px; color: var(--sub); }
