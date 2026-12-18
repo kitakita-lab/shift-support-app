@@ -19,20 +19,23 @@
 // 版 3（Version 6.6）: フリーパーツ（図形・線・矢印・テキスト・画像）と、その画像、パーツ 1 台だけの寸法、文字の向き・大きさ、
 //   図に出す項目（体裁の show）、PDF の用紙の向きを足した。考え方は、版 2 と同じ（使っていないファイルは、前の版のまま書く）。
 //   画像は、案件のレイアウトのファイルにだけ入れる（会場の雛形には、入らない。画像は、案件に持つため）。
+// 版 4（Version 7.4）: パーツの形（円・楕円）・色・絵・設置区分（parts の shape・tone・icon・mount）と、パーツの重なり順（items の z）を足した。
+//   考え方は、これまでと同じ（使っていないファイルは、前の版のまま書く）。手配元・電源・高さ・メモ（控え）は、名称・単価と同じく、入れない。
 import {
-  Dir, EnvElement, EnvKind, FactBasis, Finish, Layout, LayoutBg, LayoutGroup, PaperDir, PartCategory, PartImage, PartType, PlacedItem, Rot, SeatRole, Tone,
-  Venue, VenueFact, VenueMap,
+  Dir, EnvElement, EnvKind, FactBasis, Finish, Layout, LayoutBg, LayoutGroup, PaperDir, PartCategory, PartIcon, PartImage, PartMount, PartShape, PartType, PlacedItem, Rot,
+  SeatRole, Tone, Venue, VenueFact, VenueMap,
 } from '../types';
 import { IMG_TOTAL_MAX, cleanFileName, digest, imageId, isImageSrc, isMapSrc, makeMap } from './figure';
 import {
   DEFAULT_CAPTION, defaultFinish, envTurn, finishAfterSwap, hydrateBg, hydrateFinish, isEventEl, isFreeKind, normAngle, textSizeOf, venueEnv,
 } from './layout';
 import { looseVenueKey } from './report';
+import { partLook } from './special';
 import { genId } from './util';
 
 export const LAYOUT_FILE_FORMAT = 'kkl-layout-file';
 /** 読み込める、いちばん新しい版 */
-export const LAYOUT_FILE_VERSION = 3;
+export const LAYOUT_FILE_VERSION = 4;
 export type LayoutFileKind = 'venue-template' | 'layout';
 
 export interface LayoutFileEnv {
@@ -54,6 +57,8 @@ export interface LayoutFilePart {
   /** 図に出る性質だけ。パーツマスタの名称（内部の名前）は入れない */
   shortName: string; category: PartCategory; widthCm: number; depthCm: number; numbered: boolean;
   seatRole?: SeatRole;
+  /** 形（円・楕円）・色・絵・設置区分（卓上・吊り下げ）。パーツマスタで決めたものだけ。版 4 */
+  shape?: PartShape; tone?: Tone; icon?: PartIcon; mount?: PartMount;
   /**
    * 同じデータの中で、元と同じパーツに戻すための照合用の値（パーツの内部 ID の要約値。元の ID には戻せない）。
    * 図に出る性質が同じパーツが 2 つあるとき（例: 自社のテーブルと、同じ寸法のレンタルのテーブル）に、取り違えないために使う。
@@ -67,6 +72,8 @@ export interface LayoutFileItem {
   angle?: number;
   /** この 1 台だけの寸法（90° 回す前の、幅・奥行）・文字の向き・文字の大きさ。版 3 */
   w?: number; h?: number; textAngle?: number; textSize?: number;
+  /** 重なり順（「最前面へ・最背面へ」で決めたものだけ）。版 4 */
+  z?: number;
 }
 /** レイアウトに置く画像（フリーパーツ）。版 3 */
 export interface LayoutFileImage { src: string; w: number; h: number }
@@ -161,16 +168,21 @@ const mapOut = (map: VenueMap | undefined, bg: LayoutBg | undefined): { bg?: Lay
 };
 /**
  * ファイルの版。そのファイルを、欠けずに読める、いちばん古い版にする（前の版のアプリでも、読み込めるものは、読み込めるように）:
+ * パーツの形・色・絵・設置区分・重なり順を使っていれば、版 4。
  * フリーパーツ・新しい色・1 台だけの寸法・文字の向きと大きさ・図に出す項目・用紙の向き・画像を使っていれば、版 3。
  * 傾き・会場図を使っていれば、版 2。どれも使っていなければ、版 1
  */
-const versionOf = (layout: LayoutFile['layout'], map: LayoutFileMap | undefined, images?: Record<string, LayoutFileImage>): number => {
+const versionOf = (layout: LayoutFile['layout'], map: LayoutFileMap | undefined, images?: Record<string, LayoutFileImage>, parts: LayoutFilePart[] = []): number => {
+  if (parts.some((p) => p.shape || p.tone || p.icon || p.mount) || layout.items.some((i) => i.z !== undefined)) return 4;
   const v3 = !!images || !!layout.paper || !!layout.finish?.show
     || layout.env.some((e) => isFreeKind(e.kind) || (e.tone !== undefined && !OLD_TONES.includes(e.tone)))
     || layout.items.some((i) => i.w !== undefined || i.h !== undefined || i.textAngle !== undefined || i.textSize !== undefined);
   if (v3) return 3;
   return map || layout.bg || layout.env.some((e) => e.angle) || layout.items.some((i) => i.angle) ? 2 : 1;
 };
+/** 重なり順として、書ける値か（整数。読めないものは、書かない＝設置区分に従う） */
+const zOf = (v: unknown): number | undefined =>
+  (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= LIMIT.items ? Math.round(v) : undefined);
 const factOut = (f: VenueFact): LayoutFileFact => ({ label: f.label, value: f.value, basis: f.basis, source: f.source, checkedAt: f.checkedAt });
 /** パーツ 1 台だけの寸法として、書ける値か（0.1cm 単位。読めないものは、書かない＝パーツの寸法に従う） */
 const sizeOf = (v: unknown): number | undefined =>
@@ -214,6 +226,7 @@ export function buildLayoutFile(venueName: string, layout: Layout, partTypes: Pa
     parts.push({
       key, shortName: pt.shortName, category: pt.category, widthCm: pt.widthCm, depthCm: pt.depthCm, numbered: pt.numbered,
       ...(pt.category === 'chair' ? { seatRole: pt.seatRole ?? 'work' } : {}),
+      ...partLook(pt),
       ref: partRef(pt.id),
     });
   }
@@ -226,6 +239,7 @@ export function buildLayoutFile(venueName: string, layout: Layout, partTypes: Pa
     ...(sizeOf(i.w) !== undefined ? { w: sizeOf(i.w) } : {}),
     ...(sizeOf(i.h) !== undefined ? { h: sizeOf(i.h) } : {}),
     ...textOut(i),
+    ...(zOf(i.z) !== undefined ? { z: zOf(i.z) } : {}),
   }));
   const usedGroups = new Set(items.map((i) => i.group).filter(Boolean));
   const m = mapOut(layout.bg ? map : undefined, layout.bg);
@@ -249,7 +263,7 @@ export function buildLayoutFile(venueName: string, layout: Layout, partTypes: Pa
   };
   const withImages = imgKey.size > 0 ? fileImages : undefined;
   return {
-    format: LAYOUT_FILE_FORMAT, version: versionOf(out, m.map, withImages), kind: 'layout', name: venueName,
+    format: LAYOUT_FILE_FORMAT, version: versionOf(out, m.map, withImages, parts), kind: 'layout', name: venueName,
     layout: out,
     parts,
     facts: [],
@@ -323,6 +337,8 @@ export function parseLayoutFile(text: string): ParseResult {
         widthCm: num(o.widthCm, `${what}の幅`, 1, LIMIT.part), depthCm: num(o.depthCm, `${what}の奥行`, 1, LIMIT.part),
         numbered: o.numbered === true,
         ...(category === 'chair' ? { seatRole: o.seatRole === 'other' ? 'other' as const : 'work' as const } : {}),
+        // 形・色・絵・設置区分（版 4）。このアプリの知らない値（新しい版で足したもの）は、無いものとして読む（図は、区分の形・色で出る）
+        ...partLook(o as Pick<PartType, 'shape' | 'tone' | 'icon' | 'mount'>),
         ...(o.ref ? { ref: str(o.ref, `${what}の照合用の値`, 40) } : {}),
       };
     });
@@ -407,6 +423,7 @@ export function parseLayoutFile(text: string): ParseResult {
         ...(o.w !== undefined && o.w !== null ? { w: Math.round(num(o.w, `${what}の幅`, 1, LIMIT.part) * 10) / 10 } : {}),
         ...(o.h !== undefined && o.h !== null ? { h: Math.round(num(o.h, `${what}の奥行`, 1, LIMIT.part) * 10) / 10 } : {}),
         ...textIn(o, what),
+        ...(o.z !== undefined && o.z !== null ? { z: Math.round(num(o.z, `${what}の重なり順`, -LIMIT.items, LIMIT.items)) } : {}),
       };
     });
     const facts: LayoutFileFact[] = arr(raw.facts, '会場情報', LIMIT.facts).map((f, i) => {
@@ -516,8 +533,11 @@ export function mergeFacts(current: VenueFact[], incoming: VenueFact[]): VenueFa
  * 別々のパーツに対応づければ（planLayoutImport）、取り込んだ図は、書き出した図と同じになる。
  */
 function samePart(pt: PartType, p: LayoutFilePart): boolean {
+  const a = partLook(pt), b = partLook(p);
   return pt.shortName === p.shortName && pt.category === p.category && pt.widthCm === p.widthCm && pt.depthCm === p.depthCm
-    && pt.numbered === p.numbered && (p.category !== 'chair' || (pt.seatRole ?? 'work') === (p.seatRole ?? 'work'));
+    && pt.numbered === p.numbered && (p.category !== 'chair' || (pt.seatRole ?? 'work') === (p.seatRole ?? 'work'))
+    // 形・色・絵・設置区分（Version 7.4）も、図に出る性質（決めていないものどうしは、これまでと同じ）
+    && a.shape === b.shape && a.tone === b.tone && a.icon === b.icon && a.mount === b.mount;
 }
 
 const CATEGORY_NAME: Record<PartCategory, string> = {
@@ -577,6 +597,7 @@ export function planLayoutImport(file: LayoutFile, partTypes: PartType[], withBg
       id: genId(), name, shortName: p.shortName, category: p.category, widthCm: p.widthCm, depthCm: p.depthCm,
       numbered: p.numbered, unitCost: 0, costUnit: 'event', stockQty: 0,
       ...(p.category === 'chair' ? { seatRole: p.seatRole ?? 'work' } : {}),
+      ...partLook(p),
     };
     newParts.push(pt);
     take(p, pt);
@@ -597,6 +618,7 @@ export function planLayoutImport(file: LayoutFile, partTypes: PartType[], withBg
       ...(i.h !== undefined && i.h !== pt?.depthCm ? { h: i.h } : {}),
       ...(i.textAngle ? { textAngle: i.textAngle } : {}),
       ...(i.textSize !== undefined ? { textSize: i.textSize } : {}),
+      ...(i.z !== undefined ? { z: i.z } : {}),
     };
   });
   const alive = new Set(items.map((i) => i.groupId).filter(Boolean));

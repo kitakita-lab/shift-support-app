@@ -221,6 +221,46 @@ export function itemBounds(item: PlacedItem, pt: PartType | undefined): Box {
   return boundsOf({ x: item.x, y: item.y, ...itemSize(item, pt) }, item.angle);
 }
 
+// ── パーツの重なり順（Version 7.4） ─────────────────────────────────────
+// パーツは、並び順（後ろのものが、手前）で描く。卓上・吊り下げのもの（パーツマスタの設置区分）は、床置きのものより手前に描く。
+// 「最前面へ・最背面へ」で決めたもの（item.z）は、その値で描く。番号（T1・T2…）は、並び順のまま（重なり順を変えても、番号は変わらない）。
+
+/** 設置区分ごとの、もとの重なり順（床置き 0・卓上 1・吊り下げ 2） */
+export const mountLayer = (pt: Pick<PartType, 'mount'> | undefined): number => (pt?.mount === 'hang' ? 2 : pt?.mount === 'table' ? 1 : 0);
+/** パーツ 1 個の重なり順（大きいものが、手前） */
+export function itemZ(item: Pick<PlacedItem, 'z'>, pt: Pick<PartType, 'mount'> | undefined): number {
+  return typeof item.z === 'number' && Number.isFinite(item.z) ? item.z : mountLayer(pt);
+}
+/**
+ * 描く順（奥から手前）に並べたパーツ。重なり順が同じものは、並び順のまま。
+ * 重なり順を決めたもの・卓上や吊り下げのものが無い図では、並び順そのまま（同じ配列を返す＝これまでと同じ図）
+ */
+export function drawOrder(items: PlacedItem[], partTypes: PartType[]): PlacedItem[] {
+  const z = items.map((i) => itemZ(i, partTypes.find((t) => t.id === i.partTypeId)));
+  if (z.every((v, i) => i === 0 || z[i - 1] <= v)) return items;
+  return items.map((it, i) => ({ it, z: z[i], i })).sort((a, b) => a.z - b.z || a.i - b.i).map((x) => x.it);
+}
+/**
+ * パーツの重なり順を変える: いちばん手前（front）・いちばん奥（back）。すでに、そうなっていれば、何も変えない（同じレイアウトを返す）。
+ * グループを選んでいるときは、ids に、選んでいるものの全部を渡す（その中での順は、保つ）
+ */
+export function orderItems(layout: Layout, ids: string[], to: 'front' | 'back', partTypes: PartType[]): Layout {
+  const set = new Set(ids);
+  const ptOf = (i: PlacedItem) => partTypes.find((t) => t.id === i.partTypeId);
+  const mine = layout.items.filter((i) => set.has(i.id));
+  const rest = layout.items.filter((i) => !set.has(i.id));
+  if (mine.length === 0 || rest.length === 0) return layout;
+  // すでに、いちばん手前（奥）に、まとまって描かれていれば、何もしない
+  const order = drawOrder(layout.items, partTypes);
+  const edge = to === 'front' ? order.slice(-mine.length) : order.slice(0, mine.length);
+  if (edge.every((i) => set.has(i.id))) return layout;
+  const zs = rest.map((i) => itemZ(i, ptOf(i)));
+  // 選んでいるものの中での順は、保つ（グループの中の、卓上のものが、テーブルの下に回らないように）: いまの重なり順の低いものから、段を付ける
+  const levels = [...new Set(mine.map((i) => itemZ(i, ptOf(i))))].sort((a, b) => a - b);
+  const from = to === 'front' ? Math.max(...zs) + 1 : Math.min(...zs) - levels.length;
+  return { ...layout, items: layout.items.map((i) => (set.has(i.id) ? { ...i, z: from + levels.indexOf(itemZ(i, ptOf(i))) } : i)) };
+}
+
 function booth(layout: Layout): EnvElement | undefined {
   return layout.env.find((e) => e.kind === 'booth');
 }
@@ -1495,7 +1535,7 @@ export function noteLines(notes: string): string[] {
   return notes.split('\n').map((s) => s.trim()).filter(Boolean);
 }
 
-/** 重なっているパーツの組（警告用）。同一グループ内（L字の継ぎ目など）は対象外。5cm 以下の重なりは許容 */
+/** 重なっているパーツの組（警告用）。同一グループ内（L字の継ぎ目など）・卓上や吊り下げのものは対象外。5cm 以下の重なりは許容 */
 export function findOverlaps(layout: Layout, partTypes: PartType[]): [PlacedItem, PlacedItem][] {
   const out: [PlacedItem, PlacedItem][] = [];
   const rs = layout.items.map((i) => ({ i, pt: partTypes.find((t) => t.id === i.partTypeId) }))
@@ -1504,6 +1544,8 @@ export function findOverlaps(layout: Layout, partTypes: PartType[]): [PlacedItem
     for (let b = a + 1; b < rs.length; b++) {
       const A = rs[a], B = rs[b];
       if (A.i.groupId && A.i.groupId === B.i.groupId) continue;
+      // 卓上・吊り下げのもの（Version 7.4）は、床置きのものの上に置く（重なりに、数えない）
+      if (mountLayer(A.pt) > 0 || mountLayer(B.pt) > 0) continue;
       // どちらかを傾けてあるときは、傾けた形どうしで見る（囲む枠で見ると、斜めに並べただけで、重なりと数えてしまう）
       if (normAngle(A.i.angle) !== 0 || normAngle(B.i.angle) !== 0) {
         if (turnedOverlap({ x: A.i.x, y: A.i.y, w: A.w, h: A.h }, A.i.angle, { x: B.i.x, y: B.i.y, w: B.w, h: B.h }, B.i.angle) > 5) out.push([A.i, B.i]);

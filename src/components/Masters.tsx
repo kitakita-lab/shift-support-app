@@ -7,6 +7,7 @@ import { FACT_BASES, FACT_BASIS_LABEL, mergeFacts } from '../domain/layoutFile';
 import { registeredElsewhere, venueKey, venueKeys } from '../domain/report';
 import { looseVenueKey } from '../domain/reportImport';
 import { newVenue } from '../domain/seed';
+import { PART_CATEGORIES, PART_ICONS, PART_MOUNTS, PART_SIZE_MAX, PART_TONES, isPartIcon, isPartMount, isPartTone } from '../domain/special';
 import { genId, yen } from '../domain/util';
 import { AppData, Composite, CompositeMember, Content, FactBasis, Material, PartType, Staff, Venue, VenueFact } from '../types';
 import Grid, { Col, n0 } from './Grid';
@@ -295,10 +296,13 @@ export function ContentMaster({ data, setMaster }: Props) {
   );
 }
 
-const CATEGORIES: { value: PartType['category']; label: string }[] = [
-  { value: 'table', label: 'テーブル' }, { value: 'chair', label: '椅子' }, { value: 'banner', label: 'バナー' },
-  { value: 'pop', label: 'POP' }, { value: 'display', label: '展示' }, { value: 'partition', label: '区画' }, { value: 'other', label: 'その他' },
-];
+const CATEGORIES = PART_CATEGORIES;
+
+/** パーツの任意の項目を、入れる・外す（外すときは、項目そのものを持たない＝決めていないパーツの形を、これまでと同じに保つ） */
+function opt<K extends keyof PartType>(p: PartType, key: K, value: PartType[K] | undefined): PartType {
+  const { [key]: _old, ...rest } = p;
+  return (value === undefined ? rest : { ...rest, [key]: value }) as PartType;
+}
 
 export function PartMaster({ data, setMaster }: Props) {
   const [sel, setSel] = useState<string | null>(null);
@@ -320,6 +324,20 @@ export function PartMaster({ data, setMaster }: Props) {
     { key: 'unitCost', title: '単価(円)', width: 90, type: 'number', get: (p) => p.unitCost, set: (p, v) => ({ ...p, unitCost: n0(v) }) },
     { key: 'costUnit', title: '単価の単位', width: 100, type: 'select', options: [{ value: 'event', label: '1案件' }, { value: 'day', label: '1日' }], get: (p) => p.costUnit, set: (p, v) => ({ ...p, costUnit: v === 'day' ? 'day' : 'event' }) },
     { key: 'stockQty', title: '保有数(0=管理なし)', width: 130, type: 'number', get: (p) => p.stockQty, set: (p, v) => ({ ...p, stockQty: n0(v) }) },
+    // ── 以下は Version 7.4（特殊什器・装飾など。どれも任意。決めていないパーツは、これまでどおり、区分の形・色で出る） ──
+    { key: 'shape', title: '形', width: 96, type: 'select', options: [{ value: '', label: '四角形' }, { value: 'ellipse', label: '円・楕円' }], get: (p) => p.shape ?? '', set: (p, v) => opt(p, 'shape', v === 'ellipse' ? 'ellipse' : undefined) },
+    { key: 'tone', title: '色', width: 96, type: 'select', options: [{ value: '', label: '区分の色' }, ...PART_TONES], get: (p) => p.tone ?? '', set: (p, v) => opt(p, 'tone', isPartTone(v) ? v : undefined) },
+    { key: 'icon', title: '絵', width: 120, type: 'select', options: [{ value: '', label: 'なし' }, ...PART_ICONS.map((i) => ({ value: i.key, label: i.label }))], get: (p) => p.icon ?? '', set: (p, v) => opt(p, 'icon', isPartIcon(v) ? v : undefined) },
+    { key: 'mount', title: '設置区分', width: 96, type: 'select', options: PART_MOUNTS, get: (p) => p.mount ?? '', set: (p, v) => opt(p, 'mount', isPartMount(v) ? v : undefined) },
+    {
+      key: 'heightCm', title: '高さ(cm)', width: 80, type: 'number', get: (p) => p.heightCm ?? '',
+      // 空欄・0 は、未入力に戻す。上限を超える値は、上限に丸める（黙って消さない）
+      set: (p, v) => { const h = n0(v); return opt(p, 'heightCm', Number.isFinite(h) && h > 0 ? Math.min(h, PART_SIZE_MAX) : undefined); },
+    },
+    { key: 'power', title: '電源', width: 76, type: 'select', options: [{ value: '', label: '—' }, { value: '1', label: '要る' }], get: (p) => (p.power ? '1' : ''), set: (p, v) => opt(p, 'power', v === '1' ? true : undefined) },
+    { key: 'source', title: '手配元', width: 120, get: (p) => p.source ?? '', set: (p, v) => opt(p, 'source', v.trim() ? v : undefined) },
+    { key: 'noTally', title: '備品の集計', width: 100, type: 'select', options: [{ value: '', label: '入れる' }, { value: '1', label: '入れない' }], get: (p) => (p.noTally ? '1' : ''), set: (p, v) => opt(p, 'noTally', v === '1' ? true : undefined) },
+    { key: 'memo', title: '設置メモ', width: 200, get: (p) => p.memo ?? '', set: (p, v) => opt(p, 'memo', v.trim() ? v : undefined) },
   ];
   // 使っている箇所: 案件の図と、会場の基本レイアウト（Version 7.3。基本レイアウトだけが使うパーツを、警告なしで消さないように）
   const used = (id: string) => data.projects.reduce((n, p) => n + p.layout.items.filter((i) => i.partTypeId === id).length, 0)
@@ -335,7 +353,7 @@ export function PartMaster({ data, setMaster }: Props) {
     setMaster('composites', data.composites.map((c) => (c.id === sel ? { ...c, members: rows.map(({ _i, ...m }) => m) } : c)));
   return (
     <section>
-      <h2>定型パーツ<small>サイズが決まった部品。レイアウトの ［−］［＋］ で増減でき、個数×単価が試算の「備品費」に入ります。区分が「椅子」のものは、役割（制作席／その他）を選べます</small></h2>
+      <h2>定型パーツ<small>サイズが決まった部品。レイアウトの ［−］［＋］ で増減でき、個数×単価が試算の「備品費」に入ります。区分が「椅子」のものは、役割（制作席／その他）を選べます。形・色・絵・設置区分は、図の上の見た目（装飾・特殊什器など。レイアウトの編集画面の「＋ 新しいアイテム」からも登録できます）。高さ・電源・手配元・設置メモは、控えです（図・試算には出ません）</small></h2>
       <Grid
         rows={data.partTypes} cols={cols} rowKey={(p) => p.id} deletable
         onChange={(rows) => { if (confirmRemoval(data.partTypes, rows, used, 'パーツ', '案件・会場の基本レイアウト')) setMaster('partTypes', rows); }}

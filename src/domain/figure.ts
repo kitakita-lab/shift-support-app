@@ -11,8 +11,9 @@
 //
 // 会場図（背景の画像。Version 6.5）: 出力に入れる会場図は、モデルに入れる（画像の要約値と、置き方）。画像そのものは、モデルにも指紋にも入れない
 // （描くときに、要約値の合う画像を、別に受け取る）。出力に入れない会場図（画面にだけ出す）は、編集用の表示なので、モデルに入れない。
-import { DimensionStatus, Dir, EnvElement, EnvKind, Finish, FinishPart, Layout, LayoutBg, PartCategory, PartImage, PartType, SeatRole, Tone, VenueMap } from '../types';
-import { GroupLabel, buildLabels, envAngle, isFreeKind, itemSize, layoutTitle, matchBg, nextVersion, normAngle, noteLines, shows, textSizeOf } from './layout';
+import { DimensionStatus, Dir, EnvElement, EnvKind, Finish, FinishPart, Layout, LayoutBg, PartCategory, PartIcon, PartImage, PartShape, PartType, SeatRole, Tone, VenueMap } from '../types';
+import { GroupLabel, buildLabels, drawOrder, envAngle, isFreeKind, itemSize, layoutTitle, matchBg, nextVersion, normAngle, noteLines, shows, textSizeOf } from './layout';
+import { partLook } from './special';
 import { compactDate, periodText } from './util';
 
 export interface FigureEnv {
@@ -57,6 +58,11 @@ export interface FigureItem {
   textAngle?: number;
   /** 文字の大きさ（決めてあるものだけ） */
   textSize?: number;
+  // ── 以下は Version 7.4（パーツマスタで決めたものだけに入る。決めていないパーツの形・指紋は、これまでと同じ） ──
+  /** 形（円・楕円）・色・絵 */
+  shape?: PartShape;
+  tone?: Tone;
+  icon?: PartIcon;
 }
 
 /** 会場図（背景）の、図に出る形。画像は、要約値（image）で指す */
@@ -286,23 +292,28 @@ export function figureBg(bg: LayoutBg | undefined, map: { id: string; w: number;
 export function figureModel(layout: Layout, partTypes: PartType[], ctx: FigureContext): FigureModel {
   const labels = buildLabels(layout, partTypes);
   const env = layout.env.map(envOf);
-  const items: FigureItem[] = layout.items.map((it) => {
+  // 描く順（奥から手前。Version 7.4）: 卓上・吊り下げのもの・重なり順を決めたものが無ければ、並び順そのまま（これまでと同じ）
+  const items: FigureItem[] = drawOrder(layout.items, partTypes).map((it) => {
     const pt = partTypes.find((t) => t.id === it.partTypeId);
     const s = itemSize(it, pt);
     const category = pt?.category ?? 'other';
     const label = labels.items.get(it.id) ?? '';
+    const { shape, tone, icon } = partLook(pt);
     const angle = normAngle(it.angle);
     const ta = normAngle(it.textAngle, 360), ts = textSizeOf(it.textSize);
     return {
       id: it.id, x: it.x, y: it.y, w: s.w, h: s.h, category,
       role: pt && category === 'chair' ? (pt.seatRole ?? 'work') : null,
       known: !!pt,
-      // POP は表示名を枠の上に 1 行で描く（改行は空白でつなぐ）。描かれる形にそろえておく（改行の有無だけで版が上がらないように）
-      label: category === 'pop' ? label.replace(/\n/g, ' ') : label,
+      // POP は表示名を枠の上に、絵のあるパーツは枠の下に、1 行で描く（改行は空白でつなぐ）。描かれる形にそろえておく（改行の有無だけで版が上がらないように）
+      label: category === 'pop' || icon ? label.replace(/\n/g, ' ') : label,
       ...(angle !== 0 ? { angle } : {}),
       // 文字の向き・大きさ（Version 6.6）。文字のあるパーツだけ。傾けたパーツは、向きを決めていなくても入れる（0＝横書き。FigureItem の説明）
       ...(label !== '' && (ta !== 0 || angle !== 0) ? { textAngle: ta } : {}),
       ...(label !== '' && ts !== undefined ? { textSize: ts } : {}),
+      ...(shape ? { shape } : {}),
+      ...(tone ? { tone } : {}),
+      ...(icon ? { icon } : {}),
     };
   });
   const bg = layout.bg?.noPrint ? undefined : figureBg(layout.bg, ctx.map);

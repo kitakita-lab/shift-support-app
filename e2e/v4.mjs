@@ -5329,6 +5329,238 @@ add('K5', '基本レイアウト（図に置いた画像が多い）のある会
   ok(bytes < 900000, `会場図と基本レイアウトを合わせた、会場 1 件の大きさ（${bytes} バイト）`);
 });
 
+// ── 特殊什器・追加アイテム（Version 7.4） ────────────────────────
+// 新しいアイテムは、パーツマスタの 1 行。レイアウトの編集画面から登録して、そのまま置く。形・色・絵は、図にも、出力にも出る
+const partNamed = (d, name) => d.partTypes.find((t) => t.name === name);
+const TABLE_RECT = 'rect[fill="#e8c49c"]';
+/** 図の中で、a が、b（複数）より、手前に描かれているか（'front'＝どれよりも後に描く・'back'＝どれよりも先に描く） */
+const drawnAgainst = (page, a, b) => page.evaluate(([a, b]) => {
+  const svg = document.querySelector('.pv svg.layout-svg');
+  const x = svg.querySelector(a), ys = [...svg.querySelectorAll(b)];
+  if (!x || ys.length === 0) return 'none';
+  const after = ys.filter((y) => y.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING).length;
+  return after === ys.length ? 'front' : after === 0 ? 'back' : 'between';
+}, [a, b]);
+/** 登録の欄を開く（「＋ 備品」の並びの最後） */
+async function openItemForm(page, tap) {
+  await tap(page, tid(page, 'quick-part-new'));
+  await tid(page, 'item-form').waitFor();
+}
+const clickOn = async (page, locator) => { await center(locator); await locator.click(); };
+
+add('L1', '新しいアイテム（スマホの幅）: レイアウトの「＋ 新しいアイテム」から、候補（雪だるま）を選んで登録すると、パーツに 1 行足されて、図に 1 個置かれる（円・白・雪だるまの絵。名前も出る）。名称が空・同じ名称では、登録しない。登録済みの候補・初めからあるパーツと重なる候補（展示台）は、出ない。卓上のもの（卓上ツリー）は、あとから足したテーブルよりも、手前に描く。「最背面へ」「最前面へ」で、重なり順を変えられる（番号は、変わらない）。単価 0 円で登録するので、収支は、変わらない', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d0 = await appData(page);
+  const lay0 = await openLayout(page);
+  const profit0 = await headProfit(page);
+  /** 図に出ている、番号つきの名前（テーブル・商談席・POP。グループのテーブルは「①-1」） */
+  const numbered = async () => (await figureTexts(page)).map((t) => t.trim()).filter((t) => /^(?:[①-⑳]-\d+|T\d+|商談席\d+|POP\d+)$/.test(t)).sort();
+  ok((await numbered()).length > 0, '前提: 図に、番号つきのパーツがある');
+  // (1) 登録の欄を開く
+  eq(await tid(page, 'quickadd-parts').locator('button').last().getAttribute('data-testid'), 'quick-part-new', '「＋ 新しいアイテム」は、「＋ 備品」の並びの最後');
+  eq(await tid(page, 'undo-fab').count(), 1, '前提: スマホの幅では、右下に「元に戻す」が出ている');
+  await openItemForm(page, tapOn);
+  await sleep(250);
+  eq(await tid(page, 'undo-fab').count(), 0, '登録の欄を開いている間は、右下の「元に戻す」を出さない（欄の文字・ボタンに重ならない）');
+  eq(await overflowX(page), 0, '登録の欄は、横にはみ出さない');
+  eq((await smallInputs(page)).filter((x) => !x.includes('[')), [], '登録の欄の入力欄は、16px 以上（iPhone で、押したときに画面が拡大しない）');
+  for (const id of ['item-submit', 'item-cancel', 'item-shape-ellipse', 'item-tone-white', 'item-icon-snowman', 'item-more']) {
+    ok((await tid(page, id).boundingBox()).height >= 40, `登録の欄のボタン（${id}）が、指で押すには小さすぎます`);
+  }
+  const presets = await tid(page, 'item-preset').allInnerTexts();
+  eq([presets.length, presets.some((t) => t.includes('展示台')), presets.some((t) => t.includes('雪だるま'))], [12, false, true], '候補（初めからあるパーツ「展示台」と重なるものは、出さない）');
+  // 名称が空のままでは、登録しない
+  await tapOn(page, tid(page, 'item-submit'));
+  ok((await tid(page, 'item-error').innerText()).includes('名称を入れてください'), '名称が空のときの案内');
+  eq((await appData(page)).partTypes.length, d0.partTypes.length, '名称が空のままでは、登録しない');
+  // 見本の色: 椅子は、席数に数えない椅子（灰色）として登録するので、見本も、その色
+  await tid(page, 'item-category').selectOption('chair');
+  eq(await tid(page, 'item-look').locator('rect').getAttribute('fill'), '#e6e6e6', '区分「椅子」の見本は、登録後の図と同じ色（灰色）');
+  await tid(page, 'item-category').selectOption('other');
+  // (2) 候補「雪だるま（大型装飾）」→ 登録して、図に置く
+  const white0 = await figure(page).locator('ellipse[fill="#ffffff"]').count();
+  // 幅の欄に打ったまま（欄にフォーカスがあるまま）、候補を押す: iPhone では、ボタンを押しても、欄のフォーカスが外れない（ここでは、フォーカスを動かさない押し方で、同じ状態にする）
+  await tid(page, 'item-w').fill('80');
+  eq(await tid(page, 'item-w').evaluate((el) => el === document.activeElement), true, '前提: 幅の欄に、フォーカスがある');
+  await tid(page, 'item-preset').filter({ hasText: '雪だるま' }).evaluate((b) => b.click());
+  eq([await tid(page, 'item-name').inputValue(), await tid(page, 'item-w').inputValue(), await tid(page, 'item-d').inputValue(), await tid(page, 'item-shape-ellipse').getAttribute('aria-pressed'), await tid(page, 'item-tone-white').getAttribute('aria-pressed'), await tid(page, 'item-icon-snowman').getAttribute('aria-pressed')],
+    ['雪だるま（大型装飾）', '100', '100', 'true', 'true', 'true'], '候補を押すと、名称・寸法・形・色・絵が入る（寸法の欄に、前に打った数字が残らない）');
+  eq(await tid(page, 'item-error').count(), 0, '候補を押すと、案内は消える');
+  await tapOn(page, tid(page, 'item-submit'));
+  const d1 = await until(() => appData(page), (d) => !!partNamed(d, '雪だるま（大型装飾）'));
+  const snow = partNamed(d1, '雪だるま（大型装飾）');
+  eq([snow.shortName, snow.category, snow.widthCm, snow.depthCm, snow.shape, snow.tone, snow.icon, snow.heightCm, snow.unitCost, snow.stockQty, snow.numbered, 'noTally' in snow],
+    ['雪だるま', 'other', 100, 100, 'ellipse', 'white', 'snowman', 150, 0, 0, false, false], 'パーツに足された 1 行（単価 0 円・保有数は管理しない）');
+  eq(d1.partTypes.length, d0.partTypes.length + 1, 'パーツは、1 行だけ増える');
+  const lay1 = await openLayout(page);
+  eq([lay1.items.length, lay1.items.filter((i) => i.partTypeId === snow.id).length], [lay0.items.length + 1, 1], '図に、1 個置かれる');
+  eq([await tid(page, 'item-form').count(), await tid(page, 'undo-fab').count()], [0, 1], '登録すると、欄は閉じる（右下の「元に戻す」が、戻る）');
+  ok((await selPanel(page).innerText()).includes('雪だるま（大型装飾）'), '置いたものが、選ばれている');
+  eq([await figure(page).locator('g[data-icon="snowman"]').count(), await figure(page).locator('ellipse[fill="#ffffff"]').count()], [1, white0 + 1], '図に、白い円と、雪だるまの絵が出る');
+  ok((await figureTexts(page)).some((t) => t.trim() === '雪だるま'), '図に、名前（雪だるま）が出る');
+  eq(await tid(page, `quick-part-${snow.id}`).count(), 1, '「＋ 備品」の並びに、登録したものが出る（次からは、そのまま置ける）');
+  eq(await headProfit(page), profit0, '単価 0 円で登録するので、収支は、変わらない');
+  // (3) 同じ名称では、登録しない。登録済みの候補は、出ない
+  await openItemForm(page, tapOn);
+  eq((await tid(page, 'item-preset').allInnerTexts()).some((t) => t.includes('雪だるま')), false, '登録済みの候補は、出ない');
+  await tid(page, 'item-name').fill('雪だるま（大型装飾）');
+  await tapOn(page, tid(page, 'item-submit'));
+  ok((await tid(page, 'item-error').innerText()).includes('すでにパーツに登録されています'), '同じ名称のときの案内');
+  eq((await appData(page)).partTypes.length, d1.partTypes.length, '同じ名称では、登録しない');
+  // (4) 卓上のもの（卓上ツリー）: あとから足したテーブルよりも、手前に描く
+  await tapOn(page, tid(page, 'item-preset').filter({ hasText: '卓上ツリー' }));
+  await tapOn(page, tid(page, 'item-submit'));
+  const d2 = await until(() => appData(page), (d) => !!partNamed(d, '卓上ツリー'));
+  const tree = partNamed(d2, '卓上ツリー');
+  eq([tree.mount, tree.shortName, tree.widthCm, tree.icon], ['table', '', 30, 'tree'], '卓上ツリー: 設置区分は「卓上」・図に、名前は出さない');
+  await tapOn(page, tid(page, 'quick-part-pt-table'));
+  const lay2 = await until(() => openLayout(page), (l) => l.items.length === lay0.items.length + 3);
+  eq(d0.partTypes.find((t) => t.id === lay2.items[lay2.items.length - 1].partTypeId)?.category, 'table', '前提: 最後に足したのは、テーブル');
+  eq(await drawnAgainst(page, 'g[data-icon="tree"]', TABLE_RECT), 'front', '卓上のものは、あとから足したテーブルよりも、手前に描く');
+  // (5) 重なり順: 雪だるまを選んで、「最背面へ」「最前面へ」
+  const snowItem = async () => (await openLayout(page)).items.find((i) => i.partTypeId === snow.id);
+  const s0 = await snowItem();
+  const labels0 = await numbered();
+  await showFigure(page);
+  await sleep(250);
+  // 足したもの 3 つは、どれも、見えている範囲の中央に置かれる（中心が重なる）。雪だるまの、ほかの 2 つに隠れていない所（上の端の近く）を押す
+  await tapCm(page, s0.x + 50, s0.y + 8);
+  ok((await until(() => selPanel(page).innerText(), (t) => t.includes('雪だるま（大型装飾）'))).includes('雪だるま（大型装飾）'), '図の上の雪だるまを押すと、選ばれる');
+  await tapOn(page, tid(page, 'item-back'));
+  const s1 = await until(snowItem, (i) => i.z !== undefined);
+  ok(s1.z < 0, `「最背面へ」で、重なり順が、いちばん奥になる（z=${s1.z}）`);
+  eq([await drawnAgainst(page, 'g[data-icon="snowman"]', TABLE_RECT), await tid(page, 'item-back').isDisabled()], ['back', true], '「最背面へ」のあと: テーブルよりも奥に描く・もう一度は、押せない');
+  await tapOn(page, tid(page, 'item-front'));
+  const s2 = await until(snowItem, (i) => i.z > 0);
+  eq([await drawnAgainst(page, 'g[data-icon="snowman"]', TABLE_RECT), await drawnAgainst(page, 'g[data-icon="snowman"]', 'g[data-icon="tree"]'), await tid(page, 'item-front').isDisabled()], ['front', 'front', true], `「最前面へ」のあと: テーブル・卓上のものよりも、手前に描く（z=${s2.z}）`);
+  const lay3 = await openLayout(page);
+  eq(lay3.items.map((i) => i.id), lay2.items.map((i) => i.id), '重なり順を変えても、パーツの並び（番号のもと）は、変わらない');
+  eq(await numbered(), labels0, '図の番号（テーブル・商談席・POP）は、変わらない');
+  eq(await overflowX(page), 0, '操作のあとも、横にはみ出さない');
+}, phone);
+
+add('L2', '新しいアイテムを、自由に登録する（名称・寸法・色・絵・設置区分・高さ・電源・手配元・備品の集計・設置メモ）。備品の集計から外したものは、試算の「備品」に出ない（入れたものは、0 円で出る。費用の合計は、変わらない）。PNG・PDF に、色と絵が出る。図の上で、1 個の大きさを変えても、パーツは、変わらない。会場の基本レイアウトにも、入る。ほかの案件でも、そのまま置ける。「パーツ」の画面で、形・色・絵・設置区分などを直せる（図に出る）', async ({ page }) => {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  const d0 = await appData(page);
+  const lay0 = await openLayout(page);
+  const profit0 = await headProfit(page);
+  // (1) 自由に登録する（候補を使わない）
+  await openItemForm(page, clickOn);
+  await tid(page, 'item-name').fill('星のオーナメント');
+  await tid(page, 'item-short').fill('星');
+  await tid(page, 'item-w').fill('80');
+  await tid(page, 'item-d').fill('70');
+  await tid(page, 'item-tone-blue').click();
+  await tid(page, 'item-icon-star').click();
+  eq(await tid(page, 'item-details').count(), 0, '任意の項目は、初めは、たたんである');
+  await tid(page, 'item-more').click();
+  await tid(page, 'item-mount').selectOption('hang');
+  await tid(page, 'item-height').fill('250');
+  await tid(page, 'item-source').fill('レンタル');
+  await tid(page, 'item-memo').fill('天井のフックから吊る');
+  await tid(page, 'item-power').check();
+  await tid(page, 'item-tally').uncheck();
+  await tid(page, 'item-submit').click();
+  const d1 = await until(() => appData(page), (d) => !!partNamed(d, '星のオーナメント'));
+  const star = partNamed(d1, '星のオーナメント');
+  eq([star.shortName, star.category, star.widthCm, star.depthCm, 'shape' in star, star.tone, star.icon, star.mount, star.heightCm, star.power, star.source, star.noTally, star.memo, star.unitCost],
+    ['星', 'other', 80, 70, false, 'blue', 'star', 'hang', 250, true, 'レンタル', true, '天井のフックから吊る', 0], 'パーツに足された 1 行（入れた項目だけを持つ）');
+  eq([await figure(page).locator('g[data-icon="star"]').count(), await figure(page).locator('rect[fill="#dbe9f8"][stroke="#6b8fb3"]').count() >= 1], [1, true], '図に、青い四角と、星の絵が出る');
+  // 候補から、もう 1 つ（備品の集計に入れるもの）
+  await openItemForm(page, clickOn);
+  await tid(page, 'item-preset').filter({ hasText: '収納ボックス' }).click();
+  await tid(page, 'item-submit').click();
+  const d2 = await until(() => appData(page), (d) => !!partNamed(d, '収納ボックス'));
+  const box = partNamed(d2, '収納ボックス');
+  // (2) 試算: 備品の集計から外したものは、「備品」に出ない。入れたものは、0 円で出る。収支は、変わらない
+  eq(await headProfit(page), profit0, '登録して置いても、収支は、変わらない（単価 0 円）');
+  await sheet(page, '試算');
+  const partsGrid = page.locator('h3', { hasText: '備品（レイアウトの配置個数と連動）' }).locator('xpath=following-sibling::*[1]');
+  const names = await partsGrid.locator('tbody tr').allInnerTexts();
+  eq([names.some((t) => t.includes('星のオーナメント')), names.some((t) => t.includes('収納ボックス'))], [false, true], '試算の「備品」: 集計から外したものは出ない・入れたものは出る');
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  // (3) PNG・PDF の出力に、色と絵が出る（星の絵の中心は、黄色）
+  const starItem = async () => (await openLayout(page)).items.find((i) => i.partTypeId === star.id);
+  const it0 = await starItem();
+  await showFigure(page);
+  await sleep(200);
+  const q = await screenOf(page, it0.x + 40, it0.y + 35);
+  await page.mouse.click(q.x, q.y);
+  await until(() => selPanel(page).innerText(), (t) => t.includes('星のオーナメント'));
+  await typeNum(page, 'x', '300');
+  await typeNum(page, 'y', '200');
+  await until(starItem, (i) => i.x === 300 && i.y === 200);
+  const full = await fullBox(page);
+  const widthOf = async (buf, type) => (await pixelsOf(page, buf, type, [[0, 0]])).w;
+  const at = [340, 235], YELLOW = [242, 194, 48];           // 星の絵の中心（＝パーツの中心）
+  const png = await exportPng(page);
+  const pngPx = (await pixelsOf(page, png, 'image/png', [toImage(full, await widthOf(png, 'image/png'), 0.02)(...at)])).px[0];
+  ok(colorGap(pngPx.slice(0, 3), YELLOW) <= 24, `PNG の出力に、星の絵が出ていない（中心の色 ${pngPx}）`);
+  const jpg = jpegOfPdf(await exportPdf(page));
+  const pdfPx = (await pixelsOf(page, jpg, 'image/jpeg', [toImage(full, await widthOf(jpg, 'image/jpeg'), 0)(...at)])).px[0];
+  ok(colorGap(pdfPx.slice(0, 3), YELLOW) <= 40, `PDF の出力に、星の絵が出ていない（中心の色 ${pdfPx}）`);
+  // (4) 図の上で、1 個の大きさを変えても、パーツ（マスタ）は、変わらない
+  await showFigure(page);
+  await sleep(200);
+  const q2 = await screenOf(page, ...at);
+  await page.mouse.click(q2.x, q2.y);
+  await until(() => selPanel(page).innerText(), (t) => t.includes('星のオーナメント'));
+  await typeNum(page, 'item-w', '120');
+  const it1 = await until(starItem, (i) => i.w === 120);
+  eq([it1.w, partNamed(await appData(page), '星のオーナメント').widthCm], [120, 80], '1 個の大きさを変えても、パーツの寸法は、変わらない');
+  // (5) 会場の基本レイアウトにも、入る
+  await tid(page, 'base-save').click();
+  const d3 = await until(() => appData(page), (d) => !!d.venues[0].base);
+  const baseStar = d3.venues[0].base.layout.items.find((i) => i.partTypeId === star.id);
+  eq([d3.venues[0].base.layout.items.length, baseStar?.w], [lay0.items.length + 2, 120], '基本レイアウトに、登録したアイテム（この 1 個の大きさも）が入る');
+  // (6) ほかの案件でも、そのまま置ける（ほかの案件の図は、置くまで、変わらない）
+  const other0 = d3.projects.find((p) => p.name === 'ikyu（デモ）');
+  await back(page);
+  await openProject(page, 'ikyu（デモ）');
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq(await figure(page).locator('g[data-icon="star"]').count(), 0, 'ほかの案件の図には、置くまで、出ない');
+  await clickOn(page, tid(page, `quick-part-${star.id}`));
+  const other1 = await until(async () => (await appData(page)).projects.find((p) => p.id === other0.id), (p) => p.layout.items.length === other0.layout.items.length + 1);
+  const placed = other1.layout.items.find((i) => i.partTypeId === star.id);
+  eq(['w' in placed, await figure(page).locator('g[data-icon="star"]').count()], [false, 1], 'ほかの案件でも、そのまま置ける（寸法は、パーツのとおり。絵も出る）');
+  // (7) 「パーツ」の画面で、色・形を直すと、図に出る。置いてある案件の、置き方は、変わらない
+  await back(page);
+  await tab(page, 'パーツ');
+  const grid = page.locator('.grid').first();
+  const row = await page.locator('[data-c="name"]').evaluateAll((els) => els.findIndex((el) => el.value === '星のオーナメント'));
+  ok(row >= 0, '「パーツ」に、登録したアイテムがある');
+  const cell = (key) => grid.locator('tbody tr').nth(row).locator(`[data-c="${key}"]`);
+  eq([await cell('shape').inputValue(), await cell('tone').inputValue(), await cell('icon').inputValue(), await cell('mount').inputValue(), await cell('heightCm').inputValue(), await cell('power').inputValue(), await cell('source').inputValue(), await cell('noTally').inputValue(), await cell('memo').inputValue()],
+    ['', 'blue', 'star', 'hang', '250', '1', 'レンタル', '1', '天井のフックから吊る'], '「パーツ」の行に、登録した内容が出る');
+  // 決めていない項目は、その名前（四角形・入れる、など）で出る（「（選択）」には、ならない）。初めからあるパーツの行も、同じ
+  const shownOf = (c) => c.evaluate((el) => el.options[el.selectedIndex].text);
+  const seedRow = (key) => grid.locator('tbody tr').first().locator(`[data-c="${key}"]`);
+  eq([await shownOf(cell('shape')), await shownOf(seedRow('shape')), await shownOf(seedRow('tone')), await shownOf(seedRow('icon')), await shownOf(seedRow('mount')), await shownOf(seedRow('power')), await shownOf(seedRow('noTally'))],
+    ['四角形', '四角形', '区分の色', 'なし', '床置き', '—', '入れる'], '「パーツ」の、決めていない項目の表示');
+  eq(await seedRow('shape').locator('option').allInnerTexts(), ['四角形', '円・楕円'], '「形」の選択肢に、「（選択）」は無い');
+  // 高さ: 上限を超える値は、上限に丸める（黙って消さない）
+  await cell('heightCm').fill('6000');
+  await cell('heightCm').press('Tab');
+  await until(() => appData(page), (d) => partNamed(d, '星のオーナメント')?.heightCm === 5000);
+  const projectsBefore = JSON.stringify((await appData(page)).projects);
+  await cell('tone').selectOption('pink');
+  await cell('shape').selectOption('ellipse');
+  const d4 = await until(() => appData(page), (d) => partNamed(d, '星のオーナメント')?.tone === 'pink' && partNamed(d, '星のオーナメント')?.shape === 'ellipse');
+  eq(JSON.stringify(d4.projects), projectsBefore, '「パーツ」を直しても、案件の置き方は、変わらない');
+  await tab(page, '案件');
+  await openProject(page, 'ikyu（デモ）');
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  eq([await figure(page).locator('ellipse[fill="#fde2ea"]').count(), await figure(page).locator('g[data-icon="star"]').count()], [1, 1], '直した色・形（ピンクの円）で、図に出る');
+  eq(box.noTally, undefined, '候補から登録したものは、備品の集計に入る');
+});
+
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
   if (process.env.BASE_URL) return { base: process.env.BASE_URL, stop: () => {} };
