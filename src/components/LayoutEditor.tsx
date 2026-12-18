@@ -369,8 +369,17 @@ export default function LayoutEditor({
   const fsRef = useRef(fs); fsRef.current = fs;
   /** 全画面の間に、図に重ねて開いている欄（add＝「＋ 追加」・detail＝「選択中」の欄）。図の表示（位置・倍率）は、開け閉めしても、動かない */
   const [fsSheet, setFsSheet] = useState<'add' | 'detail' | null>(null);
-  /** 全画面の間の、図の欄の大きさ（px。画面の回転・ブラウザの帯の出入りで、変わる） */
-  const [stage, setStage] = useState<{ w: number; h: number } | null>(null);
+  /**
+   * 全画面の間の、図の欄の大きさ（px。画面の回転・ブラウザの帯の出入りで、変わる）。状態は、「幅x高さ」の文字で持つ（値で比べられるように。
+   * 測り直しの合図は、優先度の違うもの（画面の大きさの変化・図の欄の大きさの監視）が、続けて届く。React が、先に届いた合図を後回しにすると、
+   * あとの合図を、描き直しのたびに計算し直す。そのたびに、新しい入れ物（オブジェクト）を返すと、「変わった」と見なされて、描き直しが止まらなくなる）
+   */
+  const [stageKey, setStageKey] = useState<string | null>(null);
+  const stage = useMemo(() => {
+    if (!stageKey) return null;
+    const [w, h] = stageKey.split('x').map(Number);
+    return { w, h };
+  }, [stageKey]);
   /** 全画面にする前の、ページの位置（戻ったときに、同じ所へ） */
   const fsScroll = useRef<number | null>(null);
   // ── 複数選択（Version 7.5。備品だけ） ──
@@ -495,12 +504,12 @@ export default function LayoutEditor({
   // ── 全画面編集（Version 7.5）: 図の欄の大きさ・表示の引き継ぎ・ページの固定 ──
   // 図の欄を測る（全画面の間だけ。画面の回転・ブラウザの帯の出入りで、変わる）
   useLayoutEffect(() => {
-    if (!fs) { setStage(null); return undefined; }
+    if (!fs) { setStageKey(null); return undefined; }
     const el = canvasRef.current;
     if (!el) return undefined;
     const measure = () => {
       const w = Math.round(el.clientWidth), h = Math.round(el.clientHeight);
-      if (w > 0 && h > 0) setStage((cur) => (cur && cur.w === w && cur.h === h ? cur : { w, h }));
+      if (w > 0 && h > 0) setStageKey(`${w}x${h}`);
     };
     measure();
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
@@ -577,7 +586,7 @@ export default function LayoutEditor({
         const w = Math.floor(Math.max(el.clientWidth * FIG_MIN_SHARE, room * figRatio));
         if (w < el.clientWidth) next = w;
       }
-      setFigW((cur) => (cur === next ? cur : next));
+      setFigW(next);
     };
     fit();
     window.addEventListener('resize', fit);

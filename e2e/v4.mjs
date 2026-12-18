@@ -5561,6 +5561,559 @@ add('L2', '新しいアイテムを、自由に登録する（名称・寸法・
   eq(box.noTally, undefined, '候補から登録したものは、備品の集計に入る');
 });
 
+// ── G. 全画面編集・位置のロック・複数選択（Version 7.5） ──────────────
+/** 要素の、画面上の四角 [x, y, 幅, 高さ]（px。四捨五入） */
+const rectOf = (page, sel) => page.evaluate((s) => { const el = document.querySelector(s); if (!el) return null; const r = el.getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; }, sel);
+/** 図の欄（全画面編集では、帯を除いた、画面の残り全部） */
+const stageOf = (page) => rectOf(page, '.editor__canvas');
+const fsCount = (page) => page.locator('.editor.is-full').count();
+/** サンプルの案件に置いてある、その名前の備品（置いた順） */
+const itemsNamed = (d, lay, name) => lay.items.filter((i) => d.partTypes.find((t) => t.id === i.partTypeId)?.name === name);
+/** 備品の中心（cm） */
+const midCm = (d, it) => { const s = sizeOfItem(d, it); return [it.x + s.w / 2, it.y + s.h / 2]; };
+const itemNow = async (page, id) => (await openLayout(page)).items.find((i) => i.id === id);
+const barNameOf = (page) => tid(page, 'selbar-name').innerText();
+/** サンプルの案件の、レイアウトを開く */
+async function openEditor(page) {
+  await setup(page);
+  await sheet(page, 'レイアウト');
+  await page.waitForSelector('.pv svg.layout-svg');
+  return { d0: await appData(page), lay0: await openLayout(page) };
+}
+/** 全画面編集に入る（「全画面」を押す。how＝指で押す・マウスで押す） */
+async function enterFs(page, how = tapOn) {
+  await how(page, tid(page, 'fs-enter'));
+  await page.waitForSelector('.editor.is-full');
+  await sleep(250);
+}
+/** 全画面編集を終える（「終了」を押す） */
+async function leaveFs(page, how = tapOn) {
+  await how(page, tid(page, 'fs-exit'));
+  await until(async () => (await fsCount(page)) === 0);
+  await sleep(250);
+}
+/** 全画面編集の、下（横向きでは、右）の帯のボタンを、指で押す（帯の中で、送ってから） */
+async function tapFs(page, id) {
+  const btn = tid(page, 'fs-bottom').locator(`[data-testid="${id}"]`);
+  await btn.evaluate((el) => el.scrollIntoView({ inline: 'center', block: 'nearest' }));
+  await sleep(120);
+  const b = await btn.boundingBox();
+  await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  await sleep(200);
+}
+
+add('G1', '全画面編集（スマホ・縦向き）: 「全画面」をひと押しで、図が、画面いっぱいになる（案件の見出し・下のタブ・追加の欄・出力の欄は、出ない）。終了・保存の状態・元に戻す・「＋ 追加」は、いつも押せる。選んだときだけ、操作の帯が出る（図の欄の大きさ・表示は、動かない）。「終了」で、元の画面の、元の位置に戻る（選択も、残る）', async ({ page }) => {
+  const { d0, lay0 } = await openEditor(page);
+  const vp = page.viewportSize();
+  const pop = itemsNamed(d0, lay0, 'POPパネル（大）')[0];
+  // 通常の画面: 「全画面」は、図のすぐ上の 1 行（拡大・縮小の並び）にある。その行は、折り返さない（図を、下へ押し下げない）
+  const zb = await rectOf(page, '[data-testid="zoombar"]');
+  ok(zb[3] <= 60, `拡大・縮小の行は、1 行（高さ ${zb[3]}px）`);
+  eq(await overflowX(page), 0, '通常の画面で、横にはみ出さない');
+  await center(tid(page, 'fs-enter'));
+  await sleep(200);
+  const y0 = await scrollYOf(page);
+  const scale0 = (await figure(page).boundingBox()).width / (await vbOf(page))[2];   // 図の、画面上の大きさ（px/cm）
+  await enterFs(page);
+  eq(await rectOf(page, '.editor.is-full'), [0, 0, vp.width, vp.height], '全画面の枠は、画面いっぱい');
+  const stage = await stageOf(page), vb = await vbOf(page);
+  ok(stage[2] === vp.width && stage[3] >= vp.height * 0.8, `図の欄（${stage}）は、画面の幅いっぱい・高さの 8 割以上`);
+  ok(stage[2] / vb[2] >= scale0, `図は、通常の画面より、小さくならない（${scale0.toFixed(3)} → ${(stage[2] / vb[2]).toFixed(3)} px/cm）`);
+  // 出ないもの: 案件の見出し・下のタブ・アプリの見出し（全画面の枠が、画面の端まで覆う）。追加の欄・拡大縮小の行・横の欄・出力の欄
+  const inFull = (x, y) => page.evaluate(([px, py]) => !!document.elementFromPoint(px, py)?.closest('.editor.is-full'), [x, y]);
+  eq([await inFull(vp.width / 2, 3), await inFull(vp.width / 2, vp.height - 3), await inFull(3, vp.height / 2), await inFull(vp.width - 3, vp.height / 2)], [true, true, true, true], '画面の上下左右の端まで、全画面の枠');
+  eq([await page.locator('.quickadd').count(), await tid(page, 'zoombar').count(), await page.locator('.editor__side').count(), await tid(page, 'toolbar').isVisible()], [0, 0, 0, false], '追加の欄・拡大縮小の行・横の欄・出力の欄は、出ていない');
+  eq(await page.evaluate(() => getComputedStyle(document.documentElement).overflow), 'hidden', '全画面の間は、ページを送れない');
+  // いつも押せるもの
+  for (const id of ['fs-exit', 'fs-sync', 'fs-undo', 'fs-fit', 'fs-zoom-sel', 'fs-add']) ok(await onScreen(page, tid(page, id)), `「${id}」が、画面の中にある`);
+  eq([await tid(page, 'fs-exit').isDisabled(), await tid(page, 'fs-add').isDisabled(), await tid(page, 'fs-undo').isDisabled()], [false, false, true], '終了・追加は、押せる（戻すものは、まだ無い）');
+  ok((await tid(page, 'fs-sync').innerText()).length > 0, '保存の状態が出ている');
+  // 何も選んでいないとき: 操作の帯は、出ない（選び方・吸着・使い方だけ）
+  eq([await bar(page).count(), await tid(page, 'fs-idle').count(), (await tid(page, 'fs-hint').innerText()).includes('2 本の指')], [0, 1, true], '何も選んでいないとき');
+  // 備品を押す → 選んだものへの操作が出る。図の欄の大きさ・表示は、動かない
+  await tapCm(page, ...midCm(d0, pop));
+  await until(() => bar(page).count());
+  ok((await barNameOf(page)).includes('POPパネル（大）'), '押した備品が、選ばれる');
+  eq([await stageOf(page), await vbOf(page), await tid(page, 'fs-idle').count()], [stage, vb, 0], '選んでも、図の欄の大きさ・表示は、動かない');
+  const btns = await bar(page).locator('.selbar__btns button').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; }));
+  ok(btns.length >= 10 && btns.every(([t, b]) => t >= stage[1] + stage[3] && b <= vp.height), '選んだものへの操作は、下の帯の中（図の欄に、はみ出さない）');
+  // ✕ で、選択を外す
+  await tapBar(page, 'bar-close');
+  eq([await bar(page).count(), await tid(page, 'fs-idle').count(), await stageOf(page), await vbOf(page)], [0, 1, stage, vb], '✕ で、選択を外す（図は、動かない）');
+  // 選んだまま、終了 → 通常の画面の、元の位置。選択は、残る
+  await tapCm(page, ...midCm(d0, pop));
+  await until(() => bar(page).count());
+  await leaveFs(page);
+  eq([await page.locator('html.kkl-fs').count(), near(await scrollYOf(page), y0, 2), await sheetOn(page)], [0, true, 'レイアウト'], '通常の画面の、元の位置に戻る');
+  ok((await barNameOf(page)).includes('POPパネル（大）'), '選択は、残る');
+  eq(JSON.stringify(await openLayout(page)), JSON.stringify(lay0), '切り替えただけでは、図は、変わらない');
+}, phone);
+
+add('G2', '全画面編集: 備品・区画・図形・新しいアイテムは、「＋ 追加」から呼び出す（足すと、欄は閉じて、足したものが選ばれる）。「数値・名前」の欄は、図に重ねて開く（開け閉めしても、図の欄の大きさ・表示は、動かない）。欄の中で、数値を打てる', async ({ page }) => {
+  const { d0, lay0 } = await openEditor(page);
+  const vp = page.viewportSize();
+  const chair = partNamed(d0, '椅子（制作席）');
+  await enterFs(page);
+  const stage = await stageOf(page), vb = await vbOf(page);
+  const still = async (label) => eq([await stageOf(page), await vbOf(page)], [stage, vb], label);
+  // ＋ 追加 → 欄（備品・区画・図形・新しいアイテム）。図に重ねて開く
+  await tapOn(page, tid(page, 'fs-add'));
+  const add1 = tid(page, 'fs-sheet-add');
+  await add1.waitFor();
+  eq([await add1.locator(`[data-testid="quick-part-${chair.id}"]`).count(), await add1.locator('[data-testid="quick-env-zone"]').count(), (await add1.locator('[data-testid^="quick-free-"]').count()) > 0, await add1.locator('[data-testid="quick-part-new"]').count()],
+    [1, 1, true, 1], '欄に、備品・区画・図形・新しいアイテムが並ぶ');
+  const addR = await rectOf(page, '[data-testid="fs-sheet-add"]');
+  ok(addR[0] === 0 && addR[2] === vp.width && addR[1] + addR[3] === vp.height && addR[1] >= vp.height * 0.25, `「追加」の欄は、画面の下から開く（${addR}）`);
+  await still('「追加」の欄を開いても、図の欄・表示は、動かない');
+  eq(await smallInputs(page), [], '全画面の間、16px 未満の入力欄は無い（iPhone で、勝手に拡大しない）');
+  await tapOn(page, add1.locator(`[data-testid="quick-part-${chair.id}"]`));
+  const lay1 = await until(() => openLayout(page), (l) => l.items.length === lay0.items.length + 1);
+  const added = lay1.items.find((i) => !lay0.items.some((o) => o.id === i.id));
+  await until(async () => (await tid(page, 'fs-sheet-add').count()) === 0);
+  ok((await until(() => barNameOf(page).catch(() => ''), (s) => s.length > 0)).includes('椅子（制作席）'), '足したものが、選ばれる');
+  await still('足すと、欄は閉じる（図の欄・表示は、動かない）');
+  // 足したものは、いま見えている範囲に出る
+  const q = await screenOf(page, ...midCm(d0, added));
+  ok(q.x > stage[0] && q.x < stage[0] + stage[2] && q.y > stage[1] && q.y < stage[1] + stage[3], '足したものは、図の欄の中に出る');
+  // 「数値・名前」→ 図に重ねて開く。欄の中で、数値を打てる。閉じても、図は、動かない
+  await tapBar(page, 'bar-detail');
+  await tid(page, 'fs-sheet-detail').waitFor();
+  await still('「数値・名前」を開いても、図の欄・表示は、動かない');
+  await typeNum(page, 'x', '700');
+  await until(() => itemNow(page, added.id), (i) => i.x === 700);
+  await tapOn(page, tid(page, 'fs-sheet-close'));
+  await until(async () => (await tid(page, 'fs-sheet-detail').count()) === 0);
+  await still('欄を閉じても、図の欄・表示は、動かない');
+  ok((await barNameOf(page)).includes('椅子（制作席）'), '欄を閉じても、選択は、そのまま');
+  // 区画を足す
+  await tapOn(page, tid(page, 'fs-add'));
+  await tapOn(page, tid(page, 'fs-sheet-add').locator('[data-testid="quick-env-zone"]'));
+  await until(() => openLayout(page), (l) => l.env.length === lay0.env.length + 1);
+  await until(async () => (await tid(page, 'fs-sheet-add').count()) === 0 && (await bar(page).count()) === 1);
+  // 新しいアイテムを登録して、置く（登録の欄も、「追加」の欄の中に出る）
+  await tapOn(page, tid(page, 'fs-add'));
+  await tapOn(page, tid(page, 'fs-sheet-add').locator('[data-testid="quick-part-new"]'));
+  await tid(page, 'fs-sheet-add').locator('[data-testid="item-name"]').waitFor();
+  await tid(page, 'item-name').fill('ミニツリー');
+  await tapOn(page, tid(page, 'item-submit'));
+  const d3 = await until(() => appData(page), (d) => !!partNamed(d, 'ミニツリー'));
+  const lay3 = await until(() => openLayout(page), (l) => l.items.some((i) => i.partTypeId === partNamed(d3, 'ミニツリー').id));
+  eq([lay3.items.length, await tid(page, 'fs-sheet-add').count()], [lay0.items.length + 2, 0], '登録したアイテムが、図に置かれて、欄は閉じる');
+  await still('登録して置いても、図の欄・表示は、動かない');
+  // 全画面の「戻す」: 直前の 1 つずつ、取り消す
+  await tapOn(page, tid(page, 'fs-undo'));
+  await until(() => openLayout(page), (l) => l.items.length === lay0.items.length + 1);
+  await tapOn(page, tid(page, 'fs-undo'));
+  await until(() => openLayout(page), (l) => l.env.length === lay0.env.length);
+  eq(await tid(page, 'fs-undo').isDisabled(), false, 'まだ、戻せる（数値の変更・初めに足した備品）');
+}, phone);
+
+add('G3', '全画面編集の、指の操作: 1 本の指で、備品を動かす（表示は、動かない）。2 本の指で、拡大・縮小と、図の移動（備品は、動かない）。「全体」「選択へ」で、表示を切り替える', async ({ page }) => {
+  const { d0, lay0 } = await openEditor(page);
+  const pop = itemsNamed(d0, lay0, 'POPパネル（大）')[0];
+  await enterFs(page);
+  const stage = await stageOf(page), vb0 = await vbOf(page);
+  const t = await touches(page);
+  // 1 本の指で、備品を動かす（左下へ）
+  await t.drag(await screenOf(page, ...midCm(d0, pop)), -18, 12);
+  const p1 = await until(() => itemNow(page, pop.id), (i) => i.x !== pop.x || i.y !== pop.y);
+  ok(p1.x < pop.x && p1.y > pop.y, `なぞった向きに動く（${pop.x},${pop.y} → ${p1.x},${p1.y}）`);
+  eq([await vbOf(page), await stageOf(page)], [vb0, stage], '備品を動かしても、表示・図の欄は、動かない');
+  ok((await barNameOf(page)).includes('POPパネル（大）'), '動かしたものが、選ばれている');
+  const layA = JSON.stringify(await openLayout(page));
+  // 2 本の指を広げる → 拡大（縦横の比は、図の欄のまま）
+  const mid = { x: stage[0] + stage[2] / 2, y: stage[1] + stage[3] / 3 };
+  await t.pinch(mid, 30, 94);
+  const vb1 = await until(() => vbOf(page), (v) => v[2] < vb0[2] * 0.6);
+  ok(near(vb1[2] / vb1[3], vb0[2] / vb0[3], 0.01), '拡大しても、縦横の比は、図の欄のまま');
+  // 2 本の指を、そろえて動かす → 図が動く（大きさは、そのまま）
+  const two = (dx, dy) => [{ x: mid.x - 30 + dx, y: mid.y + dy, id: 1 }, { x: mid.x + 30 + dx, y: mid.y + dy, id: 2 }];
+  await t.raw('touchStart', two(0, 0));
+  for (let i = 1; i <= 8; i++) { await t.raw('touchMove', two(-6 * i, -5 * i)); await sleep(16); }
+  await t.raw('touchEnd', []);
+  await sleep(200);
+  const vb2 = await vbOf(page);
+  ok(vb2[0] > vb1[0] + 5 && vb2[1] > vb1[1] + 5 && near(vb2[2], vb1[2], vb1[2] * 0.05), `2 本の指で、図が動く（${vb1.map(Math.round)} → ${vb2.map(Math.round)}）`);
+  eq(JSON.stringify(await openLayout(page)), layA, '2 本の指の操作では、備品は、動かない');
+  eq(await stageOf(page), stage, '拡大・移動しても、図の欄の大きさは、変わらない');
+  // 「全体」で、全体の表示。「選択へ」で、選んだものを拡大
+  await tapOn(page, tid(page, 'fs-fit'));
+  eq(await until(() => vbOf(page), (v) => same(v, vb0)), vb0, '「全体」で、全体の表示に戻る');
+  eq(await tid(page, 'fs-fit').isDisabled(), true, '全体を表示している間、「全体」は、押せない');
+  await tapOn(page, tid(page, 'fs-zoom-sel'));
+  const vb3 = await until(() => vbOf(page), (v) => v[2] < vb0[2] * 0.9);
+  const m1 = midCm(d0, p1);
+  ok(m1[0] > vb3[0] && m1[0] < vb3[0] + vb3[2] && m1[1] > vb3[1] && m1[1] < vb3[1] + vb3[3], '「選択へ」で、選んだものが、表示の中に来る');
+  // 選択を外すと、「選択へ」は、押せない
+  await tapBar(page, 'bar-close');
+  eq([await tid(page, 'fs-zoom-sel').isDisabled(), await vbOf(page)], [true, vb3], '選択を外しても、表示は、動かない（「選択へ」は、押せなくなる）');
+}, phone);
+
+add('G4', '全画面編集で、画面を回す（縦 ⇄ 横）: 横向きでは、操作のボタンが、左右に並ぶ（図の欄は、その間で、高さいっぱい）。選択・見ている場所・図の大きさは、そのまま（図そのものの向きは、変わらない）。回して戻すと、元の表示。横向きの通常の画面からも、ひと押しで入れる', async ({ page }) => {
+  const { d0, lay0 } = await openEditor(page);
+  const [popA, popB] = itemsNamed(d0, lay0, 'POPパネル（大）');
+  const vp = page.viewportSize(), land = { width: 750, height: 340 };
+  const turnTo = async (size) => { await page.setViewportSize(size); await until(async () => (await rectOf(page, '.editor.is-full'))?.[2] === size.width); await sleep(400); };
+  await enterFs(page);
+  const vb0 = await vbOf(page);
+  await tapCm(page, ...midCm(d0, popA));
+  await until(() => bar(page).count());
+  await tapOn(page, tid(page, 'fs-zoom-sel'));
+  const vbP = await until(() => vbOf(page), (v) => v[2] < vb0[2] * 0.9);
+  const stageP = await stageOf(page), name = await barNameOf(page);
+  const cen = (v) => [v[0] + v[2] / 2, v[1] + v[3] / 2];
+  // 横向きにする
+  await turnTo(land);
+  const top = await rectOf(page, '[data-testid="fs-top"]'), bottom = await rectOf(page, '[data-testid="fs-bottom"]'), stageL = await stageOf(page), vbL = await vbOf(page);
+  ok(top[0] === 0 && top[3] === land.height && top[2] <= 90, `終了・戻す・全体は、左の縦の帯（${top}）`);
+  ok(bottom[0] + bottom[2] === land.width && bottom[3] === land.height && bottom[2] <= 150, `追加・選んだものへの操作は、右の縦の帯（${bottom}）`);
+  ok(stageL[0] === top[2] && stageL[0] + stageL[2] === bottom[0] && stageL[3] === land.height, `図の欄は、その間で、高さいっぱい（${stageL}）`);
+  for (const id of ['fs-exit', 'fs-undo', 'fs-fit', 'fs-add']) ok(await onScreen(page, tid(page, id)), `横向きでも、「${id}」が、画面の中にある`);
+  eq(await barNameOf(page), name, '回しても、選択は、残る');
+  ok(near(stageL[2] / vbL[2], stageP[2] / vbP[2], (stageP[2] / vbP[2]) * 0.02), `回しても、図の大きさ（見かけの縮尺）は、同じ（${(stageP[2] / vbP[2]).toFixed(3)} → ${(stageL[2] / vbL[2]).toFixed(3)} px/cm）`);
+  const cP = cen(vbP), cL = cen(vbL);
+  ok(near(cL[0], cP[0], vbL[2] * 0.25) && near(cL[1], cP[1], vbL[3] * 0.25), `回しても、見ている場所は、ほぼ同じ（中心 ${cP.map(Math.round)} → ${cL.map(Math.round)}）`);
+  // 図そのものの向きは、変わらない（横に並んだ 2 枚は、横に並んだまま。データも、変わらない）
+  const a = await screenOf(page, ...midCm(d0, popA)), b = await screenOf(page, ...midCm(d0, popB));
+  ok(b.x > a.x + 10 && near(a.y, b.y, 2), '図の向きは、変わらない');
+  eq(JSON.stringify(await openLayout(page)), JSON.stringify(lay0), '回しても、図のデータは、変わらない');
+  // 右の帯: 選んだものへの操作は、帯の中に並ぶ（図の欄に、はみ出さない）
+  const xs = await bar(page).locator('.selbar__btns button').evaluateAll((els) => els.map((el) => { const r = el.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.right)]; }));
+  ok(xs.length >= 10 && xs.every(([l, r]) => l >= bottom[0] && r <= land.width), '操作のボタンは、右の帯の中');
+  // 「数値・名前」は、右から開く（図の表示は、動かない）
+  await tapBar(page, 'bar-detail');
+  await tid(page, 'fs-sheet-detail').waitFor();
+  const sh = await rectOf(page, '[data-testid="fs-sheet-detail"]');
+  ok(sh[0] + sh[2] === land.width && sh[3] === land.height && sh[0] >= land.width * 0.4, `横向きの「数値・名前」は、右から開く（${sh}）`);
+  eq([await vbOf(page), await stageOf(page)], [vbL, stageL], '欄を開いても、図の欄・表示は、動かない');
+  await tapOn(page, tid(page, 'fs-sheet-close'));
+  // 縦向きに戻す → 元の表示
+  await turnTo(vp);
+  const vbBack = await vbOf(page);
+  ok(vbBack.every((v, i) => near(v, vbP[i], 1)), `回して戻すと、元の表示（${vbP.map(Math.round)} → ${vbBack.map(Math.round)}）`);
+  eq(await barNameOf(page), name, '回して戻しても、選択は、残る');
+  // 横向きのまま、操作できる（右の帯の「→」で、5cm 動く）
+  await turnTo(land);
+  await tapBar(page, 'bar-right');
+  await until(() => itemNow(page, popA.id), (i) => i.x > popA.x);
+  // 横向きの通常の画面: 「全画面」は、画面の左下に固定（選んだものへの操作の帯にも、下のタブにも、隠れない）。ひと押しで、入り直せる
+  await leaveFs(page);
+  const hit = await tid(page, 'fs-enter').evaluate((el) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); });
+  ok((await onScreen(page, tid(page, 'fs-enter'))) && hit && (await bar(page).count()) === 1, '横向きの通常の画面でも、「全画面」を、そのまま押せる（帯・下のタブに、隠れない）');
+  await enterFs(page);
+  eq([await rectOf(page, '.editor.is-full'), await barNameOf(page)], [[0, 0, land.width, land.height], name], '横向きのまま、入り直せる（選択は、そのまま）');
+}, phone);
+
+add('G5', '全画面編集の中の変更は、その場で保存される。通常の画面に戻っても、編集内容・「元に戻す」の履歴は、そのまま（全画面の中の変更を、通常の画面で取り消せる。通常の画面の変更を、全画面で取り消せる）。再読み込みしても、残る', async ({ page }) => {
+  const { d0, lay0 } = await openEditor(page);
+  const pop = itemsNamed(d0, lay0, 'POPパネル（大）')[0];
+  // 通常の画面で、1 つ変える（→）
+  await showFigure(page);
+  await sleep(200);
+  await tapCm(page, ...midCm(d0, pop));
+  await until(() => bar(page).count());
+  await tapBar(page, 'bar-right');
+  const p1 = await until(() => itemNow(page, pop.id), (i) => i.x > pop.x);
+  // 全画面へ → 選択・履歴は、そのまま。全画面で、もう 1 つ変える（↓）
+  await enterFs(page);
+  ok((await barNameOf(page)).includes('POPパネル（大）'), '通常の画面で選んだものが、全画面でも、選ばれている');
+  eq(await tid(page, 'fs-undo').isDisabled(), false, '通常の画面の変更が、全画面の「戻す」の履歴に入っている');
+  await tapBar(page, 'bar-down');
+  const p2 = await until(() => itemNow(page, pop.id), (i) => i.y > p1.y);
+  // 複製 → 全画面の「戻す」で、直前の 1 つだけを取り消す
+  await tapBar(page, 'bar-duplicate');
+  await until(() => openLayout(page), (l) => l.items.length === lay0.items.length + 1);
+  await tapOn(page, tid(page, 'fs-undo'));
+  await until(() => openLayout(page), (l) => l.items.length === lay0.items.length);
+  eq(JSON.stringify(await itemNow(page, pop.id)), JSON.stringify(p2), '全画面の「戻す」は、直前の 1 つだけを取り消す');
+  // 通常の画面に戻る → 編集内容は、そのまま。「元に戻す」で、全画面の中の変更（↓）を取り消せる
+  await leaveFs(page);
+  eq(JSON.stringify(await itemNow(page, pop.id)), JSON.stringify(p2), '通常の画面に戻っても、編集内容は、そのまま');
+  await undoTap(page);
+  await until(() => itemNow(page, pop.id), (i) => i.x === p1.x && i.y === p1.y);
+  // もう一度、全画面へ → 全画面の「戻す」で、通常の画面の変更（→）も、取り消せる
+  await enterFs(page);
+  await tapOn(page, tid(page, 'fs-undo'));
+  await until(() => itemNow(page, pop.id), (i) => i.x === pop.x && i.y === pop.y);
+  eq([await tid(page, 'fs-undo').isDisabled(), JSON.stringify(await openLayout(page))], [true, JSON.stringify(lay0)], '初めの図に戻る（戻すものが、無くなる）');
+  // 全画面の中の変更は、その場で保存されている（再読み込みしても、残る。全画面のままには、ならない）
+  await tapCm(page, ...midCm(d0, pop));
+  await until(() => bar(page).count());
+  await tapBar(page, 'bar-rotate');
+  await until(() => itemNow(page, pop.id), (i) => i.rot === 90);
+  await page.reload();
+  await page.waitForSelector('.app__tabs');
+  eq([(await itemNow(page, pop.id)).rot, await page.locator('html.kkl-fs').count(), await fsCount(page)], [90, 0, 0], '再読み込みしても、全画面の中の変更が残る（通常の画面で開く）');
+}, phone);
+
+add('G6', '位置のロック（スマホ・全画面）: ロックした備品は、なぞっても動かない（拡大中は、図の表示が動く）。回転・傾き・微調整・反転・削除は、押せない。数値の欄も、打てない。複製は、使える（複製は、ロックされない）。鍵の印が、図に出る。押せば選べて、ロックを外すと、また動かせる。ロックだけの変更も、「戻す」で戻る。グループは、まとまりごと', async ({ page }) => {
+  const { d0, lay0 } = await openEditor(page);
+  const pop = itemsNamed(d0, lay0, 'POPパネル（大）')[0];
+  await enterFs(page);
+  const vb0 = await vbOf(page);
+  const t = await touches(page);
+  await tapCm(page, ...midCm(d0, pop));
+  await until(() => bar(page).count());
+  await tapBar(page, 'bar-lock');
+  const locked = await until(() => itemNow(page, pop.id), (i) => i.lock === true);
+  eq([await page.locator(`svg.layout-svg [data-lock="${pop.id}"]`).count(), await tid(page, 'bar-lock').getAttribute('aria-pressed'), (await barNameOf(page)).includes('🔒')], [1, 'true', true], '鍵の印が出る。ボタンは、入った状態');
+  const dis = async (ids) => Promise.all(ids.map((id) => tid(page, id).isDisabled()));
+  eq(await dis(['bar-rotate', 'bar-turn45', 'bar-delete', 'bar-left', 'bar-up', 'bar-down', 'bar-right', 'bar-flip-x', 'bar-flip-y', 'bar-duplicate', 'bar-detail']),
+    [true, true, true, true, true, true, true, true, true, false, false], 'ロック中は、回転・傾き・削除・微調整・反転を押せない（複製・数値の欄は、押せる）');
+  // なぞっても、動かない
+  await t.drag(await screenOf(page, ...midCm(d0, pop)), 36, 30);
+  await sleep(200);
+  eq(JSON.stringify(await itemNow(page, pop.id)), JSON.stringify(locked), 'ロックしたものは、なぞっても、動かない');
+  // 拡大しているときは、ロックしたものの上をなぞると、図の表示が動く（何もない所と同じ）
+  await tapOn(page, tid(page, 'fs-zoom-sel'));
+  const vb1 = await until(() => vbOf(page), (v) => v[2] < vb0[2] * 0.9);
+  await t.drag(await screenOf(page, ...midCm(d0, pop)), -40, -30);
+  const vb2 = await vbOf(page);
+  ok(vb2[0] > vb1[0] + 5 && vb2[1] > vb1[1] + 5, `ロックしたものの上をなぞると、図の表示が動く（${vb1.map(Math.round)} → ${vb2.map(Math.round)}）`);
+  eq(JSON.stringify(await itemNow(page, pop.id)), JSON.stringify(locked), '表示が動いても、ロックしたものは、動かない');
+  await tapOn(page, tid(page, 'fs-fit'));
+  await until(() => vbOf(page), (v) => same(v, vb0));
+  // 「数値・名前」: 位置・大きさ・傾きの欄は、打てない
+  await tapBar(page, 'bar-detail');
+  await tid(page, 'fs-sheet-detail').waitFor();
+  eq([await selNum(page, 'x').isDisabled(), await selNum(page, 'y').isDisabled(), await selNum(page, 'item-w').isDisabled(), await selNum(page, 'angle').isDisabled(), await tid(page, 'lock-hint').count(), await tid(page, 'sel-lock').innerText()],
+    [true, true, true, true, 1, 'ロックを外す'], 'ロック中は、位置・大きさ・傾きの欄は、打てない（外し方を、案内する）');
+  await tapOn(page, tid(page, 'fs-sheet-close'));
+  // 複製は、ロックされない（元は、ロックのまま）
+  await tapBar(page, 'bar-duplicate');
+  const lay2 = await until(() => openLayout(page), (l) => l.items.length === lay0.items.length + 1);
+  const copy = lay2.items.find((i) => !lay0.items.some((o) => o.id === i.id));
+  eq([copy.lock, lay2.items.find((i) => i.id === pop.id).lock], [undefined, true], '複製は、ロックされない（元は、ロックのまま）');
+  await tapOn(page, tid(page, 'fs-undo'));
+  await until(() => openLayout(page), (l) => l.items.length === lay0.items.length);
+  // ロックしたものも、押せば選べる → ロックを外す → また動かせる
+  await tapCm(page, ...midCm(d0, pop));
+  await until(() => bar(page).count());
+  eq(await tid(page, 'bar-lock').getAttribute('aria-pressed'), 'true', 'ロックしたものも、押せば選べる');
+  await tapBar(page, 'bar-lock');
+  await until(() => itemNow(page, pop.id), (i) => i.lock === undefined);
+  eq(await page.locator('svg.layout-svg [data-lock]').count(), 0, 'ロックを外すと、鍵の印が消える');
+  await t.drag(await screenOf(page, ...midCm(d0, pop)), -18, 12);
+  const p3 = await until(() => itemNow(page, pop.id), (i) => i.x !== pop.x || i.y !== pop.y);
+  // ロックだけの変更も、「戻す」で戻る（図は、変わらない）
+  await tapBar(page, 'bar-lock');
+  await until(() => itemNow(page, pop.id), (i) => i.lock === true);
+  await tapOn(page, tid(page, 'fs-undo'));
+  eq(JSON.stringify(await until(() => itemNow(page, pop.id), (i) => i.lock === undefined)), JSON.stringify(p3), 'ロックだけの変更を、「戻す」で戻せる（位置は、そのまま）');
+  // グループは、まとまりごと、ロックされる（1 台をなぞっても、どれも動かない）
+  const tables = lay0.items.filter((i) => i.groupId && i.groupId === lay0.items.find((x) => x.groupId).groupId);
+  await tapCm(page, ...midCm(d0, tables[0]));
+  await until(() => barNameOf(page).catch(() => ''), (s) => s.includes('グループ'));
+  await tapBar(page, 'bar-lock');
+  await until(() => openLayout(page), (l) => l.items.some((i) => i.groupId === tables[0].groupId && i.lock));
+  await t.drag(await screenOf(page, ...midCm(d0, tables[1])), 30, 24);
+  await sleep(200);
+  const lay5 = await openLayout(page);
+  eq(tables.map((tb) => { const n = lay5.items.find((i) => i.id === tb.id); return [n.x, n.y]; }), tables.map((tb) => [tb.x, tb.y]), 'ロックしたグループは、どの 1 台をなぞっても、動かない');
+  ok((await page.locator('svg.layout-svg [data-lock]').count()) >= 1, 'グループにも、鍵の印が出る');
+}, phone);
+
+add('G7', '複数選択（スマホ・全画面）: 「複数選択」を入れて、備品を順に押すと、選び足せる（もう一度押すと、外れる。何もない所を押しても、外れない）。選んだものの上をなぞると、まとめて動く。まとめて、そろえる・等間隔・ロック・削除ができる。「同じ種類」「すべて」で、まとめて選べる。✕ で、やめる', async ({ page }) => {
+  const { d0, lay0 } = await openEditor(page);
+  const desks = itemsNamed(d0, lay0, '商談席テーブル');     // 縦に 3 台（90×130cm）
+  eq(desks.map((i) => [i.x, i.y]), [[285, 265], [285, 445], [285, 625]], '前提: 商談席テーブルの位置');
+  await enterFs(page);
+  const t = await touches(page);
+  const stage = await stageOf(page), vb0 = await vbOf(page);
+  const now = (l, k) => l.items.find((i) => i.id === desks[k].id);
+  const named = (re) => until(() => barNameOf(page).catch(() => ''), (s) => re.test(s));
+  // 何も選んでいないときの帯から、複数選択を入れる → 備品を、順に押す
+  await tapFs(page, 'bar-multi');
+  await tid(page, 'multibar').waitFor();
+  await tapCm(page, ...midCm(d0, desks[0]));
+  await named(/商談席テーブル/);
+  await tapCm(page, ...midCm(d0, desks[1]));
+  await named(/2 台を選択中/);
+  eq([await stageOf(page), await vbOf(page)], [stage, vb0], '選び足しても、図の欄・表示は、動かない');
+  // もう一度押すと、外れる。押し直すと、また入る
+  await tapCm(page, ...midCm(d0, desks[1]));
+  await named(/^(?!.*2 台)/);
+  await tapCm(page, ...midCm(d0, desks[1]));
+  await named(/2 台を選択中/);
+  // 何もない所（会場区画の上）を押しても、選択は、外れない
+  await tapCm(page, 700, 800);
+  ok(/2 台を選択中/.test(await barNameOf(page)), '何もない所を押しても、選択は、外れない');
+  // 選んだものの上をなぞる → まとめて、同じだけ動く（選んでいないものは、動かない）
+  await t.drag(await screenOf(page, ...midCm(d0, desks[0])), -10, 10);
+  const lay1 = await until(() => openLayout(page), (l) => now(l, 0).x !== 285 || now(l, 0).y !== 265);
+  const dx = now(lay1, 0).x - 285, dy = now(lay1, 0).y - 265;
+  ok(dx < 0 && dy > 0, `なぞった向きに動く（${dx}, ${dy}）`);
+  eq([now(lay1, 1).x - 285, now(lay1, 1).y - 445, now(lay1, 2).x, now(lay1, 2).y], [dx, dy, 285, 625], 'まとめて、同じだけ動く（選んでいないものは、動かない）');
+  ok(/2 台を選択中/.test(await barNameOf(page)), 'まとめて動かしたあとも、選択は、そのまま');
+  // 3 台目を足して、そろえる・等間隔
+  await tapCm(page, ...midCm(d0, desks[2]));
+  await named(/3 台を選択中/);
+  await tapBar(page, 'bar-detail');
+  await tid(page, 'fs-sheet-detail').waitFor();
+  await tapOn(page, tid(page, 'align-left'));
+  const lay2 = await until(() => openLayout(page), (l) => now(l, 2).x === 285 + dx);
+  eq([now(lay2, 0).x, now(lay2, 1).x, now(lay2, 2).x], [285 + dx, 285 + dx, 285 + dx], '左に、そろう');
+  eq(await tid(page, 'align-left').isDisabled(), true, 'そろっている間は、押せない');
+  await tapOn(page, tid(page, 'distribute-y'));
+  const lay3 = await until(() => openLayout(page), (l) => now(l, 1).y !== now(lay2, 1).y);
+  const gaps = [now(lay3, 1).y - now(lay3, 0).y - 130, now(lay3, 2).y - now(lay3, 1).y - 130];
+  ok(near(gaps[0], gaps[1], 1) && now(lay3, 0).y === now(lay2, 0).y && now(lay3, 2).y === 625, `縦に、等間隔（両端は、動かない。すき間 ${gaps}）`);
+  await tapOn(page, tid(page, 'fs-sheet-close'));
+  // まとめてロック → 鍵の印が 3 つ。まとめて、外す
+  await tapBar(page, 'bar-lock');
+  await until(() => openLayout(page), (l) => desks.every((_, k) => now(l, k).lock === true));
+  eq([await page.locator('svg.layout-svg [data-lock]').count(), (await barNameOf(page)).includes('ロックを含む')], [3, true], '3 台に、鍵の印');
+  await t.drag(await screenOf(page, now(lay3, 0).x + 45, now(lay3, 0).y + 65), 30, 0);
+  await sleep(200);
+  eq(JSON.stringify((await openLayout(page)).items), JSON.stringify((await until(() => openLayout(page), (l) => desks.every((_, k) => now(l, k).lock === true))).items), 'ロックを含む間は、まとめて、動かない');
+  eq(now(await openLayout(page), 0).x, 285 + dx, 'ロックを含む間は、まとめて、動かない（位置）');
+  await tapBar(page, 'bar-lock');
+  await until(() => openLayout(page), (l) => desks.every((_, k) => now(l, k).lock === undefined));
+  // ✕ で、選択と、複数選択が、終わる
+  await tapBar(page, 'bar-close');
+  eq([await bar(page).count(), await tid(page, 'multibar').count(), await tid(page, 'fs-idle').count()], [0, 0, 1], '✕ で、選択と、複数選択が、終わる');
+  // 1 つ選んでから、帯の「複数選択」→「同じ種類」: 同じ種類の備品が、すべて選ばれる → まとめて削除 → 「戻す」
+  const stools = itemsNamed(d0, lay0, '椅子（その他）');
+  await tapCm(page, ...midCm(d0, stools[0]));
+  await named(/椅子（その他）/);
+  await tapBar(page, 'bar-multi');
+  await tapBar(page, 'bar-same');
+  await named(new RegExp(`${stools.length} 台を選択中`));
+  await tapBar(page, 'bar-delete');
+  await until(() => openLayout(page), (l) => l.items.length === lay0.items.length - stools.length);
+  await tapOn(page, tid(page, 'fs-undo'));
+  await until(() => openLayout(page), (l) => l.items.length === lay0.items.length);
+  // 「すべて」: 備品が、すべて選ばれる
+  await tid(page, 'multibar').waitFor();
+  await tapFs(page, 'bar-all');
+  await named(new RegExp(`${lay0.items.length} 台を選択中`));
+  await tapBar(page, 'bar-close');
+  eq([await bar(page).count(), await tid(page, 'fs-idle').count()], [0, 1], '✕ で、やめる');
+}, phone);
+
+add('G8', 'PC でも、全画面編集・位置のロック・複数選択を使える: Shift を押しながらクリックで、選び足す（ドラッグ・矢印キーで、まとめて動く）。ロックしたものは、ドラッグ・矢印キー・Delete で、動かない・消えない。ロックだけの変更では、版は、進まない。ロックは、PNG・書き出すファイルには、入らない。「全画面」で、図が、ウィンドウいっぱいになり、「数値・名前」は、右に開く。Esc で、開いた欄 → 全画面の順に、閉じる。周辺環境も、ロックできる', async ({ page }) => {
+  const { d0, lay0 } = await openEditor(page);
+  const [popA, popB] = itemsNamed(d0, lay0, 'POPパネル（大）');
+  const vp = page.viewportSize();
+  const get = (l, it) => l.items.find((i) => i.id === it.id);
+  const at = (it) => screenOf(page, ...midCm(d0, it));
+  const shiftClick = async (q) => { await page.keyboard.down('Shift'); await page.mouse.click(q.x, q.y); await page.keyboard.up('Shift'); };
+  const dragBy = async (q, dx, dy) => { await page.mouse.move(q.x, q.y); await page.mouse.down(); await page.mouse.move(q.x + dx, q.y + dy, { steps: 6 }); await page.mouse.up(); await sleep(200); };
+  // (1) 通常の画面: Shift を押しながらクリックで、選び足す。ドラッグで、まとめて動く。Ctrl+Z で戻る
+  await showFigure(page);
+  await sleep(200);
+  let q = await at(popA);
+  await page.mouse.click(q.x, q.y);
+  await until(() => selPanel(page).innerText(), (s) => s.includes('POPパネル（大）'));
+  await shiftClick(await at(popB));
+  await until(() => selPanel(page).innerText(), (s) => s.includes('2 台を選択中'));
+  await dragBy(await at(popA), -24, 30);
+  const lay1 = await until(() => openLayout(page), (l) => get(l, popA).x !== popA.x || get(l, popA).y !== popA.y);
+  eq([get(lay1, popB).x - popB.x, get(lay1, popB).y - popB.y], [get(lay1, popA).x - popA.x, get(lay1, popA).y - popA.y], 'ドラッグで、まとめて、同じだけ動く');
+  await page.keyboard.press('Control+z');
+  await until(() => openLayout(page), (l) => get(l, popA).x === popA.x && get(l, popA).y === popA.y && get(l, popB).x === popB.x);
+  // (2) PNG を出す（→「出力済み」）。ロックだけの変更では、版は、進まない。PNG も、変わらない（鍵の印は、出力に入らない）
+  const png0 = await exportPng(page);
+  eq(await versionStatus(page), 'issued', '出力すると、「出力済み」');
+  const v0 = (await openLayout(page)).version;
+  await showFigure(page);
+  await sleep(200);
+  q = await at(popA);
+  await page.mouse.click(q.x, q.y);
+  await until(() => selPanel(page).innerText(), (s) => s.includes('POPパネル（大）'));
+  await clickOn(page, selPanel(page).locator('[data-testid="sel-lock"]'));
+  const lk = await until(() => openLayout(page), (l) => get(l, popA).lock === true);
+  eq([lk.version, await versionStatus(page), await page.locator(`svg.layout-svg [data-lock="${popA.id}"]`).count()], [v0, 'issued', 1], 'ロックだけの変更では、版は、進まない（出力済みのまま。図には、鍵の印）');
+  const png1 = await exportPng(page);
+  const shot = async (buf) => JSON.stringify(await pixelsOf(page, buf, 'image/png', Array.from({ length: 400 }, (_, k) => [40 + (k % 20) * 60, 40 + Math.floor(k / 20) * 40])));
+  eq(await shot(png1), await shot(png0), 'ロックしても、PNG の出力は、変わらない（鍵の印は、出力に入らない）');
+  // (3) ロックしたものは、ドラッグ・矢印キー・Delete で、動かない・消えない
+  await showFigure(page);
+  await sleep(200);
+  await dragBy(await at(popA), 40, 40);
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Delete');
+  await sleep(300);
+  eq(JSON.stringify(get(await openLayout(page), popA)), JSON.stringify(get(lk, popA)), 'ロックしたものは、ドラッグ・矢印キー・Delete で、動かない・消えない');
+  eq((await openLayout(page)).items.length, lay0.items.length, 'ロックしたものは、消えない');
+  // (4) ファイルに書き出しても、ロックは、入らない
+  const [dl] = await Promise.all([page.waitForEvent('download'), clickOn(page, tid(page, 'file-export'))]);
+  const file = JSON.parse((await saved(dl)).toString('utf8'));
+  eq([file.layout.items.length, JSON.stringify(file).includes('"lock"')], [lay0.items.length, false], '書き出したファイルに、ロックは、入らない');
+  // (5) 全画面（PC）: 図が、ウィンドウいっぱい。「数値・名前」は、右に開く（図の欄の大きさ・表示は、動かない）
+  await enterFs(page, clickOn);
+  eq(await rectOf(page, '.editor.is-full'), [0, 0, vp.width, vp.height], '全画面の枠は、ウィンドウいっぱい');
+  const stage = await stageOf(page), vb = await vbOf(page);
+  ok(stage[2] === vp.width && stage[3] >= vp.height * 0.85, `図の欄（${stage}）は、ウィンドウの幅いっぱい・高さの 85% 以上`);
+  ok((await barNameOf(page)).includes('POPパネル（大）'), '全画面でも、選択は、そのまま');
+  await tid(page, 'bar-detail').click();
+  const sh = await until(() => rectOf(page, '[data-testid="fs-sheet-detail"]'));
+  ok(sh[0] + sh[2] === vp.width && sh[2] <= vp.width * 0.4 && sh[1] >= stage[1], `「数値・名前」は、右に開く（${sh}）`);
+  eq([await stageOf(page), await vbOf(page)], [stage, vb], '欄を開いても、図の欄・表示は、動かない');
+  // Esc: 開いた欄 → 全画面の順に、閉じる
+  await page.keyboard.press('Escape');
+  await until(async () => (await tid(page, 'fs-sheet-detail').count()) === 0);
+  eq(await fsCount(page), 1, 'Esc の 1 回目は、欄だけを閉じる');
+  // 全画面の中: ロックを外す（版は、進まない）→ Shift を押しながらクリックで、選び足す → 矢印キーで、まとめて動く（図が変わるので、版が進む）
+  await tid(page, 'bar-lock').click();
+  eq((await until(() => openLayout(page), (l) => get(l, popA).lock === undefined)).version, v0, 'ロックを外すだけでは、版は、進まない');
+  await shiftClick(await at(popB));
+  await until(() => barNameOf(page), (s) => /2 台を選択中/.test(s));
+  await page.keyboard.press('ArrowDown');
+  const lay5 = await until(() => openLayout(page), (l) => get(l, popA).y > popA.y);
+  eq([get(lay5, popB).y - popB.y, lay5.version > v0], [get(lay5, popA).y - popA.y, true], '矢印キーで、まとめて動く（図が変わるので、版が進む）');
+  await page.keyboard.press('Escape');
+  await until(async () => (await fsCount(page)) === 0);
+  eq([await page.locator('html.kkl-fs').count(), (await selPanel(page).innerText()).includes('2 台を選択中')], [0, true], 'Esc で、通常の画面に戻る（選択は、そのまま）');
+  // (6) 周辺環境も、ロックできる（数値の欄は、打てない。ドラッグしても、動かない）
+  await layerTo(page, '周辺環境（雛形）');
+  const deco = lay0.env.find((e) => e.label === 'DECO HOME');
+  await showFigure(page);
+  await sleep(200);
+  q = await screenOf(page, deco.x + deco.w / 2, deco.y + deco.h / 2);
+  await page.mouse.click(q.x, q.y);
+  await selPanel(page).locator('[data-testid="env-size"]').waitFor();
+  await clickOn(page, selPanel(page).locator('[data-testid="sel-lock"]'));
+  await until(() => openLayout(page), (l) => l.env.find((e) => e.id === deco.id).lock === true);
+  eq([await selNum(page, 'x').isDisabled(), await selNum(page, 'w').isDisabled(), await tid(page, 'lock-hint').count(), await page.locator(`svg.layout-svg [data-lock="${deco.id}"]`).count()], [true, true, 1, 1], '周辺環境のロック: 数値の欄は、打てない。鍵の印が出る');
+  await showFigure(page);
+  await sleep(200);
+  await dragBy(await screenOf(page, deco.x + deco.w / 2, deco.y + deco.h / 2), -60, 30);
+  const e1 = (await openLayout(page)).env.find((e) => e.id === deco.id);
+  eq([e1.x, e1.y, e1.w, e1.h], [deco.x, deco.y, deco.w, deco.h], 'ロックした周辺環境は、ドラッグしても、動かない');
+});
+
+add('G9', '会場の雛形の編集でも、全画面編集を使える（スマホ）: 周辺環境・図形を「＋ 追加」から足せる。備品・複数選択は、出ない（雛形には、備品を置かない）。ロックした周辺環境は、なぞっても動かない。「終了」で、会場の画面に戻る', async ({ page }) => {
+  await loadSample(page);
+  await tab(page, '会場');
+  const card = page.locator('[data-testid="venue-card"]').first();
+  await tapOn(page, card.locator('[data-testid="venue-edit-template"]'));
+  await page.waitForSelector('svg.layout-svg');
+  const env0 = (await appData(page)).venues[0].template.env;
+  const vp = page.viewportSize();
+  await enterFs(page);
+  eq(await rectOf(page, '.editor.is-full'), [0, 0, vp.width, vp.height], '雛形の編集でも、全画面の枠は、画面いっぱい');
+  eq([await tid(page, 'fs-bottom').locator('[data-testid="bar-multi"]').count(), await tid(page, 'fs-sync').count()], [0, 1], '雛形の編集では、複数選択は、出ない（保存の状態は、出る）');
+  await tapOn(page, tid(page, 'fs-add'));
+  const add1 = tid(page, 'fs-sheet-add');
+  await add1.waitFor();
+  eq([await add1.locator('[data-testid^="quick-part-"]').count(), (await add1.locator('[data-testid^="quick-env-"]').count()) > 0, (await add1.locator('[data-testid^="quick-free-"]').count()) > 0], [0, true, true], '「追加」の欄: 周辺環境・図形だけ（備品は、出ない）');
+  await tapOn(page, add1.locator('[data-testid="quick-env-shop"]'));
+  const env1 = await until(async () => (await appData(page)).venues[0].template.env, (e) => e.length === env0.length + 1);
+  const shop = env1.find((e) => !env0.some((o) => o.id === e.id));
+  await until(async () => (await tid(page, 'fs-sheet-add').count()) === 0 && (await bar(page).count()) === 1);
+  // ロック → なぞっても、動かない
+  await tapBar(page, 'bar-lock');
+  await until(async () => (await appData(page)).venues[0].template.env.find((e) => e.id === shop.id), (e) => e.lock === true);
+  const t = await touches(page);
+  await t.drag(await screenOf(page, shop.x + shop.w / 2, shop.y + shop.h / 2), 30, 24);
+  await sleep(200);
+  const e2 = (await appData(page)).venues[0].template.env.find((e) => e.id === shop.id);
+  eq([e2.x, e2.y], [shop.x, shop.y], 'ロックした周辺環境は、なぞっても、動かない');
+  await leaveFs(page);
+  eq([await page.locator('html.kkl-fs').count(), await card.locator('[data-testid="venue-edit-template"]').innerText()], [0, '雛形を閉じる'], '「終了」で、会場の画面（雛形の編集）に戻る');
+}, phone);
+
 // ── 実行 ────────────────────────────────────────────────────
 async function startServer() {
   if (process.env.BASE_URL) return { base: process.env.BASE_URL, stop: () => {} };

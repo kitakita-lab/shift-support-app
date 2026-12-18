@@ -1138,7 +1138,11 @@ html.kkl-fs, html.kkl-fs body { overflow: hidden; overscroll-behavior: none; }
 /* 横向きのスマホの、通常の画面: 図の上の欄は、画面の外（下）にあることが多いので、「全画面」を、画面の左下に固定して出す（下のタブの上） */
 @media (orientation: landscape) and (max-height: 560px) and (pointer: coarse) {
   .zoombar .zoombar__fs {
-    position: fixed; z-index: 16; left: max(12px, env(safe-area-inset-left, 0px)); bottom: calc(var(--tabs-h) + 12px + env(safe-area-inset-bottom, 0px));
+    position: fixed; z-index: 16; left: max(12px, env(safe-area-inset-left, 0px)); bottom: calc(12px + env(safe-area-inset-bottom, 0px));
     min-height: 44px; padding: 0 18px; border-radius: 22px; box-shadow: 0 2px 8px rgba(0, 0, 0, .28);
   }
+  .pv .zoombar .zoombar__fs { bottom: calc(var(--tabs-h) + 12px + env(safe-area-inset-bottom, 0px)); }
+  /* 選んだものへの操作の帯が出ている間は、その上に出す（帯の下に、隠れないように。「元に戻す」の丸いボタンと、同じ） */
+  .editor--bar .zoombar .zoombar__fs { bottom: calc(12px + var(--selbar-h) + env(safe-area-inset-bottom, 0px)); }
+  .pv .editor--bar .zoombar .zoombar__fs { bottom: calc(var(--tabs-h) + 12px + var(--selbar-h) + env(safe-area-inset-bottom, 0px)); }
 }
