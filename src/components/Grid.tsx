@@ -100,7 +100,8 @@ export default function Grid<R>({
                           : <div className="grid__ro" style={{ textAlign: align }}>{val}</div>
                       ) : c.type === 'select' ? (
                         <select {...common} value={val} onChange={(e) => setCell(ri, c, e.target.value)}>
-                          <option value="">（選択）</option>
+                          {/* 空の値に、名前のある列（「形」の四角形、など。Version 7.4）では、「（選択）」を出さない（同じ値の選択肢が、2 つにならないように） */}
+                          {!c.options?.some((o) => o.value === '') && <option value="">（選択）</option>}
                           {/* マスタから消えた値も消さずに見せる */}
                           {val && !c.options?.some((o) => o.value === val) && <option value={val}>（削除済み）</option>}
                           {c.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}

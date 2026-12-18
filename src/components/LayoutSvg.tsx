@@ -128,6 +128,8 @@ const PART_STYLE: Record<PartType['category'], { fill: string; stroke: string; r
 
 /** 区分ごとの色（登録の欄の見本に使う。図の上の描き方は、Item） */
 export const PART_FILL: Record<PartType['category'], { fill: string; stroke: string }> = PART_STYLE;
+/** 制作席でない椅子（商談席・待合など）の色。登録の欄の見本でも使う */
+export const CHAIR_OTHER_FILL: { fill: string; stroke: string } = CHAIR_OTHER;
 
 function Lines({ x, y, lines, size, weight, fill, sub }: {
   x: number; y: number; lines: string[]; size: number; weight?: number; fill: string; sub?: number;

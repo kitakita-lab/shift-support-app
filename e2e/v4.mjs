@@ -5315,8 +5315,10 @@ add('L1', '新しいアイテム（スマホの幅）: レイアウトの「＋ 
   ok((await numbered()).length > 0, '前提: 図に、番号つきのパーツがある');
   // (1) 登録の欄を開く
   eq(await tid(page, 'quickadd-parts').locator('button').last().getAttribute('data-testid'), 'quick-part-new', '「＋ 新しいアイテム」は、「＋ 備品」の並びの最後');
+  eq(await tid(page, 'undo-fab').count(), 1, '前提: スマホの幅では、右下に「元に戻す」が出ている');
   await openItemForm(page, tapOn);
   await sleep(250);
+  eq(await tid(page, 'undo-fab').count(), 0, '登録の欄を開いている間は、右下の「元に戻す」を出さない（欄の文字・ボタンに重ならない）');
   eq(await overflowX(page), 0, '登録の欄は、横にはみ出さない');
   eq((await smallInputs(page)).filter((x) => !x.includes('[')), [], '登録の欄の入力欄は、16px 以上（iPhone で、押したときに画面が拡大しない）');
   for (const id of ['item-submit', 'item-cancel', 'item-shape-ellipse', 'item-tone-white', 'item-icon-snowman', 'item-more']) {
@@ -5328,11 +5330,18 @@ add('L1', '新しいアイテム（スマホの幅）: レイアウトの「＋ 
   await tapOn(page, tid(page, 'item-submit'));
   ok((await tid(page, 'item-error').innerText()).includes('名称を入れてください'), '名称が空のときの案内');
   eq((await appData(page)).partTypes.length, d0.partTypes.length, '名称が空のままでは、登録しない');
+  // 見本の色: 椅子は、席数に数えない椅子（灰色）として登録するので、見本も、その色
+  await tid(page, 'item-category').selectOption('chair');
+  eq(await tid(page, 'item-look').locator('rect').getAttribute('fill'), '#e6e6e6', '区分「椅子」の見本は、登録後の図と同じ色（灰色）');
+  await tid(page, 'item-category').selectOption('other');
   // (2) 候補「雪だるま（大型装飾）」→ 登録して、図に置く
   const white0 = await figure(page).locator('ellipse[fill="#ffffff"]').count();
-  await tapOn(page, tid(page, 'item-preset').filter({ hasText: '雪だるま' }));
+  // 幅の欄に打ったまま（欄にフォーカスがあるまま）、候補を押す: iPhone では、ボタンを押しても、欄のフォーカスが外れない（ここでは、フォーカスを動かさない押し方で、同じ状態にする）
+  await tid(page, 'item-w').fill('80');
+  eq(await tid(page, 'item-w').evaluate((el) => el === document.activeElement), true, '前提: 幅の欄に、フォーカスがある');
+  await tid(page, 'item-preset').filter({ hasText: '雪だるま' }).evaluate((b) => b.click());
   eq([await tid(page, 'item-name').inputValue(), await tid(page, 'item-w').inputValue(), await tid(page, 'item-d').inputValue(), await tid(page, 'item-shape-ellipse').getAttribute('aria-pressed'), await tid(page, 'item-tone-white').getAttribute('aria-pressed'), await tid(page, 'item-icon-snowman').getAttribute('aria-pressed')],
-    ['雪だるま（大型装飾）', '100', '100', 'true', 'true', 'true'], '候補を押すと、名称・寸法・形・色・絵が入る');
+    ['雪だるま（大型装飾）', '100', '100', 'true', 'true', 'true'], '候補を押すと、名称・寸法・形・色・絵が入る（寸法の欄に、前に打った数字が残らない）');
   eq(await tid(page, 'item-error').count(), 0, '候補を押すと、案内は消える');
   await tapOn(page, tid(page, 'item-submit'));
   const d1 = await until(() => appData(page), (d) => !!partNamed(d, '雪だるま（大型装飾）'));
@@ -5342,7 +5351,7 @@ add('L1', '新しいアイテム（スマホの幅）: レイアウトの「＋ 
   eq(d1.partTypes.length, d0.partTypes.length + 1, 'パーツは、1 行だけ増える');
   const lay1 = await openLayout(page);
   eq([lay1.items.length, lay1.items.filter((i) => i.partTypeId === snow.id).length], [lay0.items.length + 1, 1], '図に、1 個置かれる');
-  eq(await tid(page, 'item-form').count(), 0, '登録すると、欄は閉じる');
+  eq([await tid(page, 'item-form').count(), await tid(page, 'undo-fab').count()], [0, 1], '登録すると、欄は閉じる（右下の「元に戻す」が、戻る）');
   ok((await selPanel(page).innerText()).includes('雪だるま（大型装飾）'), '置いたものが、選ばれている');
   eq([await figure(page).locator('g[data-icon="snowman"]').count(), await figure(page).locator('ellipse[fill="#ffffff"]').count()], [1, white0 + 1], '図に、白い円と、雪だるまの絵が出る');
   ok((await figureTexts(page)).some((t) => t.trim() === '雪だるま'), '図に、名前（雪だるま）が出る');
@@ -5484,6 +5493,16 @@ add('L2', '新しいアイテムを、自由に登録する（名称・寸法・
   const cell = (key) => grid.locator('tbody tr').nth(row).locator(`[data-c="${key}"]`);
   eq([await cell('shape').inputValue(), await cell('tone').inputValue(), await cell('icon').inputValue(), await cell('mount').inputValue(), await cell('heightCm').inputValue(), await cell('power').inputValue(), await cell('source').inputValue(), await cell('noTally').inputValue(), await cell('memo').inputValue()],
     ['', 'blue', 'star', 'hang', '250', '1', 'レンタル', '1', '天井のフックから吊る'], '「パーツ」の行に、登録した内容が出る');
+  // 決めていない項目は、その名前（四角形・入れる、など）で出る（「（選択）」には、ならない）。初めからあるパーツの行も、同じ
+  const shownOf = (c) => c.evaluate((el) => el.options[el.selectedIndex].text);
+  const seedRow = (key) => grid.locator('tbody tr').first().locator(`[data-c="${key}"]`);
+  eq([await shownOf(cell('shape')), await shownOf(seedRow('shape')), await shownOf(seedRow('tone')), await shownOf(seedRow('icon')), await shownOf(seedRow('mount')), await shownOf(seedRow('power')), await shownOf(seedRow('noTally'))],
+    ['四角形', '四角形', '区分の色', 'なし', '床置き', '—', '入れる'], '「パーツ」の、決めていない項目の表示');
+  eq(await seedRow('shape').locator('option').allInnerTexts(), ['四角形', '円・楕円'], '「形」の選択肢に、「（選択）」は無い');
+  // 高さ: 上限を超える値は、上限に丸める（黙って消さない）
+  await cell('heightCm').fill('6000');
+  await cell('heightCm').press('Tab');
+  await until(() => appData(page), (d) => partNamed(d, '星のオーナメント')?.heightCm === 5000);
   const projectsBefore = JSON.stringify((await appData(page)).projects);
   await cell('tone').selectOption('pink');
   await cell('shape').selectOption('ellipse');

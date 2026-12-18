@@ -329,7 +329,8 @@ export function PartMaster({ data, setMaster }: Props) {
     { key: 'mount', title: '設置区分', width: 96, type: 'select', options: PART_MOUNTS, get: (p) => p.mount ?? '', set: (p, v) => opt(p, 'mount', isPartMount(v) ? v : undefined) },
     {
       key: 'heightCm', title: '高さ(cm)', width: 80, type: 'number', get: (p) => p.heightCm ?? '',
-      set: (p, v) => { const h = n0(v); return opt(p, 'heightCm', Number.isFinite(h) && h > 0 && h <= PART_SIZE_MAX ? h : undefined); },
+      // 空欄・0 は、未入力に戻す。上限を超える値は、上限に丸める（黙って消さない）
+      set: (p, v) => { const h = n0(v); return opt(p, 'heightCm', Number.isFinite(h) && h > 0 ? Math.min(h, PART_SIZE_MAX) : undefined); },
     },
     { key: 'power', title: '電源', width: 76, type: 'select', options: [{ value: '', label: '—' }, { value: '1', label: '要る' }], get: (p) => (p.power ? '1' : ''), set: (p, v) => opt(p, 'power', v === '1' ? true : undefined) },
     { key: 'source', title: '手配元', width: 120, get: (p) => p.source ?? '', set: (p, v) => opt(p, 'source', v.trim() ? v : undefined) },

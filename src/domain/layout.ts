@@ -255,8 +255,10 @@ export function orderItems(layout: Layout, ids: string[], to: 'front' | 'back', 
   const edge = to === 'front' ? order.slice(-mine.length) : order.slice(0, mine.length);
   if (edge.every((i) => set.has(i.id))) return layout;
   const zs = rest.map((i) => itemZ(i, ptOf(i)));
-  const z = to === 'front' ? Math.max(...zs) + 1 : Math.min(...zs) - 1;
-  return { ...layout, items: layout.items.map((i) => (set.has(i.id) ? { ...i, z } : i)) };
+  // 選んでいるものの中での順は、保つ（グループの中の、卓上のものが、テーブルの下に回らないように）: いまの重なり順の低いものから、段を付ける
+  const levels = [...new Set(mine.map((i) => itemZ(i, ptOf(i))))].sort((a, b) => a - b);
+  const from = to === 'front' ? Math.max(...zs) + 1 : Math.min(...zs) - levels.length;
+  return { ...layout, items: layout.items.map((i) => (set.has(i.id) ? { ...i, z: from + levels.indexOf(itemZ(i, ptOf(i))) } : i)) };
 }
 
 function booth(layout: Layout): EnvElement | undefined {
@@ -1543,7 +1545,7 @@ export function findOverlaps(layout: Layout, partTypes: PartType[]): [PlacedItem
       const A = rs[a], B = rs[b];
       if (A.i.groupId && A.i.groupId === B.i.groupId) continue;
       // 卓上・吊り下げのもの（Version 7.4）は、床置きのものの上に置く（重なりに、数えない）
-      if (A.pt?.mount || B.pt?.mount) continue;
+      if (mountLayer(A.pt) > 0 || mountLayer(B.pt) > 0) continue;
       // どちらかを傾けてあるときは、傾けた形どうしで見る（囲む枠で見ると、斜めに並べただけで、重なりと数えてしまう）
       if (normAngle(A.i.angle) !== 0 || normAngle(B.i.angle) !== 0) {
         if (turnedOverlap({ x: A.i.x, y: A.i.y, w: A.w, h: A.h }, A.i.angle, { x: B.i.x, y: B.i.y, w: B.w, h: B.h }, B.i.angle) > 5) out.push([A.i, B.i]);

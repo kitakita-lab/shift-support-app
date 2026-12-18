@@ -5,7 +5,7 @@
 import { useState } from 'react';
 import { PART_CATEGORIES, PART_ICONS, PART_MOUNTS, PART_TONES, PartDraft, draftProblem, emptyDraft, partFromDraft, presetsLeft } from '../domain/special';
 import { PartCategory, PartIcon, PartMount, PartType, Tone } from '../types';
-import { PART_FILL, TONES } from './LayoutSvg';
+import { CHAIR_OTHER_FILL, PART_FILL, TONES } from './LayoutSvg';
 import NumInput from './NumInput';
 import { PartIconArt } from './partIcons';
 
@@ -21,6 +21,9 @@ export default function ItemForm({ names, onSubmit, onClose }: {
   const [d, setD] = useState<PartDraft>(emptyDraft);
   const [more, setMore] = useState(false);
   const [tried, setTried] = useState(false);
+  // 候補を押した回数。寸法の欄を、作り直すのに使う（数値の欄は、フォーカスがある間、打った文字を見せ続ける。
+  // iPhone では、ボタンを押しても、欄のフォーカスが外れないので、候補の寸法が入っても、前に打った数字のままに見えてしまう）
+  const [seq, setSeq] = useState(0);
   const set = (patch: Partial<PartDraft>) => setD((v) => ({ ...v, ...patch }));
   const presets = presetsLeft(names);
   const problem = draftProblem(d, names);
@@ -28,8 +31,8 @@ export default function ItemForm({ names, onSubmit, onClose }: {
     setTried(true);
     if (!problem) onSubmit(partFromDraft(d));
   };
-  // 見本（登録すると、図に、この形・色・絵で出る）
-  const look = d.tone ? TONES[d.tone] : PART_FILL[d.category];
+  // 見本（登録すると、図に、この形・色・絵で出る）。椅子は、席数に数えない椅子（灰色）として登録する（domain/special.ts の partFromDraft）
+  const look = d.tone ? TONES[d.tone] : d.category === 'chair' ? CHAIR_OTHER_FILL : PART_FILL[d.category];
   return (
     <div className="itemform" data-testid="item-form" role="group" aria-label="新しいアイテムを登録">
       <div className="itemform__head">
@@ -47,7 +50,7 @@ export default function ItemForm({ names, onSubmit, onClose }: {
           <span className="itemform__label">候補</span>
           <div className="itemform__chips" data-testid="item-presets">
             {presets.map((p) => (
-              <button key={p.name} className={d.name === p.name ? 'is-on' : undefined} onClick={() => { setD({ ...p }); setTried(false); }} data-testid="item-preset">
+              <button key={p.name} className={d.name === p.name ? 'is-on' : undefined} onClick={() => { setD({ ...p }); setTried(false); setSeq((n) => n + 1); }} data-testid="item-preset">
                 {p.icon && <Icon icon={p.icon} />}{p.name}
               </button>
             ))}
@@ -67,10 +70,10 @@ export default function ItemForm({ names, onSubmit, onClose }: {
           </select>
         </label>
         <label>幅(cm)
-          <NumInput value={d.widthCm ? String(d.widthCm) : ''} onValue={(v) => set({ widthCm: numOf(v) })} data-testid="item-w" aria-label="幅（cm）" />
+          <NumInput key={`w${seq}`} value={d.widthCm ? String(d.widthCm) : ''} onValue={(v) => set({ widthCm: numOf(v) })} data-testid="item-w" aria-label="幅（cm）" />
         </label>
         <label>奥行(cm)
-          <NumInput value={d.depthCm ? String(d.depthCm) : ''} onValue={(v) => set({ depthCm: numOf(v) })} data-testid="item-d" aria-label="奥行（cm）" />
+          <NumInput key={`d${seq}`} value={d.depthCm ? String(d.depthCm) : ''} onValue={(v) => set({ depthCm: numOf(v) })} data-testid="item-d" aria-label="奥行（cm）" />
         </label>
       </div>
       <div className="itemform__row">
@@ -115,7 +118,7 @@ export default function ItemForm({ names, onSubmit, onClose }: {
             </select>
           </label>
           <label>高さ(cm)
-            <NumInput value={d.heightCm ? String(d.heightCm) : ''} onValue={(v) => set({ heightCm: numOf(v) })} data-testid="item-height" aria-label="高さ（cm）" />
+            <NumInput key={`h${seq}`} value={d.heightCm ? String(d.heightCm) : ''} onValue={(v) => set({ heightCm: numOf(v) })} data-testid="item-height" aria-label="高さ（cm）" />
           </label>
           <label>手配元
             <input value={d.source} onChange={(e) => set({ source: e.target.value })} placeholder="例: 自社・レンタル" maxLength={40} data-testid="item-source" />

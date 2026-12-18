@@ -116,6 +116,15 @@ describe('重なり順', () => {
     const both = orderItems(l0, [ids[1], ids[2]], 'front', parts);
     expect(drawOrder(both.items, parts).map((i) => i.id)).toEqual([ids[0], ids[1], ids[2]]);
     expect(orderItems(both, [ids[1], ids[2]], 'front', parts)).toBe(both);
+    // グループの中の、卓上のものは、テーブルより手前のまま（同じ値にそろえると、並び順に戻って、先に置いた卓上のものが、テーブルの下に回る）
+    const pair = [ids[0], ids[1]];
+    const up = orderItems(l0, pair, 'front', parts);
+    expect(drawOrder(up.items, parts).map((i) => i.id)).toEqual([ids[2], ids[1], ids[0]]);
+    expect(orderItems(up, pair, 'front', parts)).toBe(up);
+    const down = orderItems(l0, pair, 'back', parts);
+    expect(drawOrder(down.items, parts).map((i) => i.id)).toEqual([ids[1], ids[0], ids[2]]);
+    expect(orderItems(down, pair, 'back', parts)).toBe(down);
+    expect(down.items.map((i) => i.id)).toEqual(ids);
   });
   it('1 個だけの図・選んでいないときは、何も変えない', () => {
     expect(orderItems(first, [first.items[0].id], 'front', parts)).toBe(first);

@@ -2582,8 +2582,9 @@ export default function LayoutEditor({
       {bgBar}
       {offerBar}
 
-      {/* ツールバーを閉じている間（スマホの幅の、案件のレイアウトの画面）は、いつも出す（「元に戻す」は、ここだけになる。見えているかの判定を、待たない） */}
-      {(toolsOpen === false || !barVisible) && (
+      {/* ツールバーを閉じている間（スマホの幅の、案件のレイアウトの画面）は、いつも出す（「元に戻す」は、ここだけになる。見えているかの判定を、待たない）。
+          新しいアイテムの登録の欄を開いている間は、出さない（欄の入力は、「元に戻す」の対象でなく、欄の文字・ボタンに重なるため） */}
+      {(toolsOpen === false || !barVisible) && !itemForm && (
         <div className="undofab" data-testid="undo-fab">
           <button onClick={undo} disabled={busy || history.current.length === 0} aria-label="元に戻す（直前の配置の変更を取り消す）">↩ 元に戻す</button>
         </div>
