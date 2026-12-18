@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { Layout, PartImage, PartType } from '../types';
 import { IMG_TOTAL_MAX, figureModel, fingerprint, imageId } from './figure';
 import { addEnv, emptyLayout, setEnvFlag, setEnvText, setItemsText, setShow, sizeItem, updateEnv, withFinish } from './layout';
-import { LAYOUT_FILE_VERSION, LayoutFile, applyLayoutImport, buildLayoutFile, buildTemplateFile, fileSummary, parseLayoutFile, planLayoutImport, templateFromFile } from './layoutFile';
+import { LayoutFile, applyLayoutImport, buildLayoutFile, buildTemplateFile, fileSummary, parseLayoutFile, planLayoutImport, templateFromFile } from './layoutFile';
 import { sampleData } from './seed';
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
@@ -63,7 +63,7 @@ describe('レイアウトファイル（版 3）: 使っていない図は、こ
       { ...withFinish(base), finish: setShow(withFinish(base).finish!, 'version', false) },
       updateEnv(base, base.env.find((e) => e.kind === 'shop')!.id, { tone: 'red' }),
     ];
-    for (const l of uses) expect(buildLayoutFile(venue.name, l, parts).version).toBe(LAYOUT_FILE_VERSION);
+    for (const l of uses) expect(buildLayoutFile(venue.name, l, parts).version).toBe(3);
     // 体裁を有効にしただけ（図に出す項目は、初期値のまま）では、版は上がらない
     expect(buildLayoutFile(venue.name, withFinish(base), parts).version).toBe(1);
   });

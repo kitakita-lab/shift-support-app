@@ -42,7 +42,7 @@ import {
   BG_MIN_OPACITY, DEFAULT_CAPTION, DIMENSION_LABEL, DIMENSION_STATUSES, FINISH_PARTS, FINISH_PART_LABEL,
   addComposite, addEnv, addPart, addedIn, applyTemplate, bbox, boundsOf, bumpIfIssued, calibrateBg, defaultFinish, dragLineEnd, dragSet, dragSizeBg, dragSizeEnv, dragSizeItem, drawAngle, duplicateEnv, duplicateItems, emptyLayout,
   envAngle, envDrawAngle, fitBg, flipEnv, flipItems, hasOwnSize, isAreaEl, isEventEl, isEventEnv, isFreeKind, isLineKind, isOverEl, itemSize, matchBg, moveBg, moveEnv, moveItems, moveZoneWithContents, nextVersion, normAngle,
-  onlyScreenBgChanged, orderEnv, pointInBox, removeEnv, removeItems,
+  onlyScreenBgChanged, orderEnv, orderItems, pointInBox, removeEnv, removeItems,
   removeLastPart, resetItemSize, resizeEnv, rotateItem, rotateItems, sameBg, scaleBg, setEnvAngle, setEnvFlag, setEnvText, setItemsAngle, setItemsText, setShow, shows, sizeEnv, sizeItem, turnBg, turnEnv, turnItems,
   undoTo, ungroup, updateBg, updateEnv, updateItem, usedImages, venueEnv, withAngle, zoneContents,
 } from '../domain/layout';
@@ -62,6 +62,7 @@ import { downloadSvgAsPdf, downloadSvgAsPng } from '../export/pdf';
 import { Composite, DimensionStatus, EnvElement, EnvKind, Finish, Layout, LayoutBg, PaperDir, PartImage, PartType, PlacedItem, Tone, VenueBase, VenueFact, VenueMap, Warning } from '../types';
 import { baseFromPlan } from '../domain/base';
 import Grid, { Col, n0 } from './Grid';
+import ItemForm from './ItemForm';
 import LayoutSvg, { BG_HANDLE, figureBox, figureScale, freeAutoText, itemAutoText } from './LayoutSvg';
 import NumInput from './NumInput';
 import { PHONE, stickyBottom, useMediaQuery } from './useMedia';
@@ -491,6 +492,8 @@ export default function LayoutEditor({
 
   // 待ったあと（ファイルを読む間など）で使う値・関数は、いちばん新しい描画のものを使う。
   // 古い描画の関数は、その時点の一覧（会場・パーツマスタ）から次の一覧を作るので、待つ間に届いた変更（共有データ）を、古い一覧で上書きしてしまう
+  // 「＋ 新しいアイテム」の登録の欄（Version 7.4）を、開いているか
+  const [itemForm, setItemForm] = useState(false);
   const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages, baseNote, baseHold });
   live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages, baseNote, baseHold };
 
@@ -1649,6 +1652,13 @@ export default function LayoutEditor({
     else if (adjusting) lockBg();
     else startAdjust();
   };
+  /** 新しいアイテムを、パーツに登録して、図に 1 個置く（Version 7.4）。置いたものは、選んだ状態にする（すぐ、位置・大きさを決められる） */
+  const registerItem = (pt: PartType) => {
+    if (busy || !onAddPartTypes) return;
+    onAddPartTypes([pt]);
+    addAndSelect(addPart(layout, pt, spawnAt));
+    setItemForm(false);
+  };
   const quickAdd = (
     <div className="quickadd" data-testid="quickadd">
       {mode === 'project' && (
@@ -1661,6 +1671,10 @@ export default function LayoutEditor({
             {composites.map((cp) => (
               <button key={cp.id} onClick={() => addAndSelect(addComposite(layout, cp, partTypes, spawnAt))} aria-label={`${cp.name}（${cp.members.length}台）を追加`} data-testid={`quick-comp-${cp.id}`}>{cp.name}（{cp.members.length}台）</button>
             ))}
+            {/* 特殊什器・装飾など（Version 7.4）: この並びに無いものを、ここから登録して、そのまま置く（パーツに登録され、ほかの案件でも使える） */}
+            {onAddPartTypes && (
+              <button className="quickadd__new quickadd__sep" onClick={() => setItemForm((v) => !v)} aria-expanded={itemForm} data-testid="quick-part-new" aria-label="新しいアイテムを登録して追加">＋ 新しいアイテム</button>
+            )}
           </div>
         </div>
       )}
@@ -2000,6 +2014,9 @@ export default function LayoutEditor({
             <button onClick={() => flip('y')} disabled={!canFlip('y')} data-testid="flip-y" aria-label={selGroup ? '選んだグループを、上下に反転する' : '選んだパーツを、上下に反転する'}>⇅ 上下反転</button>
             {hasOwnSize(selItem) && <button onClick={() => commit(resetItemSize(layout, [selItem.id], partTypes))} data-testid="size-reset">マスタの寸法に戻す</button>}
             <button onClick={duplicate} data-testid="duplicate">{selGroup ? 'グループを複製' : '複製'}</button>
+            {/* 重なり順（Version 7.4）: パーツどうしの、手前・奥。番号（T1・T2…）は、変わらない */}
+            <button onClick={() => commit(orderItems(layout, sel.ids, 'front', partTypes))} disabled={orderItems(layout, sel.ids, 'front', partTypes) === layout} data-testid="item-front" aria-label="パーツの中で、いちばん手前にする">最前面へ</button>
+            <button onClick={() => commit(orderItems(layout, sel.ids, 'back', partTypes))} disabled={orderItems(layout, sel.ids, 'back', partTypes) === layout} data-testid="item-back" aria-label="パーツの中で、いちばん奥にする">最背面へ</button>
             {selGroup && <button onClick={() => { commit(ungroup(layout, selGroup.id)); setSel(null); }}>グループ解除</button>}
             <button onClick={() => commit(removeItems(layout, [selItem.id]))}>{selGroup ? 'この 1 台を削除' : '削除'}</button>
             {selGroup && <button onClick={() => commit(removeItems(layout, layout.items.filter((i) => i.groupId === selGroup.id).map((i) => i.id)))}>グループごと削除</button>}
@@ -2516,6 +2533,9 @@ export default function LayoutEditor({
             <ul className="warnlist">{layoutWarnings.map((w, i) => <li key={i} className={`warnlist__${w.severity}`}>⚠ {w.message}</li>)}</ul>
           )}
           {quickAdd}
+          {mode === 'project' && itemForm && onAddPartTypes && (
+            <ItemForm names={partTypes.map((t) => t.name)} onSubmit={registerItem} onClose={() => setItemForm(false)} />
+          )}
           <div className="zoombar" data-testid="zoombar">
             <button onClick={() => zoom(1 / ZOOM_STEP)} disabled={!view} aria-label="図を縮小">−</button>
             <span className="zoombar__pct" data-testid="zoom-pct">{zoomPercent(view)}%</span>

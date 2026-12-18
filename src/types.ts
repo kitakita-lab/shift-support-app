@@ -61,8 +61,32 @@ export interface PartType {
    * 未設定は work として読む（この項目が無かった頃のデータの席数が、黙って変わらないようにするため）。
    */
   seatRole?: SeatRole;
+  // ── 以下は Version 7.4 で追加（特殊什器・装飾など。どれも任意。無ければ、これまでと同じ） ──
+  /** 形。無ければ、四角形（角の丸みは、区分で決まる）。ellipse＝円・楕円（幅と奥行が同じなら、円） */
+  shape?: PartShape;
+  /** 色。無ければ、区分の色 */
+  tone?: Tone;
+  /** 図に描く絵（アプリに入っている、軽い絵。components/partIcons.tsx）。無ければ、描かない */
+  icon?: PartIcon;
+  /** 高さ（cm。控え。図には出ない） */
+  heightCm?: number;
+  /** 設置区分。無ければ、床置き。卓上・吊り下げのものは、床置きのものより手前に描き、重なりの警告に数えない */
+  mount?: PartMount;
+  /** 電源が要る（控え） */
+  power?: true;
+  /** 手配元（控え。例: 自社・レンタル・会場） */
+  source?: string;
+  /** 備品の集計（試算の「備品」の明細）に入れない。無ければ、入れる（これまでと同じ）。単価のあるパーツを外すと、そのぶんの備品費も、入らなくなる */
+  noTally?: true;
+  /** 設置メモ（控え。図には出ない） */
+  memo?: string;
 }
 export type SeatRole = 'work' | 'other';
+export type PartShape = 'ellipse';
+/** 設置区分（Version 7.4）: table＝卓上（テーブルの上に置く）／hang＝吊り下げ。床置きは、項目を持たない */
+export type PartMount = 'table' | 'hang';
+/** パーツに描く絵（Version 7.4）。値は、保存するので、変えない（足すだけ） */
+export type PartIcon = 'snowman' | 'tree' | 'arch' | 'heart' | 'balloon' | 'star' | 'flower' | 'gift' | 'sign' | 'curtain' | 'box' | 'light';
 
 /** 複数パーツの組み合わせ（L字など）。置くと1グループとして扱う */
 export interface CompositeMember {
@@ -188,6 +212,12 @@ export interface PlacedItem {
    * 案件の図の中に、写しとして持つ（販促物の一覧のような、別の正本は持たない）。あとで販促物を作り直しても、この案件の記録は変わらない
    */
   promo?: Promo;
+  // ── 以下は Version 7.4 で追加（任意。無ければ、これまでと同じ） ──
+  /**
+   * 重なり順（大きいものが、手前）。「最前面へ・最背面へ」で決めたものだけが持つ。無ければ、設置区分で決まる（床置き 0・卓上 1・吊り下げ 2）。
+   * 同じ値どうしは、並び順（後ろのものが、手前）。番号（T1・T2…）・個数・備品費・席数には、関係しない（番号は、並び順のまま）
+   */
+  z?: number;
 }
 
 /**

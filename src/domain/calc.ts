@@ -138,7 +138,8 @@ export function countParts(layout: Layout): Map<string, number> {
 export function partLines(layout: Layout, partTypes: PartType[], days: number): PartLine[] {
   const counts = countParts(layout);
   return partTypes
-    .filter((p) => counts.has(p.id))
+    // 備品の集計に入れないと決めたパーツ（Version 7.4。装飾など）は、明細に出さない（無ければ、これまでどおり、置いたものの全部）
+    .filter((p) => counts.has(p.id) && p.noTally !== true)
     .map((p) => {
       const count = counts.get(p.id) ?? 0;
       const mult = p.costUnit === 'day' ? days : 1;

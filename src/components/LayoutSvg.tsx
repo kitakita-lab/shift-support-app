@@ -21,12 +21,13 @@ import { forwardRef, PointerEvent } from 'react';
 import { FigureBg, FigureEnv, FigureFinish, FigureItem, FigureModel, LEGEND_LABEL, LegendKey, figureTitle } from '../domain/figure';
 import { drawAngle, envDrawAngle, isAreaEl, isFreeKind, isLineKind, isOverEl } from '../domain/layout';
 import { Dir, PartType, Tone } from '../types';
+import { PartIconArt } from './partIcons';
 
 /** タイトル帯の高さ。会期の行があるときは、その分だけ広げる */
 export const headHeight = (hasPeriod: boolean) => (hasPeriod ? 128 : 100);
 const FONT = "'Hiragino Sans','Noto Sans JP','Yu Gothic','Meiryo','IPAPGothic',sans-serif";
 
-const TONES: Record<Tone, { fill: string; stroke: string; text: string }> = {
+export const TONES: Record<Tone, { fill: string; stroke: string; text: string }> = {
   gray:   { fill: '#e9ecf2', stroke: '#a9b4c4', text: '#22403a' },
   purple: { fill: '#ebe3f3', stroke: '#a48fc4', text: '#5d4a7a' },
   green:  { fill: '#dfeccf', stroke: '#8fb277', text: '#2f4a25' },
@@ -84,9 +85,12 @@ const itemTextTurn = (it: FigureItem) => rel((it.textAngle ?? 0) - drawAngle(it.
  * 編集画面が「自動」の大きさを示すのにも使う
  */
 export function itemAutoText(it: FigureItem, k: number): number {
-  if (it.category === 'pop') return 13 * k;
+  // 枠の外に描く表示名（POP は枠の上・絵のあるパーツは枠の下）は、決まった大きさ
+  if (it.category === 'pop' || it.icon) return 13 * k;
   const lines = it.label ? it.label.split('\n') : [];
-  const { along, across } = textRoom(it.w, it.h, itemTextTurn(it));
+  // 円・楕円（Version 7.4）は、角のぶん、使える所が狭い（フリーパーツの楕円と同じ）
+  const part = it.shape === 'ellipse' ? 0.7 : 1;
+  const { along, across } = textRoom(it.w * part, it.h * part, itemTextTurn(it));
   // 枠に収まる文字サイズ（最長行の文字数から概算）
   const longest = Math.max(1, ...lines.map((l) => l.length));
   const fit = Math.min(along / (longest * 0.95), (across * 0.8) / Math.max(1, lines.length) / 1.3);
@@ -121,6 +125,9 @@ const PART_STYLE: Record<PartType['category'], { fill: string; stroke: string; r
   partition: { fill: '#f0e8f6', stroke: '#a48fc4', rx: 4, text: '#22403a' },
   other:     { fill: '#dfeccf', stroke: '#8fb277', rx: 7, text: '#22403a' },
 };
+
+/** 区分ごとの色（登録の欄の見本に使う。図の上の描き方は、Item） */
+export const PART_FILL: Record<PartType['category'], { fill: string; stroke: string }> = PART_STYLE;
 
 function Lines({ x, y, lines, size, weight, fill, sub }: {
   x: number; y: number; lines: string[]; size: number; weight?: number; fill: string; sub?: number;
@@ -394,6 +401,22 @@ function Free({ e, selected, onDown, k = 1, src, touch = 0 }: {
   );
 }
 
+/**
+ * パーツの絵（Version 7.4）。枠の中央に、枠に収まる大きさで描く。パーツを傾けても、絵は、図の上で、まっすぐのまま
+ * （傾けた枠の中で、逆向きに回して戻す）。押す・なぞる操作は、枠が受ける（絵は、受けない）
+ */
+function ItemIcon({ it }: { it: FigureItem }) {
+  if (!it.icon) return null;
+  const size = Math.min(it.w, it.h) * 0.84;
+  const cx = it.x + it.w / 2, cy = it.y + it.h / 2;
+  const back = drawAngle(it.angle);
+  return (
+    <g data-icon={it.icon} transform={`${back ? `rotate(${-back} ${n2(cx)} ${n2(cy)}) ` : ''}translate(${n2(cx - size / 2)} ${n2(cy - size / 2)}) scale(${n2(size / 24)})`} style={{ pointerEvents: 'none' }}>
+      <PartIconArt icon={it.icon} />
+    </g>
+  );
+}
+
 function Item({ it, selected, onDown, k = 1 }: {
   it: FigureItem; selected: boolean;
   onDown?: (ev: PointerEvent, id: string) => void;
@@ -402,23 +425,30 @@ function Item({ it, selected, onDown, k = 1 }: {
 }) {
   const s = { w: it.w, h: it.h };
   const cat = it.category;
-  const st = cat === 'chair' && it.role === 'other' ? CHAIR_OTHER : PART_STYLE[cat];
+  const st0 = cat === 'chair' && it.role === 'other' ? CHAIR_OTHER : PART_STYLE[cat];
+  // 色を決めたパーツ（Version 7.4）は、その色で描く（決めていなければ、区分の色）
+  const tone = it.tone ? TONES[it.tone] : null;
+  const st = tone ? { ...st0, fill: tone.fill, stroke: tone.stroke, text: tone.text } : st0;
+  const round = it.shape === 'ellipse';
   const cx = it.x + s.w / 2, cy = it.y + s.h / 2;
   const lines = it.label ? it.label.split('\n') : [];
-  const framed = cat === 'banner' || cat === 'pop';
+  // バナー・POP の内枠は、四角形のときだけ（絵のあるもの・円のものには、描かない）
+  const framed = (cat === 'banner' || cat === 'pop') && !round && !it.icon;
   // 文字の向きは、パーツの傾きとは別（図の上での向き。決めていなければ、横書き）。phi は、枠に対する向き
   const phi = itemTextTurn(it);
   // 文字の大きさ: 決めてあれば、その大きさ。決めていなければ、枠に収まる大きさ
   const own = it.textSize !== undefined;
   const size = own ? it.textSize! * k : itemAutoText(it, k);
-  const labelAbove = cat === 'pop';
+  // 枠の外に描く表示名: POP は、枠の上。絵のあるパーツ（Version 7.4）は、枠の下（絵と重ならないように）
+  const outside: 'above' | 'below' | null = cat === 'pop' ? 'above' : it.icon ? 'below' : null;
   let text: JSX.Element | null = null;
-  if (lines.length > 0 && labelAbove) {
-    // POP の表示名は、枠の外（文字の向きから見て、上）に、1 行で描く
-    if (phi === 0) text = <Lines x={cx} y={it.y - 11 * k} lines={[lines.join(' ')]} size={size} fill="#333" />;
+  if (lines.length > 0 && outside) {
+    // 枠の外（文字の向きから見て、上か下）に、1 行で描く
+    const side = outside === 'above' ? 1 : -1;
+    if (phi === 0) text = <Lines x={cx} y={outside === 'above' ? it.y - 11 * k : it.y + s.h + 12 * k} lines={[lines.join(' ')]} size={size} fill="#333" />;
     else {
       const t = (phi * Math.PI) / 180, sn = Math.sin(t), cs = Math.cos(t);
-      const d = (s.w * Math.abs(sn) + s.h * Math.abs(cs)) / 2 + 11 * k;
+      const d = ((s.w * Math.abs(sn) + s.h * Math.abs(cs)) / 2 + (outside === 'above' ? 11 : 12) * k) * side;
       const lx = n2(cx + sn * d), ly = n2(cy - cs * d);
       text = <g transform={`rotate(${n2(phi)} ${lx} ${ly})`}><Lines x={lx} y={ly} lines={[lines.join(' ')]} size={size} fill="#333" /></g>;
     }
@@ -428,8 +458,11 @@ function Item({ it, selected, onDown, k = 1 }: {
   }
   return (
     <g transform={turn(drawAngle(it.angle), cx, cy)} onPointerDown={onDown ? (ev) => onDown(ev, it.id) : undefined} style={onDown ? { cursor: 'move' } : { pointerEvents: 'none' }}>
-      <rect x={it.x} y={it.y} width={s.w} height={s.h} rx={Math.min(st.rx, s.w / 2, s.h / 2)} fill={it.known ? st.fill : '#eee'} stroke={it.known ? st.stroke : '#c00'} strokeWidth={1.8} strokeDasharray={it.known ? undefined : '6 4'} />
+      {round
+        ? <ellipse cx={n2(cx)} cy={n2(cy)} rx={s.w / 2} ry={s.h / 2} fill={st.fill} stroke={st.stroke} strokeWidth={1.8} />
+        : <rect x={it.x} y={it.y} width={s.w} height={s.h} rx={Math.min(st.rx, s.w / 2, s.h / 2)} fill={it.known ? st.fill : '#eee'} stroke={it.known ? st.stroke : '#c00'} strokeWidth={1.8} strokeDasharray={it.known ? undefined : '6 4'} />}
       {framed && <rect x={it.x + 5} y={it.y + 5} width={Math.max(0, s.w - 10)} height={Math.max(0, s.h - 10)} fill="#f3f0ea" stroke="#d8d2c4" strokeWidth={1} />}
+      {it.icon && <ItemIcon it={it} />}
       {text}
       {selected && <rect x={it.x - 4} y={it.y - 4} width={s.w + 8} height={s.h + 8} data-noexport="1" fill="none" stroke="#1a73e8" strokeWidth={2.5} strokeDasharray="8 5" />}
     </g>
