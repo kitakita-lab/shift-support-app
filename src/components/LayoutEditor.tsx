@@ -268,6 +268,8 @@ interface Props {
   onSaveAsBase?: () => void;
   /** 会場の基本レイアウトの、いまの登録（「2026-12-17 14:05・パーツ 24 個」。未登録なら、渡さない）。表示するだけ */
   baseNote?: string;
+  /** 会場の雛形の編集で、ファイルの配置を、基本レイアウトに登録しない（共有データの最新の内容を、受け取れていない間。ほかの端末の登録を、確かめずに置き換えないように） */
+  baseHold?: boolean;
   /**
    * PDF を出力したことの記録（project モード）。「版 version として、指紋 fp の図を、issuedAt に出力した」。
    * 受け取った側は、**その時点の最新のレイアウト**に記録を足す（出力の処理中に届いた変更を消さないため）。
@@ -321,7 +323,7 @@ type Sel = { type: 'item'; ids: string[]; primary: string } | { type: 'env'; id:
 
 export default function LayoutEditor({
   mode, layout, onChange, partTypes, composites, projectName = '', venueName = '', venueAliases, startDate = '', endDate = '', warnings = [],
-  onReloadTemplate, onSaveAsTemplate, onSaveAsBase, baseNote, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, toolsOpen,
+  onReloadTemplate, onSaveAsTemplate, onSaveAsBase, baseNote, baseHold, onIssue, onAddPartTypes, facts, foreign = 0, map, onSetMap, venueTemplate, onSaveBgToTemplate, onNeedVenue, images, toolsOpen,
   promoImages, promoBook,
 }: Props) {
   const [layer, setLayer] = useState<'parts' | 'env'>(mode === 'template' ? 'env' : 'parts');
@@ -489,8 +491,8 @@ export default function LayoutEditor({
 
   // 待ったあと（ファイルを読む間など）で使う値・関数は、いちばん新しい描画のものを使う。
   // 古い描画の関数は、その時点の一覧（会場・パーツマスタ）から次の一覧を作るので、待つ間に届いた変更（共有データ）を、古い一覧で上書きしてしまう
-  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages, baseNote });
-  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages, baseNote };
+  const live = useRef({ layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages, baseNote, baseHold });
+  live.current = { layout, partTypes, facts, busy, onChange, onAddPartTypes, map, onSetMap, images, promoImages, baseNote, baseHold };
 
   // ── レイアウトに置いた画像（フリーパーツの「画像」。Version 6.6） ──
   // 画像は、案件に持つ（図とは別の項目）。案件に残すのは、図で使っているものだけ（画像のパーツを消したら、画像も外す）。
@@ -1198,12 +1200,13 @@ export default function LayoutEditor({
       // 配置（パーツ・区画・動線・図形）のあるファイル: 配置ごと、この会場の基本レイアウトとして登録する（Version 7.3。会場の一式を、ファイル 1 つで入れる）。
       // 登録済みの基本レイアウトは、置き換えない（置き換えるのは、案件の編集画面の「この配置を会場の基本レイアウトに登録」から。確かめてから置き換える）
       const arranged = n.zones + n.items;
-      const plan = arranged > 0 && !now.baseNote ? planLayoutImport(res.file, now.partTypes, takeMap) : null;
+      const plan = arranged > 0 && !now.baseNote && !now.baseHold ? planLayoutImport(res.file, now.partTypes, takeMap) : null;
       const extra = [
         arranged === 0 ? ''
           : plan ? `ファイルにある配置（区画・動線・図形 ${n.zones} 個・パーツ ${n.items} 個）は、雛形には入れず、この会場の「基本レイアウト」として登録します（この会場でレイアウトを作るときに、「基本レイアウトから作成」で使えます。「元に戻す」では戻りません。不要なら、上の「登録を解除」で消せます）。${
             plan.newParts.length > 0 ? `\nパーツマスタに無いパーツ ${plan.newParts.length} 種類（${plan.newParts.slice(0, 4).map((x) => x.name).join('、')}${plan.newParts.length > 4 ? ' ほか' : ''}）を、単価 0 円で足します。` : ''}`
-            : `ファイルにある区画・動線・パーツ・案件ごとの図形（${arranged} 個）は、雛形には入れません。この会場の基本レイアウトは、登録済み（${now.baseNote}）のため、そのままにします（ファイルの配置で置き換えるときは、案件のレイアウトに読み込んでから、「この配置を会場の基本レイアウトに登録」を押してください）。`,
+            : now.baseNote ? `ファイルにある区画・動線・パーツ・案件ごとの図形（${arranged} 個）は、雛形には入れません。この会場の基本レイアウトは、登録済み（${now.baseNote}）のため、そのままにします（ファイルの配置で置き換えるときは、案件のレイアウトに読み込んでから、「この配置を会場の基本レイアウトに登録」を押してください）。`
+            : `ファイルにある区画・動線・パーツ・案件ごとの図形（${arranged} 個）は、雛形には入れません。共有データの最新の内容を確認できていないため、基本レイアウトへの登録は、いまは行いません（接続を確かめてから、もう一度このファイルを読み込むと、登録できます）。`,
         added > 0 ? `ファイルの会場情報 ${added} 件を、いまの会場情報に足します（いまの行は消しません）。足した会場情報は「元に戻す」では戻りません。不要なら、下の「会場情報」の表で消してください。` : '',
       ].filter(Boolean).join('\n');
       if (!window.confirm(`${from}ファイルを、会場「${venueName || '（名称未設定）'}」の雛形として読み込みます。\nいまの雛形（周辺環境・図面サイズ・未確認事項・寸法の確認状況）は、ファイルの内容に置き換わります。会場名・会場費・別名は変わりません。${extra ? `\n\n${extra}` : ''}${mapNote}\n\nよろしいですか？（雛形は「元に戻す」で戻せます）`)) return;

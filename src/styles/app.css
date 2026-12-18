@@ -668,10 +668,11 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .lsrc { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin: 6px 0 8px; }
 .lsrc__card { min-height: 56px; }
 .lsrc__card--main { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.lsrc__card:disabled { background: #f6f6f4; color: var(--sub); cursor: default; }
-.lsrc__name { font-weight: 700; }
+/* 押せないカード（基本レイアウトが未登録）: 登録のしかたを書いた文が、読める濃さのままにする（ボタン共通の「薄くする」を、ここでは使わない。地の色と文字の色で、押せないことを示す） */
+.lsrc__card:disabled { background: #f6f6f4; color: var(--sub); cursor: default; opacity: 1; }
+.lsrc__name { font-weight: 700; overflow-wrap: anywhere; }
 .lsrc__badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; vertical-align: 1px; }
-.lsrc__sub { color: var(--sub); font-size: 12px; }
+.lsrc__sub { color: var(--sub); font-size: 12px; overflow-wrap: anywhere; }
 .lsrc__past { margin: 4px 0 8px; }
 @media (max-width: 700px) {
   /* スマホの幅では、小さい図を左・説明を右に並べる（選択肢の全部が、ほぼ 1 画面に収まるように。縦に並べると、図 3 枚で、3 画面ぶんになる） */
@@ -687,6 +688,12 @@ button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: no
 .vbase { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; max-width: 900px; margin-bottom: 6px; }
 .vbase__thumb { flex: 0 0 240px; max-width: 100%; }
 .vbase__body { flex: 1 1 240px; min-width: 0; }
+@media (max-width: 700px) {
+  /* スマホの幅では、小さい図を左・登録の状態を右に並べる（縦に並べると、すぐ下の「雛形の編集」が、1 画面ぶん下がる） */
+  .vbase { flex-wrap: nowrap; gap: 10px; }
+  .vbase__thumb { flex: 0 0 116px; }
+  .vbase__body { flex: 1 1 0; }
+}
 /* 「この配置を会場の基本レイアウトに登録」は、開催のたびに使う操作なので、指で押しやすい高さにする（スマホの幅では、ほかのボタンは 36px） */
 .panel__btns--base button { min-height: 44px; font-weight: 700; }
 

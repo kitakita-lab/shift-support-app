@@ -11,7 +11,7 @@
 //   - 会場の行の、ほかの項目（雛形・会場情報・会場図・会場費・メモ・別名）には、触れない
 import { Layout, PartImage, Project, Venue, VenueBase } from '../types';
 import { hydrateImages } from './figure';
-import { emptyLayout, hydrateLayout, isEventEl, usedImages, venueEnv } from './layout';
+import { emptyLayout, hydrateLayout, isEventEl, mergeNotes, usedImages, venueEnv, withFinish } from './layout';
 import { LayoutImportPlan, applyLayoutImport } from './layoutFile';
 import { newProject } from './seed';
 import { localDate } from './util';
@@ -102,7 +102,10 @@ export function fitBase(venue: Venue, base: VenueBase): FitResult {
 
 /** レイアウトの写しから、新しい案件を作る。会場費は、会場の既定値。ほかの項目は、新しい案件と同じ（空から） */
 function projectWith(venue: Venue | undefined, layout: Layout, images: Record<string, PartImage> | undefined): Project {
-  const copy = copyLayout(layout);
+  const copied = copyLayout(layout);
+  // 会場の未確認事項は、確認できるまで、どの図にも出す（domain/seed.ts の newProject と同じ考え）。登録・作成のあとで、雛形に足した行も、入れる（行は、消さない）。
+  // 周辺環境・図面サイズ・寸法の確認状況は、写しのまま（登録した配置と、ずれないように。直すときは、編集画面の「会場雛形を読み込み直す」）
+  const copy = venue ? { ...copied, notes: mergeNotes(copied.notes, venue.template.notes) } : copied;
   const used = copyImages(copy, images);
   return { ...newProject(venue), layout: copy, ...(used ? { images: used } : {}) };
 }
@@ -164,5 +167,7 @@ export function hasSources(venue: Venue, projects: Pick<Project, 'venueId' | 'la
  * 会場の「ファイルを読み込む」で、配置（パーツ・区画・動線）のあるファイルを読んだときに使う＝会場の一式（雛形・会場情報・基本レイアウト）を、ファイル 1 つで入れる
  */
 export function baseFromPlan(plan: LayoutImportPlan, savedAt: string = stampNow()): VenueBase {
-  return baseOf({ layout: applyLayoutImport(emptyLayout(), plan), images: plan.images }, savedAt);
+  const laid = applyLayoutImport(emptyLayout(), plan);
+  // 体裁の無いファイル（古い形式）でも、基本レイアウトには体裁を付ける（そこから作る図が、新しく作る図と同じ体裁になるように。寸法の確認状況は「未確認」から）
+  return baseOf({ layout: laid.finish ? laid : withFinish(laid), images: plan.images }, savedAt);
 }

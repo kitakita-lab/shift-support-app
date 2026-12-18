@@ -125,6 +125,18 @@ describe('基本レイアウトから、新しい案件を作る（projectFromBa
     expect(v2.base!.layout.items).toHaveLength(3);
     expect(JSON.stringify(made)).toBe(madeBefore);
   });
+  it('会場の未確認事項のうち、基本レイアウトに無い行（登録のあとで、雛形に足した行）は、新しい案件に足す。周辺環境は、登録したときのまま', () => {
+    const { venue, project } = fixture();
+    const base = baseOf({ ...project, layout: { ...project.layout, notes: '電源の位置' } }, '2026-12-17 14:05');
+    // 登録のあとで、雛形を直した（未確認事項を 1 行足し、周辺環境を減らした）
+    const later: Venue = { ...venue, base, template: { ...venue.template, notes: '電源の位置\n柱の位置', env: venue.template.env.slice(0, 1) } };
+    const p = projectFromBase(later)!;
+    expect(p.layout.notes).toBe('電源の位置\n柱の位置');
+    expect(p.layout.env).toEqual(base.layout.env);
+    expect(base.layout.notes).toBe('電源の位置');
+    // 前回・過去のレイアウトから作るときも、同じ
+    expect(projectFromLayout(later, { layout: { ...project.layout, notes: '' } }).layout.notes).toBe('電源の位置\n柱の位置');
+  });
   it('基本レイアウトの画像は、新しい案件に写す', () => {
     const { venue, project } = fixture();
     const a = png('AAAA');
@@ -232,6 +244,18 @@ describe('レイアウトのファイルの配置から、基本レイアウト�
     expect(plan.newParts.length).toBeGreaterThan(0);
     const ids = new Set(plan.newParts.map((t) => t.id));
     expect(base.layout.items.every((i) => ids.has(i.partTypeId))).toBe(true);
+  });
+  it('体裁の無いファイル（古い形式）からでも、基本レイアウトには体裁が付く（寸法の確認状況は「未確認」から）。体裁のあるファイルは、ファイルの体裁のまま', () => {
+    const { data, venue, project } = fixture();
+    const { finish: _finish, ...plain } = project.layout;
+    const old = parseLayoutFile(JSON.stringify(buildLayoutFile(venue.name, plain, data.partTypes)));
+    if (!old.ok) throw new Error(old.message);
+    expect(old.file.layout.finish).toBeUndefined();
+    expect(baseFromPlan(planLayoutImport(old.file, data.partTypes), '2026-12-17 14:05').layout.finish?.dimension).toBe('unconfirmed');
+    const withFinish = { ...plain, finish: { legend: true, credit: '架空の制作表記', dimension: 'confirmed' as const, dimensionNote: '架空の確認メモ' } };
+    const neo = parseLayoutFile(JSON.stringify(buildLayoutFile(venue.name, withFinish, data.partTypes)));
+    if (!neo.ok) throw new Error(neo.message);
+    expect(baseFromPlan(planLayoutImport(neo.file, data.partTypes), '2026-12-17 14:05').layout.finish).toEqual(withFinish.finish);
   });
 });
 

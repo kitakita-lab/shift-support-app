@@ -5089,7 +5089,9 @@ add('K1', '会場の基本レイアウト（スマホの幅）: 案件のレイ�
   eq(JSON.stringify(made.layout.items), JSON.stringify(base.layout.items), '新しい案件のパーツは、基本レイアウトのとおり');
   eq([made.layout.env.length, made.layout.version, made.layout.issued.length], [base.layout.env.length, 1, 0], '新しい案件の周辺環境・版');
   ok(made.layout.items.every((i) => !('promo' in i)), '新しい案件に、販促物の控えが入っている');
-  eq(await page.locator('svg.layout-svg [data-item-id]').count().catch(() => -1) >= 0, true, '図が出ている');
+  const tables = base.layout.items.filter((i) => d1.partTypes.find((t) => t.id === i.partTypeId)?.category === 'table').length;
+  const drawn = await page.locator('.pv svg.layout-svg rect[fill="#e8c49c"]').count();
+  ok(tables > 0 && drawn >= tables, `図に、基本レイアウトのテーブル（${tables} 台）が描かれている（描かれた数: ${drawn}）`);
   // (4) 作った案件を変えても、基本レイアウト・元の案件は、変わらない
   await tapOn(page, tid(page, 'quick-part-pt-table'));
   const d3 = await until(() => appData(page), (d) => d.projects.find((p) => p.id === made.id)?.layout.items.length === base.layout.items.length + 1);
@@ -5266,6 +5268,20 @@ add('K4', '会場のファイル 1 つ（配置のあるレイアウトのファ
   const made = newProjectOf(d3, d2);
   eq([made.venueId, made.layout.items.length, made.layout.env.length], [v1.id, file.layout.items.length, file.layout.env.length], '基本レイアウトから作った案件: 会場・パーツ・周辺環境');
   ok((await figureTexts(page)).some((t) => t.includes('花台')), '図に、足したパーツ（花台）が出る');
+  // パーツマスタ: 基本レイアウトが使っているパーツも、「使用中」に数える（作った案件の 1 箇所＋基本レイアウトの 1 箇所）。消す前に、確かめる
+  await back(page);
+  await tab(page, 'パーツ');
+  const row = await page.locator('[data-c="shortName"]').evaluateAll((els) => els.findIndex((el) => el.value === '花台'));
+  ok(row >= 0, 'パーツマスタに、足したパーツ（花台）がある');
+  dialogs.confirm = false;                         // 「キャンセル」: 消さない
+  n = dialogs.log.length;
+  const del = page.locator('.grid').first().locator('tbody tr').nth(row).locator('button[title="この行を削除"]');
+  await del.evaluate((b) => b.scrollIntoView({ block: 'center', inline: 'center' }));
+  await del.click();
+  const asked3 = await until(() => dialogs.log.slice(n).find((d) => d.type === 'confirm')?.message ?? '', (x) => x !== '', 8000);
+  dialogs.confirm = true;
+  ok(asked3.includes('案件・会場の基本レイアウトで 2 箇所'), `基本レイアウトが使っているパーツを消す前の確認: ${asked3}`);
+  eq((await appData(page)).partTypes.length, d1.partTypes.length, '「キャンセル」なら、パーツは消えない');
 }, phone);
 
 // ── 実行 ────────────────────────────────────────────────────

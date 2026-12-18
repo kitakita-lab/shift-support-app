@@ -2279,7 +2279,7 @@ add('F19', '共有データでも、控えだけを「元に戻す」で戻し�
   eq(A.errors, [], 'ブラウザのエラーが無いこと');
 }, V3);
 
-add('F20', '共有データでも、会場の基本レイアウトを登録できる（Version 7.3）。会場の行に保存され、会場の雛形・会場費・メモは、変わらない。ほかの端末の「何から作るか」に、サムネイルつきで出て、そこから作った案件は、共有データに入る（案件名・コンテンツ・スタッフ配置は、空から）。ほかの端末が、会場のメモを直しても、基本レイアウトは消えない。登録し直すときは、確かめてから。登録し直しても、ほかの端末のメモ・作ってある案件は、変わらない。読み込み直しても、残る', async ({ device: mk }) => {
+add('F20', '共有データでも、会場の基本レイアウトを登録できる（Version 7.3）。会場の行に保存され、会場の雛形・会場費・メモは、変わらない。ほかの端末の「何から作るか」に、サムネイルつきで出て、そこから作った案件は、共有データに入る（案件名・コンテンツ・スタッフ配置は、空から）。ほかの端末が、会場のメモを直しても、基本レイアウトは消えない。登録し直すときは、確かめてから。登録し直しても、ほかの端末のメモ・作ってある案件は、変わらない。圏外のとき（最新の内容を、受け取れていない間）は、登録しない。読み込み直しても、残る', async ({ device: mk }) => {
   const { A, B, a, b, p0 } = await bothOnLayout(mk);
   const t = (page, id) => page.locator(`[data-testid="${id}"]`);
   const venueOf = async () => (await server('v3')).venues.find((v) => v.id === p0.venueId);
@@ -2326,6 +2326,17 @@ add('F20', '共有データでも、会場の基本レイアウトを登録で�
   eq([v3.memo, v3.base.layout.items.length], ['搬入口は裏', p0.layout.items.length + 1], 'A が登録し直したあと: B が直したメモは、消えない・基本レイアウトは、いまの配置');
   same((await projectOf(made.id)).layout, made.layout, '基本レイアウトを登録し直しても、作ってある案件の図は、変わらない');
   await saved(a);
+  // A: 圏外のとき（共有データの最新の内容を、受け取れていない間）は、登録しない（ほかの端末の登録を、確かめずに置き換えないように）。サーバーの基本レイアウトは、変わらない
+  await a.context().setOffline(true);
+  await until(() => syncLabel(a), (x) => x.includes('オフライン'), 20000);
+  const nd = A.dialogs.length;
+  await t(a, 'base-save').click();
+  await until(() => A.dialogs.length, (n) => n > nd, 8000);
+  const offDialogs = A.dialogs.slice(nd);
+  ok(offDialogs.some((x) => x.includes('最新の内容を確認できていない') && x.includes('基本レイアウトを登録できません')) && !offDialogs.some((x) => x.includes('置き換えますか')), `圏外のときの窓: ${JSON.stringify(offDialogs)}`);
+  await a.context().setOffline(false);
+  await saved(a);
+  same((await venueOf()).base, v3.base, '圏外のときに押しても、サーバーの基本レイアウトは、変わらない（圏内に戻ったあとも）');
   // A: 読み込み直しても、残る（会場の一覧に「登録済み」）
   const a2 = await reopen(A);
   await tab(a2, '会場');

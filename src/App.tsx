@@ -206,7 +206,11 @@ export default function App() {
     if (r.top < 0 || r.top > window.innerHeight * 0.6) window.scrollTo(window.scrollX, Math.max(0, r.top + window.scrollY - 70));
   }, [pickVenueId, tab]);
   /** 白紙から（会場は、選んだ会場。会場費は、会場の既定値。図は、何も置いていないところから） */
-  const createBlankAt = (v: Venue) => startLayout({ ...newProject(v), layout: withFinish(emptyLayout()) });
+  // （雛形に周辺環境が無い会場〔図面サイズ・未確認事項だけを決めてある会場〕では、雛形の図面サイズ・未確認事項を引き継ぐ。
+  //   「会場の周辺環境だけで作成」が出ない会場でも、会場の未確認事項が、新しい図から落ちないように）
+  const createBlankAt = (v: Venue) => startLayout(hasSurroundings(v) ? { ...newProject(v), layout: withFinish(emptyLayout()) } : newProject(v));
+  /** 共有データの最新の内容を、受け取れていない（オフライン・最後に受信した内容を表示している）。この間は、ほかの端末の登録を、確かめずに置き換えかねない操作を、止める */
+  const sharedStale = onShared && (!shared.online || shared.fromCache);
   /**
    * いまの配置を、会場の基本レイアウトとして登録する（案件のレイアウトの編集画面から）。登録済みなら、置き換える前に確かめる。
    * 会場の行の、ほかの項目（雛形・会場情報・会場図・会場費・メモ・別名）には、触れない。案件は、変えない
@@ -214,6 +218,8 @@ export default function App() {
   const saveVenueBase = (venueId: string, p: Project) => {
     const v = data.venues.find((x) => x.id === venueId);
     if (!v) return;
+    // 共有データの最新の内容を受け取れていない間は、登録しない（ほかの端末が登録した基本レイアウトを、確かめずに置き換えてしまうため。「共有へコピー」と同じ扱い）
+    if (sharedStale) { alert('共有データの最新の内容を確認できていないため、いまは、基本レイアウトを登録できません。\n接続を確認して、少し待ってから、もう一度お試しください。'); return; }
     const name = v.name.trim() || '（名称未設定の会場）';
     if (v.base && !window.confirm(`会場「${name}」には、基本レイアウトが登録済みです（${baseLabel(v.base)}）。\nいまの配置（パーツ ${p.layout.items.length} 個）で、置き換えますか？\n\nこれまでに作った案件と、この案件は、変わりません。`)) return;
     const fit = fitBase(v, baseOf(p));
@@ -558,7 +564,7 @@ export default function App() {
         {tab === 'staff' && <StaffMaster data={data} setMaster={setMaster} />}
         {tab === 'venues' && (
           <VenueMaster
-            data={data} setMaster={setMaster} foreign={space === 'shared' ? shared.foreign : undefined}
+            data={data} setMaster={setMaster} foreign={space === 'shared' ? shared.foreign : undefined} baseHold={sharedStale}
             // 会場の一覧から、その会場のレイアウトを直に作る（案件を 1 件作り、レイアウトのシートから開く）
             // （Version 7.3: 何から作るか〔基本レイアウト・前回・周辺環境だけ・白紙〕を選ぶ欄を、その会場で開く）
             onCreateLayout={(v) => { setTab('projects'); setOpenId(null); chooseVenue(v); }}
